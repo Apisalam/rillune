@@ -10,7 +10,6 @@ mod integrations {
     pub use rillune_core::integrations::*;
     pub mod window;
 }
-mod media;
 mod verify;
 #[allow(unused_imports)]
 use rillune_core::{audio, download, dsp, imports, library, lyrics, model, pack, palette, pcm, process, provider, recommend, source, spectrum, store, stream, theme, tools, work};

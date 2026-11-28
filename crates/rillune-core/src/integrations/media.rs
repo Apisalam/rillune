@@ -1,6 +1,8 @@
+//! The keyboard's media keys and the system's own media card (SMTC on Windows, MPRIS
+//! on Linux): what plays, and the buttons that answer.
+
 use crate::audio::{Command, State};
 use anyhow::Result;
-use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use souvlaki::{
     MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig,
 };
@@ -12,18 +14,14 @@ pub struct Controls {
     second: u32,
 }
 impl Controls {
-    pub fn new(window: &gpui::Window, sender: mpsc::SyncSender<Command>) -> Result<Self> {
-        let handle = HasWindowHandle::window_handle(window)
-            .map_err(|e| anyhow::anyhow!("{e}"))?
-            .as_raw();
-        let hwnd = match handle {
-            RawWindowHandle::Win32(h) => h.hwnd.get() as *mut std::ffi::c_void,
-            _ => std::ptr::null_mut(),
-        };
+    /// `hwnd` is the window's handle on Windows and unused elsewhere.
+    pub fn new(hwnd: isize, sender: mpsc::SyncSender<Command>) -> Result<Self> {
+        // souvlaki's Windows backend cannot work without a window to speak for.
+        anyhow::ensure!(!cfg!(windows) || hwnd != 0, "There is no window for the media keys yet");
         let mut controls = MediaControls::new(PlatformConfig {
             display_name: "Rillune",
             dbus_name: "rillune",
-            hwnd: Some(hwnd),
+            hwnd: Some(hwnd as *mut std::ffi::c_void),
         })?;
         controls.attach(move |event| {
             let command = match event {

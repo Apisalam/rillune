@@ -185,6 +185,19 @@ const ICONS: &[(&str, Paint, &str, &str)] = &[
         r#"<path d="M22 19a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h5l2 3h9a2 2 0 0 1 2 2z"/>"#,
     ),
     (
+        // A speech bubble with two lines in it: the words of the song.
+        "words",
+        Paint::Line,
+        "2",
+        r#"<path d="M20 4H4a1.5 1.5 0 0 0-1.5 1.5v10A1.5 1.5 0 0 0 4 17h3v3.5L11.5 17H20a1.5 1.5 0 0 0 1.5-1.5v-10A1.5 1.5 0 0 0 20 4Z"/><path d="M7 8.8h10"/><path d="M7 12.4h6"/>"#,
+    ),
+    (
+        "clock",
+        Paint::Line,
+        "2",
+        r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5.3l3.4 2"/>"#,
+    ),
+    (
         "history",
         Paint::Line,
         "2",

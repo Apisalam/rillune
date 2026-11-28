@@ -481,7 +481,7 @@ pub struct PlayerApp {
     devices: Vec<String>,
     writable: bool,
     window_active: bool,
-    media: Option<crate::media::Controls>,
+    media: Option<rillune_core::integrations::media::Controls>,
     /// The palette for the current theme settings, worked out once rather than for
     /// every colour every frame asks for.
     palette_cache: std::cell::RefCell<Option<(String, crate::theme::Palette)>>,
@@ -490,6 +490,8 @@ pub struct PlayerApp {
     save_task: Option<Task<()>>,
     /// How far each shelf has been paged, by shelf key.
     shelf_offset: HashMap<String, usize>,
+    /// The shelves opened out into a grid by "Show all".
+    shelf_open: std::collections::HashSet<String>,
     /// The last status words and engine message already turned into a toast.
     status_said: String,
     engine_said: String,
@@ -582,7 +584,11 @@ impl PlayerApp {
         if !settings.offline {
             crate::source::ytm::warm();
         }
-        let media = crate::media::Controls::new(window, engine.command_sender()).ok();
+        let media = rillune_core::integrations::media::Controls::new(
+            crate::integrations::window::Native::of(window).0,
+            engine.command_sender(),
+        )
+        .ok();
         let audio_updates = engine.updates.clone();
         cx.spawn(async move |this, cx| {
             while audio_updates.recv().await.is_ok() {
@@ -630,6 +636,7 @@ impl PlayerApp {
                 .default_value(settings.deepl_key.clone())
         });
         crate::source::tidal::load(&data);
+        crate::source::subsonic::load(&data);
         crate::source::spotify::load(&data);
         let spotify_input = cx.new(|cx| {
             InputState::new(window, cx)
@@ -1258,6 +1265,7 @@ impl PlayerApp {
             palette_cache: std::cell::RefCell::new(None),
             save_task: None,
             shelf_offset: HashMap::new(),
+            shelf_open: Default::default(),
             status_said: String::new(),
             engine_said: String::new(),
             viz_target: std::rc::Rc::new(std::cell::RefCell::new(vizlayer::VizTarget::default())),

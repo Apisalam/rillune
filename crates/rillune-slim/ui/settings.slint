@@ -1,0 +1,349 @@
+// Settings: appearance, performance, playback, lyrics, sources, Discord.
+
+import { ScrollView } from "std-widgets.slint";
+import { Theme, Type } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Choice, Prefs } from "state.slint";
+import { Switch, Segment, Field, SettingRow, SettingGroup, Divider, Button } from "widgets.slint";
+
+component AccentDot inherits Rectangle {
+    in property <color> swatch;
+    in property <bool> selected;
+    in property <string> label;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    border-radius: 16px;
+    background: swatch;
+    border-width: selected ? 3px : 0px;
+    border-color: Theme.foreground;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checked: selected;
+    accessible-action-default => { clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    if ta.has-hover && !root.selected: Rectangle {
+        border-radius: 16px;
+        border-width: 2px;
+        border-color: Theme.outline;
+    }
+    if root.selected: Image {
+        source: Icons.check;
+        width: 16px;
+        height: 16px;
+        colorize: Theme.background;
+    }
+}
+
+// A row of segments that picks one of a few words.
+component Picker inherits HorizontalLayout {
+    in property <[Choice]> choices;
+    in property <string> value;
+    callback picked(string);
+    spacing: 2px;
+    for c in root.choices: Segment {
+        text: c.label;
+        selected: c.value == root.value;
+        clicked => { root.picked(c.value); }
+    }
+}
+
+export component SettingsPage inherits ScrollView {
+    in property <bool> narrow;
+    property <length> pad: narrow ? 16px : 28px;
+    property <bool> stack: self.visible-width < 640px;
+    VerticalLayout {
+        width: root.visible-width;
+        padding-left: root.pad;
+        padding-right: root.pad;
+        padding-top: root.narrow ? 16px : 28px;
+        padding-bottom: 48px;
+        spacing: 28px;
+        alignment: start;
+        Text {
+            text: "Settings";
+            font-size: root.narrow ? Type.headline : Type.display;
+            font-weight: 800;
+            color: Theme.foreground;
+        }
+
+        SettingGroup {
+            title: "Appearance";
+            icon: Icons.brand;
+            SettingRow {
+                label: "Colour mode";
+                note: "System follows Windows' light or dark setting.";
+                Picker {
+                    choices: [{ label: "Light", value: "Light" }, { label: "Dark", value: "Dark" }, { label: "System", value: "System" }];
+                    value: Prefs.color-mode;
+                    picked(v) => { Prefs.set("color_mode", v); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Accent";
+                note: "The colour of buttons, the seek bar and the line being sung.";
+                HorizontalLayout {
+                    spacing: 8px;
+                    for a in Prefs.accents: AccentDot {
+                        swatch: a.swatch;
+                        label: a.label;
+                        selected: a.value == Prefs.accent;
+                        clicked => { Prefs.set("accent", a.value); }
+                    }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Corners";
+                Picker {
+                    choices: [{ label: "Sharp", value: "Sharp" }, { label: "Soft", value: "Soft" }, { label: "Round", value: "Round" }];
+                    value: Prefs.corner-style;
+                    picked(v) => { Prefs.set("corner_style", v); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Row density";
+                Picker {
+                    choices: [{ label: "Compact", value: "Compact" }, { label: "Comfortable", value: "Comfortable" }, { label: "Spacious", value: "Spacious" }];
+                    value: Prefs.density;
+                    picked(v) => { Prefs.set("density", v); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Custom colours";
+                note: "Hex values such as #101418. Leave empty for the generated palette.";
+                VerticalLayout {
+                    spacing: 6px;
+                    Field {
+                        width: 160px;
+                        placeholder: "Background";
+                        text: Prefs.custom-background;
+                        accepted(v) => { Prefs.set("custom_background", v); }
+                    }
+                    Field {
+                        width: 160px;
+                        placeholder: "Surface";
+                        text: Prefs.custom-surface;
+                        accepted(v) => { Prefs.set("custom_surface", v); }
+                    }
+                    Field {
+                        width: 160px;
+                        placeholder: "Text";
+                        text: Prefs.custom-text;
+                        accepted(v) => { Prefs.set("custom_text", v); }
+                    }
+                }
+            }
+        }
+
+        SettingGroup {
+            title: "Performance";
+            icon: Icons.speed;
+            SettingRow {
+                label: "Reduce motion";
+                note: "Turns off every transition. Nothing moves on its own while idle either way.";
+                Switch {
+                    checked: Prefs.reduced-motion;
+                    toggled => { Prefs.set("reduced_motion", self.checked ? "false" : "true"); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Now playing panel";
+                note: "The cover and lyrics beside the page. Off saves the lyric redraws.";
+                Switch {
+                    checked: Prefs.panel;
+                    toggled => { Prefs.set("panel", self.checked ? "false" : "true"); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Open the full player";
+                note: "Performance mode draws with the CPU in one window and keeps memory low. The full player has the visualiser, karaoke and the other designs.";
+                Button {
+                    text: "Open Rillune";
+                    clicked => { Prefs.set("open_full", ""); }
+                }
+            }
+        }
+
+        SettingGroup {
+            title: "Playback";
+            icon: Icons.audio;
+            SettingRow {
+                label: "Autoplay";
+                note: "Keep playing similar music when the queue runs out.";
+                Switch {
+                    checked: Prefs.autoplay;
+                    toggled => { Prefs.set("autoplay", self.checked ? "false" : "true"); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Even loudness";
+                note: "Brings every song to a similar level.";
+                Switch {
+                    checked: Prefs.normalize;
+                    toggled => { Prefs.set("normalize", self.checked ? "false" : "true"); }
+                }
+            }
+        }
+
+        SettingGroup {
+            title: "Lyrics";
+            icon: Icons.lyrics;
+            SettingRow {
+                label: "Lyrics source";
+                note: "Automatic asks each service in turn and keeps the first with timed lines.";
+                stacked: root.stack;
+                Picker {
+                    choices: Prefs.lyrics-sources;
+                    value: Prefs.lyrics-source;
+                    picked(v) => { Prefs.set("lyrics_source", v); }
+                }
+            }
+        }
+
+        SettingGroup {
+            title: "Sources";
+            icon: Icons.search-library;
+            SettingRow {
+                label: "Search on";
+                note: "Where a search looks besides your own library.";
+                Picker {
+                    choices: Prefs.sources;
+                    value: Prefs.music-source;
+                    picked(v) => { Prefs.set("music_source", v); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Offline";
+                note: "Only your own files and what is already downloaded.";
+                Switch {
+                    checked: Prefs.offline;
+                    toggled => { Prefs.set("offline", self.checked ? "false" : "true"); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Streaming tools";
+                note: Prefs.tools-note;
+            }
+            Divider { }
+            SettingRow {
+                label: "Library";
+                note: Prefs.library-note;
+            }
+        }
+
+        SettingGroup {
+            title: "Desktop";
+            icon: Icons.settings;
+            SettingRow {
+                label: "Global shortcuts";
+                note: Prefs.shortcuts-note;
+                Switch {
+                    checked: Prefs.global-shortcuts;
+                    toggled => { Prefs.set("global_shortcuts", self.checked ? "false" : "true"); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Keep playing in the tray";
+                note: "Closing the window leaves Rillune in the tray. Off, closing ends it.";
+                Switch {
+                    checked: Prefs.keep-in-tray;
+                    toggled => { Prefs.set("keep_in_tray", self.checked ? "false" : "true"); }
+                }
+            }
+        }
+
+        SettingGroup {
+            title: "Last.fm";
+            icon: Icons.history;
+            SettingRow {
+                label: "Account";
+                note: Prefs.lastfm-note;
+                Button {
+                    text: Prefs.lastfm-connected ? "Disconnect" : "Connect";
+                    clicked => { Prefs.set("lastfm_connect", ""); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "API key and shared secret";
+                note: "Press Enter in each to keep it.";
+                VerticalLayout {
+                    spacing: 6px;
+                    Field {
+                        width: 220px;
+                        placeholder: "API key";
+                        text: Prefs.lastfm-key;
+                        accepted(v) => { Prefs.set("lastfm_key", v); }
+                    }
+                    Field {
+                        width: 220px;
+                        placeholder: "Shared secret";
+                        secret: true;
+                        text: Prefs.lastfm-secret;
+                        accepted(v) => { Prefs.set("lastfm_secret", v); }
+                    }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Scrobble what plays";
+                Switch {
+                    checked: Prefs.lastfm-scrobble;
+                    toggled => { Prefs.set("lastfm_scrobble", self.checked ? "false" : "true"); }
+                }
+            }
+        }
+
+        SettingGroup {
+            title: "Discord";
+            icon: Icons.share;
+            SettingRow {
+                label: "Show what's playing";
+                note: Prefs.discord-status;
+                Switch {
+                    checked: Prefs.discord;
+                    toggled => { Prefs.set("discord", self.checked ? "false" : "true"); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Application ID";
+                note: "Your own app from discord.com/developers. Nothing is sent while this is empty.";
+                Field {
+                    placeholder: "Application ID";
+                    text: Prefs.discord-app-id;
+                    accepted(v) => { Prefs.set("discord_app_id", v); }
+                }
+            }
+            Divider { }
+            SettingRow {
+                label: "Show the artist";
+                note: "\"Listening to <artist>\" in the member list instead of \"Listening to Rillune\".";
+                Switch {
+                    checked: Prefs.discord-show-artist;
+                    toggled => { Prefs.set("discord_show_artist", self.checked ? "false" : "true"); }
+                }
+            }
+        }
+
+        Text {
+            text: "Rillune " + Prefs.version + " · performance mode";
+            font-size: 12px;
+            color: Theme.muted.transparentize(0.3);
+            horizontal-alignment: center;
+        }
+    }
+}

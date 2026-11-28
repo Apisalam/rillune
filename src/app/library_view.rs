@@ -1412,7 +1412,11 @@ impl PlayerApp {
             .bg(self.panel())
             .p(px(crate::theme::SEGMENT_PADDING))
             .gap(px(crate::theme::SEGMENT_GAP));
-        let mut sources = vec![crate::provider::MUSIC, "SoundCloud"];
+        let mut sources = vec![crate::provider::MUSIC];
+        if crate::source::subsonic::signed_in() {
+            sources.push(crate::source::subsonic::SOURCE);
+        }
+        sources.extend([crate::source::archive::SOURCE, "SoundCloud"]);
         if crate::source::tidal::signed_in() {
             sources.push(crate::source::tidal::SOURCE);
         }

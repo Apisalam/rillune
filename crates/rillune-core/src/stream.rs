@@ -338,6 +338,9 @@ fn download(stream: &Stream, progress: &Progress) -> Result<()> {
             anyhow::ensure!(offset <= MAX_BYTES, "This recording is larger than Rillune will keep.");
             progress.update(|i| i.written = offset);
         }
+        // A server that ignores ranges sends everything once; cut short, what came is
+        // not the song and must not be kept as one.
+        anyhow::ensure!(!whole || total.is_none_or(|t| offset >= t), "The connection closed before the song had arrived.");
         if whole || (total.is_none() && offset == before) {
             // The server sent the whole file, or the end of a file of unknown size.
             break;

@@ -31,10 +31,6 @@ fastrand = "2"
 url = "2"
 unicode-segmentation = "1"
 image = { version = "0.25", default-features = false, features = ["jpeg","png","webp"] }
-# `use_zbus` is the pure-Rust MPRIS backend for Linux media keys; on Windows
-# souvlaki uses SMTC and ignores the feature entirely. Without either backend
-# feature the crate does not compile, so it is not optional.
-souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 raw-window-handle = "0.6"
 async-channel = "2"
 flume = { version = "0.11", default-features = false }

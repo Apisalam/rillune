@@ -10,7 +10,16 @@ description = "Rillune's lean edition: Slint UI for performance mode on desktop 
 [dependencies]
 rillune-core = { path = "../rillune-core" }
 anyhow = "1"
+chrono = { version = "0.4", default-features = false, features = ["clock"] }
+fastrand = "2"
+rfd = "0.16"
+raw-window-handle = "0.6"
+open = "5"
+serde = { version = "1", features = ["derive"] }
 image = { version = "0.25", default-features = false, features = ["jpeg", "png"] }
-slint = { version = "1.12", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software"] }
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06", "unstable-winit-030"] }
 # Only the software renderer: FemtoVG's OpenGL context alone cost 50-110 MB in the
 # Phase 0 measurement, the software renderer keeps the window near 40 MB.
+
+[build-dependencies]
+slint-build = "=1.19.1"

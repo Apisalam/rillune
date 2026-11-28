@@ -135,53 +135,69 @@ impl PlayerApp {
         let card = crate::theme::SEARCH_CARD + 12. + crate::theme::SEARCH_SHELF_GAP / 2.;
         ((self.page_width() + crate::theme::SEARCH_SHELF_GAP / 2.) / card).floor().max(1.) as usize
     }
-    /// A small round arrow that pages a shelf.
-    fn shelf_arrow(&self, id: String, glyph: &'static str, enabled: bool, key: String, step: isize, total: usize, cx: &mut Context<Self>) -> AnyElement {
+    /// An arrow over one end of a shelf, there while the pointer is over the shelf and
+    /// that end has more.
+    fn shelf_arrow(&self, id: String, glyph: &'static str, key: String, step: isize, total: usize, cx: &mut Context<Self>) -> AnyElement {
+        let group = SharedString::from(format!("shelf-{key}"));
+        let middle = crate::theme::SEARCH_COVER / 2. + 6. - 20.;
         div()
             .id(ElementId::Name(id.into()))
-            .size(px(30.))
+            .absolute()
+            .top(px(middle))
+            .map(|b| if step < 0 { b.left(px(4.)) } else { b.right(px(4.)) })
+            .size(px(40.))
             .flex()
             .items_center()
             .justify_center()
             .rounded_full()
-            .bg(self.raised())
-            .when(enabled, |b| b.cursor_pointer().hover(|b| b.bg(self.highest())))
-            .when(!enabled, |b| b.opacity(0.35))
-            .child(icon(glyph).size(px(16.)).text_color(self.foreground()))
-            .when(enabled, |b| {
-                b.on_click(cx.listener(move |this, _, _, cx| {
-                    let fits = this.shelf_fits() as isize;
-                    let now = *this.shelf_offset.get(&key).unwrap_or(&0) as isize;
-                    let last = (total as isize - fits).max(0);
-                    let next = (now + step * fits).clamp(0, last) as usize;
-                    this.shelf_offset.insert(key.clone(), next);
-                    cx.notify();
-                }))
-            })
+            .bg(self.highest())
+            .shadow_md()
+            .invisible()
+            .group_hover(group, |b| b.visible())
+            // Not occluding: the row behind must go on feeling the pointer, or the arrow
+            // would hide itself. A press on it stops here instead.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .cursor_pointer()
+            .child(icon(glyph).size(px(18.)).text_color(self.foreground()))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                let fits = this.shelf_fits() as isize;
+                let now = *this.shelf_offset.get(&key).unwrap_or(&0) as isize;
+                let last = (total as isize - fits).max(0);
+                let next = (now + step * (fits - 1).max(1)).clamp(0, last) as usize;
+                this.shelf_offset.insert(key.clone(), next);
+                cx.notify();
+            }))
             .into_any_element()
     }
 
-    /// A titled, sideways-scrolling row of cards.
-    /// A titled shelf that shows the cards that fit and pages through the rest with
-    /// arrows. Only the cards on show are built, which keeps a Home of many shelves
-    /// cheap to draw, and a wheel scrolling the page is never caught by a shelf.
+    /// A titled shelf: the cards that fit, the edge of the next one, and an arrow at
+    /// each end that has more while the pointer is over it. "Show all" opens the
+    /// service's own page of it, or the shelf out into a grid. Only the cards on show
+    /// are built, which keeps a Home of many shelves cheap to draw, and a wheel
+    /// scrolling the page is never caught by a shelf.
     pub(super) fn shelf_row(&self, key: &str, shelf: &Shelf, cx: &mut Context<Self>) -> AnyElement {
         let total = shelf.cards.len().min(60);
         let fits = self.shelf_fits();
-        let offset = (*self.shelf_offset.get(key).unwrap_or(&0)).min(total.saturating_sub(fits));
+        let open = self.shelf_open.contains(key);
+        let offset = if open { 0 } else { (*self.shelf_offset.get(key).unwrap_or(&0)).min(total.saturating_sub(fits)) };
         let songs: Vec<Track> = shelf.cards.iter().filter_map(|c| c.track.clone()).collect();
         let queue = (songs.len() == shelf.cards.len() && !songs.is_empty()).then(|| std::rc::Rc::new(songs));
+        let paged = total > fits;
+        let shown = if open { total } else { fits + 1 };
         let mut row = div()
             .flex()
             .items_start()
             .w_full()
             .min_w_0()
+            .when(open, |r| r.flex_wrap())
+            .when(!open, |r| r.overflow_hidden())
             .gap(px(crate::theme::SEARCH_SHELF_GAP / 2.))
             .pb(px(6.));
-        for (i, card) in shelf.cards.iter().enumerate().skip(offset).take(fits) {
+        for (i, card) in shelf.cards.iter().enumerate().take(total).skip(offset).take(shown) {
             row = row.child(self.card_tile(key, i, card, queue.clone(), cx));
         }
-        let paged = total > fits;
+        let group = SharedString::from(format!("shelf-{key}"));
+        let (toggle, more) = (key.to_owned(), shelf.more.clone());
         div()
             .flex()
             .flex_col()
@@ -205,11 +221,38 @@ impl PlayerApp {
                             .child(shelf.title.clone()),
                     )
                     .when(paged, |h| {
-                        h.child(self.shelf_arrow(format!("{key}-prev"), "back", offset > 0, key.to_owned(), -1, total, cx))
-                            .child(self.shelf_arrow(format!("{key}-next"), "forward", offset + fits < total, key.to_owned(), 1, total, cx))
+                        h.child(
+                            div()
+                                .id(ElementId::Name(SharedString::from(format!("{key}-all"))))
+                                .flex_none()
+                                .text_size(desktop::fs(crate::theme::SEARCH_CARD_SUB))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .text_color(self.muted())
+                                .cursor_pointer()
+                                .hover(|t| t.text_color(self.foreground()).underline())
+                                .child(if open { "Show less" } else { "Show all" })
+                                .on_click(cx.listener(move |this, _, _, cx| {
+                                    if !more.is_empty() {
+                                        return this.open_remote(more.clone(), cx);
+                                    }
+                                    if !this.shelf_open.remove(&toggle) {
+                                        this.shelf_open.insert(toggle.clone());
+                                    }
+                                    cx.notify();
+                                })),
+                        )
                     }),
             )
-            .child(row)
+            .child(
+                div()
+                    .relative()
+                    .group(group)
+                    .w_full()
+                    .min_w_0()
+                    .child(row)
+                    .when(!open && offset > 0, |r| r.child(self.shelf_arrow(format!("{key}-prev"), "back", key.to_owned(), -1, total, cx)))
+                    .when(!open && offset + fits < total, |r| r.child(self.shelf_arrow(format!("{key}-next"), "forward", key.to_owned(), 1, total, cx))),
+            )
             .into_any_element()
     }
 

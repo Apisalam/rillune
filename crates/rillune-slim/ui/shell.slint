@@ -1,0 +1,1098 @@
+// The frame around the pages, after the desktop boards in the "Rillune App Design"
+// canvas: the Your Library sidebar (or its rail of covers), the top bar, the now
+// playing panel and the play bar.
+
+import { Theme, Type, Metrics } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Page, Song, Tile, Line, Player, Nav, Lists, Prefs, Tip, SongMenu, Sound } from "state.slint";
+import { IconButton, Bar, Cover, Chip, SearchField } from "widgets.slint";
+
+// A row in Your Library: a 40 pixel cover (round for an artist), the name and what
+// it is. The one playing sits on accent-container with its name in the accent.
+component LibraryRow inherits Rectangle {
+    in property <Tile> tile;
+    callback clicked;
+    height: 64px;
+    border-radius: Theme.r-sm;
+    accessible-role: button;
+    accessible-label: tile.title;
+    accessible-action-default => { clicked(); }
+    background: tile.current ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 12px;
+        Rectangle {
+            width: 48px;
+            Cover {
+                width: 48px;
+                height: 48px;
+                round: root.tile.kind == "artist";
+                border-radius: root.tile.kind == "artist" ? 24px : 6px * Theme.corner;
+                source: root.tile.cover;
+                has-cover: root.tile.has-cover;
+                fallback: root.tile.kind == "artist" ? Icons.headphones : root.tile.kind == "album" ? Icons.albums : root.tile.kind == "playlist" ? Icons.playlists : Icons.note;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            Text {
+                text: root.tile.title;
+                font-size: 16px;
+                font-weight: 500;
+                color: root.tile.current ? Theme.accent : Theme.foreground;
+                overflow: elide;
+            }
+            Text {
+                text: root.tile.subtitle;
+                font-size: 13px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
+    }
+}
+
+// The pinned Liked Songs square: the accent with a white heart.
+component LikedSquare inherits Rectangle {
+    in property <length> size: 40px;
+    width: size;
+    height: size;
+    border-radius: 6px * Theme.corner + (size > 44px ? 2px : 0px);
+    background: Theme.accent;
+    Image { source: Icons.liked; width: root.size * 0.5; height: self.width; colorize: Theme.on-accent; }
+}
+
+component SmallButton inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    callback clicked;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { clicked(); }
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        colorize: ta.has-hover ? Theme.foreground : Theme.muted;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component Sidebar inherits Rectangle {
+    in property <bool> expanded: Nav.sidebar-expanded;
+    // Wide enough for the chips at their full size.
+    property <bool> wide: self.width >= 352px;
+    background: Theme.background;
+    border-radius: 12px * Theme.corner;
+    clip: true;
+    // ------------------------------------------------------------------ drawer
+    if root.expanded: VerticalLayout {
+        // Header: the Your Library name collapses the sidebar; + starts a playlist.
+        HorizontalLayout {
+            padding-top: 12px;
+            padding-left: 16px;
+            padding-right: 12px;
+            padding-bottom: 8px;
+            spacing: 6px;
+            Rectangle {
+                horizontal-stretch: 1;
+                height: 32px;
+                accessible-role: button;
+                accessible-label: "Collapse Your Library";
+                accessible-action-default => { Nav.toggle-sidebar(); }
+                ht := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Nav.toggle-sidebar(); }
+                }
+                HorizontalLayout {
+                    spacing: 10px;
+                    alignment: start;
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        source: Icons.library;
+                        width: 24px;
+                        height: 24px;
+                        colorize: ht.has-hover ? Theme.foreground : Theme.muted;
+                    }
+                    Text {
+                        text: "Your Library";
+                        font-size: 18px;
+                        font-weight: 700;
+                        color: ht.has-hover ? Theme.foreground : Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+            SmallButton {
+                icon: Icons.import;
+                label: "Import music from your computer";
+                clicked => { Nav.import(); }
+            }
+            SmallButton {
+                icon: Icons.add;
+                label: "Create playlist";
+                clicked => { Nav.new-playlist(); }
+            }
+        }
+        // What the list below shows.
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            padding-bottom: 10px;
+            spacing: 6px;
+            alignment: start;
+            for f in [{ id: "playlists", label: "Playlists" }, { id: "albums", label: "Albums" }, { id: "artists", label: "Artists" }, { id: "local", label: "Local" }]: Chip {
+                height: 34px;
+                text: f.label;
+                small: !root.wide;
+                selected: Nav.library-filter == f.id;
+                clicked => { Nav.set-filter(f.id); }
+            }
+        }
+        // Recently played, three deep, with the way to the whole history.
+        if Nav.recent.length > 0: VerticalLayout {
+            vertical-stretch: 0;
+            alignment: start;
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-top: 4px;
+                padding-bottom: 6px;
+                Text {
+                    text: "Recently played";
+                    font-size: 15px;
+                    font-weight: 700;
+                    color: Theme.foreground;
+                    horizontal-stretch: 1;
+                }
+                Text {
+                    text: "History";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: hlt.has-hover ? Theme.foreground : Theme.muted;
+                    hlt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Nav.navigate(Page.recent); }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                padding-bottom: 8px;
+                spacing: 2px;
+                for t[i] in Nav.recent: Rectangle {
+                    height: 60px;
+                    border-radius: Theme.r-sm;
+                    background: rt.has-hover ? Theme.hover : transparent;
+                    rt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Lists.play("jump-back", i); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 12px;
+                        Cover {
+                            y: (parent.height - self.height) / 2;
+                            width: 48px;
+                            height: 48px;
+                            border-radius: 6px * Theme.corner;
+                            source: t.cover;
+                            has-cover: t.has-cover;
+                        }
+                        VerticalLayout {
+                            alignment: center;
+                            Text {
+                                text: t.title;
+                                font-size: 15px;
+                                font-weight: 500;
+                                color: t.current ? Theme.accent : Theme.foreground;
+                                overflow: elide;
+                            }
+                            Text {
+                                text: t.subtitle;
+                                font-size: 13px;
+                                color: Theme.muted;
+                                overflow: elide;
+                            }
+                        }
+                    }
+                }
+            }
+            HorizontalLayout {
+                padding-left: 16px;
+                padding-right: 16px;
+                padding-bottom: 8px;
+                Rectangle { height: 1px; background: Theme.border; }
+            }
+        }
+        // Liked Songs, pinned, then whatever the chips chose.
+        Flickable {
+            vertical-stretch: 1;
+            min-height: 60px;
+            VerticalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 2px;
+                alignment: start;
+                Rectangle {
+                    height: 64px;
+                    border-radius: Theme.r-sm;
+                    background: Nav.page == Page.liked ? Theme.accent-container : lt.has-hover ? Theme.hover : transparent;
+                    animate background { duration: Theme.t-hover; }
+                    accessible-role: button;
+                    accessible-label: "Liked Songs";
+                    accessible-action-default => { Nav.open("liked", "liked"); }
+                    lt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Nav.open("liked", "liked"); }
+                    }
+                    HorizontalLayout {
+                        padding-left: 8px;
+                        padding-right: 8px;
+                        spacing: 12px;
+                        LikedSquare { y: 8px; size: 48px; }
+                        VerticalLayout {
+                            alignment: center;
+                            spacing: 2px;
+                            Text {
+                                text: "Liked Songs";
+                                font-size: 16px;
+                                font-weight: 600;
+                                color: Theme.foreground;
+                            }
+                            Text {
+                                text: "Pinned · " + Nav.liked-count;
+                                font-size: 13px;
+                                color: Theme.muted;
+                            }
+                        }
+                    }
+                }
+                for tile in Nav.items: LibraryRow {
+                    tile: tile;
+                    clicked => { Nav.open(tile.kind, tile.key); }
+                }
+            }
+        }
+        // Settings, with its shortcut.
+        VerticalLayout {
+            padding: 8px;
+            Rectangle {
+                height: 46px;
+                border-radius: 10px;
+                background: Nav.page == Page.settings ? Theme.accent-container : st.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.t-hover; }
+                accessible-role: button;
+                accessible-label: "Settings";
+                accessible-action-default => { Nav.navigate(Page.settings); }
+                st := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Nav.navigate(Page.settings); }
+                }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
+                    Image {
+                        y: (parent.height - self.height) / 2;
+                        source: Icons.settings;
+                        width: 20px;
+                        height: 20px;
+                        colorize: Nav.page == Page.settings ? Theme.on-accent-container : Theme.muted;
+                    }
+                    Text {
+                        text: "Settings";
+                        font-size: 15px;
+                        font-weight: 600;
+                        color: Nav.page == Page.settings ? Theme.on-accent-container : Theme.muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Text {
+                        text: "Ctrl ,";
+                        font-size: 11px;
+                        font-weight: 500;
+                        color: Theme.outline;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+    }
+    // -------------------------------------------------------------------- rail
+    if !root.expanded: VerticalLayout {
+        padding-top: 16px;
+        padding-bottom: 16px;
+        spacing: 12px;
+        alignment: stretch;
+        HorizontalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.library;
+                size: 44px;
+                glyph: 22px;
+                tint: Theme.muted;
+                label: "Expand Your Library";
+                clicked => { Nav.toggle-sidebar(); }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                border-radius: 22px;
+                background: ct.has-hover ? Theme.raised : Theme.panel;
+                accessible-role: button;
+                accessible-label: "Create playlist";
+                accessible-action-default => { Nav.new-playlist(); }
+                ct := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Nav.new-playlist(); }
+                }
+                Image { source: Icons.add; width: 18px; height: 18px; colorize: Theme.foreground; }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            Rectangle { width: 32px; height: 1px; background: Theme.border; }
+        }
+        Flickable {
+            vertical-stretch: 1;
+            VerticalLayout {
+                spacing: 4px;
+                alignment: start;
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 56px;
+                        height: 56px;
+                        border-radius: 12px;
+                        background: Nav.page == Page.liked ? Theme.accent-container : rl.has-hover ? Theme.hover : transparent;
+                        rl := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Nav.open("liked", "liked"); }
+                        }
+                        LikedSquare { size: 48px; }
+                    }
+                }
+                for tile in Nav.items: HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 56px;
+                        height: 56px;
+                        border-radius: 12px;
+                        accessible-role: button;
+                        accessible-label: tile.title;
+                        background: tile.current ? Theme.accent-container : it.has-hover ? Theme.hover : transparent;
+                        it := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Nav.open(tile.kind, tile.key); }
+                        }
+                        Cover {
+                            width: 48px;
+                            height: 48px;
+                            round: tile.kind == "artist";
+                            border-radius: tile.kind == "artist" ? 24px : 8px * Theme.corner;
+                            source: tile.cover;
+                            has-cover: tile.has-cover;
+                            fallback: tile.kind == "artist" ? Icons.headphones : tile.kind == "album" ? Icons.albums : Icons.playlists;
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.settings;
+                size: 44px;
+                active: Nav.page == Page.settings;
+                tint: Theme.muted;
+                label: "Settings";
+                clicked => { Nav.navigate(Page.settings); }
+            }
+        }
+    }
+}
+
+// One of the round history arrows on the left of the top bar.
+component Arrow inherits Rectangle {
+    in property <image> icon;
+    in property <bool> on;
+    in property <string> label;
+    callback clicked;
+    width: 36px;
+    height: 36px;
+    border-radius: 18px;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { clicked(); }
+    background: at.has-hover && on ? Theme.raised : Theme.panel;
+    animate background { duration: Theme.t-hover; }
+    at := TouchArea {
+        enabled: root.on;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        colorize: root.on ? Theme.foreground : Theme.outline;
+    }
+}
+
+// The bar above the panes: the sidebar toggle and the brand over the sidebar's width,
+// the history arrows, then Home and search in the middle.
+export component TopBar inherits Rectangle {
+    height: 64px;
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        padding-left: 8px;
+        padding-right: 16px;
+        spacing: 8px;
+        HorizontalLayout {
+            width: Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail;
+            spacing: Nav.sidebar-expanded ? 8px : 4px;
+            alignment: start;
+            IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.align-left;
+                size: 40px;
+                glyph: 22px;
+                tint: Theme.muted;
+                label: Nav.sidebar-expanded ? "Collapse sidebar" : "Expand sidebar";
+                clicked => { Nav.toggle-sidebar(); }
+            }
+            Rectangle {
+                y: (parent.height - self.height) / 2;
+                width: Nav.sidebar-expanded ? 40px : 36px;
+                height: self.width;
+                border-radius: Nav.sidebar-expanded ? 12px : 10px;
+                // The logo tile keeps its own violet gradient (brand-light to brand-deep).
+                background: @linear-gradient(135deg, #7b6cff 0%, #24186e 100%);
+                accessible-role: image;
+                accessible-label: "Rillune";
+                Image { source: Icons.brand; width: parent.width * 0.65; height: self.width; colorize: #ffffff; }
+            }
+            if Nav.sidebar-expanded: VerticalLayout {
+                padding-left: 4px;
+                alignment: center;
+                spacing: 1px;
+                Text {
+                    text: "Rillune";
+                    font-size: 19px;
+                    font-weight: 700;
+                    color: Theme.foreground;
+                }
+                Text {
+                    text: "Version " + Prefs.version;
+                    font-size: 12px;
+                    color: Theme.muted;
+                }
+            }
+        }
+        Arrow {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.back;
+            on: Nav.can-back;
+            label: "Back";
+            clicked => { Nav.back(); }
+        }
+        Arrow {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.forward;
+            on: Nav.can-forward;
+            label: "Forward";
+            clicked => { Nav.forward(); }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 48px;
+            height: 48px;
+            border-radius: 24px;
+            accessible-role: button;
+            accessible-label: "Home";
+            accessible-action-default => { Nav.navigate(Page.home); }
+            background: home.has-hover ? Theme.raised : Theme.panel;
+            animate background { duration: Theme.t-hover; }
+            home := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Nav.navigate(Page.home); }
+            }
+            Image {
+                source: Icons.home;
+                width: 22px;
+                height: 22px;
+                colorize: Nav.page == Page.home ? Theme.foreground : Theme.muted;
+            }
+        }
+        SearchField {
+            y: (parent.height - self.height) / 2;
+            width: clamp(root.width * 0.33, 180px, root.width < 1200px ? max(180px, root.width - (Nav.sidebar-expanded ? Nav.drawer-shown : 140px) - 330px) : 480px);
+            height: 48px;
+            hint: "Ctrl K";
+            placeholder: "What do you want to play?";
+            focus-request: Lists.focus-search;
+            text <=> Lists.query;
+            edited(t) => {
+                Lists.search(t);
+                if (Nav.page != Page.search) { Nav.navigate(Page.search); }
+            }
+            accepted(t) => { Lists.search(t); Nav.navigate(Page.search); }
+            focused => {
+                if (Lists.query != "" && Nav.page != Page.search) { Nav.navigate(Page.search); }
+            }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        Rectangle { width: 130px; }
+    }
+}
+
+// The line being sung, filling from the left in the sung colour.
+component SweptLine inherits Rectangle {
+    in property <string> text;
+    in property <float> sweep;
+    in property <length> size;
+    in property <color> sung;
+    in property <color> ahead;
+    height: label.preferred-height;
+    label := Text {
+        width: parent.width;
+        text: root.text;
+        wrap: word-wrap;
+        font-size: root.size;
+        font-weight: 700;
+        color: root.ahead;
+    }
+    // One row of this type, to know how many the line wrapped to.
+    one := Text {
+        visible: false;
+        text: "Xg";
+        font-size: root.size;
+        font-weight: 700;
+    }
+    property <int> rows: max(1, round(label.preferred-height / max(1px, one.preferred-height)));
+    if root.sweep > 0: Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        for row in root.rows: Rectangle {
+            x: 0;
+            y: row * self.height;
+            width: root.width * clamp(root.sweep * root.rows - row, 0, 1);
+            height: root.height / root.rows;
+            clip: true;
+            Text {
+                x: 0;
+                y: -parent.y;
+                width: label.width;
+                text: root.text;
+                wrap: word-wrap;
+                font-size: root.size;
+                font-weight: 700;
+                color: root.sung;
+            }
+        }
+    }
+}
+
+// The lyric lines for the full lyrics view: sung lines dim, coming ones dimmer, the
+// one being sung sweeping in.
+export component LyricLines inherits VerticalLayout {
+    in property <length> size: 22px;
+    in property <color> ink: Theme.foreground;
+    in property <color> dim: Theme.foreground.transparentize(0.58);
+    spacing: root.size * 0.6;
+    alignment: start;
+    for line in Player.lines: SweptLine {
+        text: line.text;
+        size: root.size;
+        sweep: line.state == 2 ? Player.sweep : 0;
+        sung: root.ink;
+        ahead: pick.has-hover ? root.ink.transparentize(0.15) : root.dim;
+        pick := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Player.seek-line(line.index); }
+        }
+    }
+}
+
+// The right-hand panel: the record's name, the cover, the song, a lyrics card that
+// opens the full lyrics, and what plays next.
+export component NowPlayingPanel inherits Rectangle {
+    background: Theme.panel;
+    border-radius: 12px * Theme.corner;
+    clip: true;
+    VerticalLayout {
+        padding-top: 20px;
+        padding-bottom: 20px;
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 14px;
+        HorizontalLayout {
+            Text {
+                text: Player.album != "" ? Player.album : "Now playing";
+                font-size: 15px;
+                font-weight: 700;
+                color: Theme.foreground;
+                vertical-alignment: center;
+                overflow: elide;
+                horizontal-stretch: 1;
+            }
+            IconButton {
+                icon: Icons.close;
+                size: 32px;
+                glyph: 16px;
+                tint: Theme.muted;
+                label: "Hide Now Playing";
+                clicked => { Nav.panel-shown = false; }
+            }
+        }
+        Rectangle {
+            height: min(parent.width - 36px, 304px);
+            Cover {
+                width: min(parent.width, parent.height);
+                height: self.width;
+                border-radius: Theme.r-lg;
+                source: Player.art;
+                has-cover: Player.has-cover;
+            }
+        }
+        HorizontalLayout {
+            spacing: 8px;
+            VerticalLayout {
+                spacing: 2px;
+                Text {
+                    text: Player.title;
+                    font-size: 19px;
+                    font-weight: 700;
+                    color: Theme.foreground;
+                    overflow: elide;
+                }
+                Text {
+                    text: Player.artist;
+                    font-size: 14px;
+                    color: Theme.muted;
+                    overflow: elide;
+                }
+            }
+            if Player.has-track: IconButton {
+                y: (parent.height - self.height) / 2;
+                size: 32px;
+                icon: Player.liked ? Icons.liked : Icons.like;
+                active: Player.liked;
+                tint: Theme.muted;
+                label: Player.liked ? "Remove from Liked Songs" : "Save to Liked Songs";
+                clicked => { Player.like-current(); }
+            }
+        }
+        // The lyrics card: the line being sung and the next one.
+        Rectangle {
+            border-radius: Theme.r-md;
+            background: lc.has-hover ? Theme.accent-container.mix(Theme.foreground, 92%) : Theme.accent-container;
+            animate background { duration: Theme.t-hover; }
+            accessible-role: button;
+            accessible-label: "Lyrics";
+            accessible-action-default => { Nav.navigate(Page.lyrics); }
+            lc := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Nav.navigate(Page.lyrics); }
+            }
+            VerticalLayout {
+                padding-top: 14px;
+                padding-bottom: 14px;
+                padding-left: 16px;
+                padding-right: 16px;
+                spacing: 6px;
+                Text {
+                    text: "Lyrics";
+                    font-size: 12px;
+                    font-weight: 700;
+                    color: Theme.on-accent-container;
+                }
+                if Player.card-now != "": SweptLine {
+                    text: Player.card-now;
+                    size: 16px;
+                    sweep: Player.sweep;
+                    sung: Theme.dark ? #ffffff : Theme.on-accent-container;
+                    ahead: Theme.on-accent-container.transparentize(0.45);
+                }
+                if Player.card-next != "": Text {
+                    text: Player.card-next;
+                    font-size: 16px;
+                    font-weight: 700;
+                    wrap: word-wrap;
+                    color: Theme.on-accent-container.transparentize(0.45);
+                }
+                if Player.card-now == "" && Player.card-next == "": Text {
+                    text: Player.lyrics-note;
+                    font-size: 13px;
+                    color: Theme.on-accent-container.transparentize(0.25);
+                    wrap: word-wrap;
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 8px;
+            vertical-stretch: 1;
+            Text {
+                text: Lists.up-next.length > 0 ? "Next in queue" : "Nothing queued after this song";
+                font-size: 13px;
+                font-weight: 700;
+                color: Theme.foreground;
+            }
+            Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                // Placed, not laid out, so a long queue never makes the panel taller.
+                VerticalLayout {
+                    x: 0;
+                    y: 0;
+                    width: parent.width;
+                    alignment: start;
+                    spacing: 2px;
+                    for song[i] in Lists.up-next: Rectangle {
+                        height: 60px;
+                        border-radius: Theme.r-sm;
+                        background: nt.has-hover ? Theme.hover : transparent;
+                        nt := TouchArea {
+                            mouse-cursor: pointer;
+                            double-clicked => { Lists.play("up-next", i); }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                                    SongMenu.x = self.absolute-position.x + self.mouse-x;
+                                    SongMenu.y = self.absolute-position.y + self.mouse-y;
+                                    Lists.menu("up-next", i);
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 10px;
+                            padding-right: 4px;
+                            Cover {
+                                y: (parent.height - self.height) / 2;
+                                width: 48px;
+                                height: 48px;
+                                border-radius: 6px;
+                                source: song.cover;
+                                has-cover: song.has-cover;
+                            }
+                            VerticalLayout {
+                                alignment: center;
+                                spacing: 2px;
+                                Text {
+                                    text: song.title;
+                                    font-size: 14px;
+                                    font-weight: 500;
+                                    color: Theme.foreground;
+                                    overflow: elide;
+                                }
+                                Text {
+                                    text: song.artist;
+                                    font-size: 12px;
+                                    color: Theme.muted;
+                                    overflow: elide;
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+// A small square button in the play bar's right group.
+component BarButton inherits Rectangle {
+    in property <image> icon;
+    in property <bool> active;
+    in property <string> label;
+    callback clicked;
+    width: 32px;
+    height: 32px;
+    border-radius: 8px * Theme.corner;
+    accessible-role: button;
+    accessible-label: label;
+    accessible-checked: active;
+    accessible-action-default => { clicked(); }
+    background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    Image {
+        source: root.icon;
+        width: 18px;
+        height: 18px;
+        colorize: root.active ? Theme.accent : ta.has-hover ? Theme.foreground : Theme.muted;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover) {
+                Tip.x = root.absolute-position.x + root.width / 2;
+                Tip.y = root.absolute-position.y;
+                Tip.tall = root.height;
+                Tip.text = root.label;
+            } else if (Tip.text == root.label) {
+                Tip.text = "";
+            }
+        }
+        clicked => { root.clicked(); }
+    }
+    if root.active: Rectangle {
+        x: 14px;
+        y: 28px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+}
+
+// The play bar, flat on the window's ground: the song on the left, transport and
+// seek in the middle, the panel toggles and volume on the right.
+export component PlayBar inherits Rectangle {
+    in property <bool> compact;
+    height: 88px;
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        padding-left: 16px;
+        padding-right: 16px;
+        spacing: 16px;
+        // Left: cover, title, artist with the quality badge.
+        HorizontalLayout {
+            width: root.compact ? 260px : 360px;
+            spacing: 12px;
+            Rectangle {
+                width: 60px;
+                Cover {
+                    width: 60px;
+                    height: 60px;
+                    border-radius: 6px * Theme.corner;
+                    source: Player.cover;
+                    has-cover: Player.has-cover;
+                }
+                TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Nav.navigate(Page.lyrics); }
+                }
+            }
+            VerticalLayout {
+                alignment: center;
+                spacing: 2px;
+                Text {
+                    text: Player.title;
+                    font-size: 14px;
+                    font-weight: 600;
+                    color: Theme.foreground;
+                    overflow: elide;
+                }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    Text {
+                        text: Player.artist;
+                        font-size: 12px;
+                        color: Theme.muted;
+                        overflow: elide;
+                    }
+                    if Player.quality != "": Rectangle {
+                        width: badge.preferred-width + 10px;
+                        height: 16px;
+                        border-radius: 4px;
+                        background: Theme.accent-container;
+                        badge := Text {
+                            text: Player.quality;
+                            font-size: 10px;
+                            font-weight: 700;
+                            color: Theme.on-accent-container;
+                        }
+                    }
+                }
+            }
+            if Player.has-track: IconButton {
+                y: (parent.height - self.height) / 2;
+                size: 32px;
+                glyph: 18px;
+                icon: Player.liked ? Icons.liked : Icons.like;
+                active: Player.liked;
+                tint: Theme.muted;
+                label: Player.liked ? "Remove from Liked Songs" : "Save to Liked Songs";
+                clicked => { Player.like-current(); }
+            }
+        }
+        // Centre: transport over the seek bar.
+        VerticalLayout {
+            horizontal-stretch: 1;
+            alignment: center;
+            spacing: 6px;
+            HorizontalLayout {
+                alignment: center;
+                spacing: 18px;
+                IconButton {
+                    icon: Icons.shuffle;
+                    size: 32px;
+                    glyph: 18px;
+                    active: Player.shuffle > 0;
+                    dot: true;
+                    tint: Theme.muted;
+                    label: Player.shuffle > 0 ? "Shuffle is on" : "Shuffle is off";
+                    clicked => { Player.cycle-shuffle(); }
+                }
+                IconButton {
+                    icon: Icons.previous;
+                    size: 32px;
+                    glyph: 20px;
+                    tint: Theme.foreground;
+                    label: "Previous";
+                    clicked => { Player.previous(); }
+                }
+                IconButton {
+                    icon: Player.playing ? Icons.pause : Icons.play;
+                    size: 40px;
+                    glyph: 18px;
+                    filled: true;
+                    label: Player.playing ? "Pause" : "Play";
+                    clicked => { Player.toggle(); }
+                }
+                IconButton {
+                    icon: Icons.next;
+                    size: 32px;
+                    glyph: 20px;
+                    tint: Theme.foreground;
+                    label: "Next";
+                    clicked => { Player.next(); }
+                }
+                Rectangle {
+                    width: 32px;
+                    IconButton {
+                        icon: Icons.repeat;
+                        size: 32px;
+                        glyph: 18px;
+                        active: Player.repeat > 0;
+                        dot: true;
+                        tint: Theme.muted;
+                        label: Player.repeat == 2 ? "Repeating this song" : Player.repeat == 1 ? "Repeating the queue" : "Repeat is off";
+                        clicked => { Player.cycle-repeat(); }
+                    }
+                    if Player.repeat == 2: Rectangle {
+                        x: 20px;
+                        y: 2px;
+                        width: 12px;
+                        height: 12px;
+                        border-radius: 6px;
+                        background: Theme.accent;
+                        Text { text: "1"; font-size: 8px; font-weight: 700; color: Theme.on-accent; }
+                    }
+                }
+            }
+            // The seek row: at most 620 wide, centred under the transport.
+            Rectangle {
+                height: 18px;
+                HorizontalLayout {
+                    width: min(620px, parent.width);
+                    height: parent.height;
+                    x: (parent.width - self.width) / 2;
+                    y: 0;
+                    spacing: 10px;
+                    Text {
+                        text: Player.elapsed;
+                        font-size: 12px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                    Bar {
+                        value: Player.progress;
+                        fill: Theme.foreground;
+                        released(v) => { Player.seek(v); }
+                    }
+                    Text {
+                        text: Player.total;
+                        font-size: 12px;
+                        color: Theme.muted;
+                        vertical-alignment: center;
+                    }
+                }
+            }
+        }
+        // Right: lyrics in the panel, queue, the panel, volume, full-screen lyrics.
+        HorizontalLayout {
+            width: root.compact ? 304px : 360px;
+            alignment: end;
+            spacing: 4px;
+            BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.words;
+                label: "Full-screen lyrics";
+                clicked => { Nav.navigate(Page.lyrics); }
+            }
+            BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.queue;
+                active: Nav.page == Page.queue;
+                label: "Queue";
+                clicked => { Nav.navigate(Nav.page == Page.queue ? Page.home : Page.queue); }
+            }
+            BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.lyrics;
+                active: Nav.panel-shown;
+                label: Nav.panel-shown ? "Hide the side panel" : "Show the side panel";
+                clicked => { Nav.panel-shown = !Nav.panel-shown; }
+            }
+            BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.equalizer;
+                active: Sound.shown;
+                label: "Sound: presets, equaliser, speed and effects";
+                clicked => { Sound.shown = !Sound.shown; }
+            }
+            BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.timer;
+                active: Sound.sleep-on;
+                label: "Sleep timer: " + Sound.sleep-label;
+                clicked => { Sound.shown = !Sound.shown; }
+            }
+            BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: Player.volume <= 0.001 ? Icons.volume-off : Player.volume < 0.34 ? Icons.volume-low : Icons.volume;
+                label: Player.volume <= 0.001 ? "Sound on" : "Mute";
+                clicked => { Player.mute(); }
+            }
+            Bar {
+                y: (parent.height - self.height) / 2;
+                width: 88px;
+                value: Player.volume;
+                fill: Theme.foreground;
+                moved(v) => { Player.set-volume(v); }
+                released(v) => { Player.set-volume(v); }
+            }
+        }
+    }
+}

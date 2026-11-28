@@ -63,6 +63,8 @@ pub fn explain(error: &reqwest::Error) -> String {
             code => format!("The service answered with an error ({code})."),
         }
     } else {
-        format!("The request failed: {error}")
+        // Without the address: a music server's carries its sign-in.
+        let text = error.to_string();
+        format!("The request failed: {}", text.split(" for url").next().unwrap_or_default())
     }
 }

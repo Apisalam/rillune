@@ -12,6 +12,8 @@ pub mod discord;
 #[cfg(not(target_os = "android"))]
 pub mod hotkeys;
 pub mod lastfm;
+#[cfg(not(target_os = "android"))]
+pub mod media;
 pub mod sleep;
 pub mod taskbar;
 pub mod tray;

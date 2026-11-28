@@ -1,0 +1,947 @@
+// The small pieces every page is built from. Each interactive one has the three
+// states the GPUI app draws: an 8 % hover layer, a 12 % pressed layer, and an accent
+// ring when it holds keyboard focus (focus arrives by Tab, never by click, so the
+// ring only shows for keyboard users).
+
+import { Theme, Type, Metrics } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Song, Tile, Tip, SongMenu } from "state.slint";
+
+// The design system's focus ring: 2 px of accent, 2 px outside the control.
+component FocusRing inherits Rectangle {
+    in property <bool> shown;
+    background: transparent;
+    border-width: shown ? 2px : 0px;
+    border-color: Theme.accent;
+}
+
+// A round icon button: transport controls, panel toggles, row actions.
+export component IconButton inherits Rectangle {
+    in property <image> icon;
+    in property <length> size: 36px;
+    in property <length> glyph: 20px;
+    // Icons rest in `outline` and turn `foreground` on hover (design system).
+    in property <color> tint: Theme.outline;
+    in property <bool> active;
+    in property <bool> enabled: true;
+    in property <bool> filled;
+    in property <string> label;
+    in property <bool> dot;
+    callback clicked;
+    width: size;
+    height: size;
+    border-radius: self.height / 2;
+    if root.dot && root.active: Rectangle {
+        x: (root.width - 4px) / 2;
+        y: root.height - 4px;
+        width: 4px;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.accent;
+    }
+    accessible-role: button;
+    accessible-label: label;
+    accessible-action-default => { clicked(); }
+    background: filled ? (ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
+        : ta.pressed ? Theme.pressed : ta.has-hover && enabled ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    Image {
+        source: root.icon;
+        width: root.glyph;
+        height: root.glyph;
+        colorize: !root.enabled ? root.tint.transparentize(0.62) : root.filled ? Theme.on-accent : root.active ? Theme.accent : ta.has-hover ? Theme.foreground : root.tint;
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        changed has-hover => {
+            if (self.has-hover) {
+                Tip.x = root.absolute-position.x + root.width / 2;
+                Tip.y = root.absolute-position.y;
+                Tip.tall = root.height;
+                Tip.text = root.label;
+            } else if (Tip.text == root.label) {
+                Tip.text = "";
+            }
+        }
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        enabled: root.enabled;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+}
+
+// A pill button with a label and an optional icon. `primary` is the accent fill.
+export component Button inherits Rectangle {
+    in property <string> text;
+    in property <image> icon;
+    in property <bool> has-icon;
+    in property <bool> primary;
+    in property <bool> ghost;
+    in property <bool> enabled: true;
+    in property <length> font-size: Type.meta;
+    callback clicked;
+    height: 40px;
+    min-width: lay.preferred-width;
+    border-radius: min(self.height / 2, Theme.r-xl);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    background: primary ? (ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
+        : ghost ? (ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent)
+        : (ta.pressed ? Theme.highest : ta.has-hover ? Theme.highest.mix(Theme.raised, 50%) : Theme.raised);
+    animate background { duration: Theme.t-hover; }
+    lay := HorizontalLayout {
+        padding-left: root.ghost ? 12px : 18px;
+        padding-right: root.ghost ? 12px : 18px;
+        spacing: 8px;
+        alignment: center;
+        if root.has-icon: Image {
+            y: (parent.height - self.height) / 2;
+            source: root.icon;
+            width: 18px;
+            height: 18px;
+            colorize: root.primary ? Theme.on-accent : Theme.foreground;
+        }
+        Text {
+            text: root.text;
+            vertical-alignment: center;
+            font-size: root.font-size;
+            font-weight: 600;
+            color: !root.enabled ? Theme.muted.transparentize(0.4) : root.primary ? Theme.on-accent : Theme.foreground;
+        }
+    }
+    ta := TouchArea {
+        enabled: root.enabled;
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+}
+
+// A filter chip, Riff's search chips: 32 high, 14 padding, 16 radius.
+export component Chip inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    // The sidebar's chips: 12 pixel words, 12 pixels either side.
+    in property <bool> small;
+    callback clicked;
+    height: small ? 30px : 32px;
+    min-width: label.preferred-width + (small ? 24px : 28px);
+    border-radius: min(16px * Theme.corner, 16px);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: selected;
+    accessible-action-default => { clicked(); }
+    background: selected ? Theme.accent-container : ta.pressed ? Theme.highest : ta.has-hover ? Theme.highest.mix(Theme.raised, 50%) : Theme.raised;
+    animate background { duration: Theme.t-hover; }
+    label := Text {
+        text: root.text;
+        font-size: root.small ? 12px : Type.chip;
+        font-weight: root.selected ? 600 : 500;
+        color: root.selected ? Theme.on-accent-container : Theme.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+}
+
+// The Material switch: 52 x 32 track, the knob grows when on.
+export component Switch inherits Rectangle {
+    in property <bool> checked;
+    callback toggled;
+    width: 52px;
+    height: 32px;
+    border-radius: 16px;
+    accessible-role: switch;
+    accessible-checked: checked;
+    accessible-action-default => { toggled(); }
+    background: checked ? Theme.accent : Theme.highest;
+    border-width: checked ? 0px : 2px;
+    border-color: Theme.outline;
+    animate background { duration: Theme.t-fast; }
+    knob := Rectangle {
+        width: root.checked ? 24px : 16px;
+        height: self.width;
+        border-radius: self.width / 2;
+        x: root.checked ? root.width - self.width - 4px : 8px;
+        y: (root.height - self.height) / 2;
+        background: root.checked ? Theme.on-accent : Theme.outline;
+        animate x, width { duration: Theme.t-fast; easing: ease-out; }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.toggled(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.toggled(); return accept; }
+            reject
+        }
+    }
+    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: 20px; shown: fs.has-focus; }
+}
+
+// A thin bar slider: the play bar's seek and volume. The value is only reported on
+// release for seeking (`released`) and continuously for volume (`moved`).
+export component Bar inherits Rectangle {
+    in property <float> value;
+    in property <bool> always-knob;
+    in property <color> fill: Theme.foreground;
+    callback moved(float);
+    callback released(float);
+    property <bool> dragging: ta.pressed;
+    property <float> drag-value;
+    property <float> shown: dragging ? drag-value : value;
+    property <bool> lit: ta.has-hover || dragging;
+    height: 16px;
+    accessible-role: slider;
+    accessible-value: round(shown * 100) + "%";
+    track := Rectangle {
+        y: (parent.height - self.height) / 2;
+        height: 4px;
+        border-radius: 2px;
+        background: Theme.highest;
+        Rectangle {
+            x: 0;
+            width: parent.width * clamp(root.shown, 0, 1);
+            border-radius: 2px;
+            background: root.lit ? Theme.accent : root.fill;
+        }
+    }
+    if root.lit || root.always-knob: Rectangle {
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        x: clamp(root.width * root.shown - 6px, -6px, root.width - 6px);
+        y: (root.height - self.height) / 2;
+        background: Theme.foreground;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.drag-value = clamp(self.mouse-x / self.width, 0, 1);
+                root.moved(root.drag-value);
+            }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                root.released(clamp(self.mouse-x / self.width, 0, 1));
+            }
+        }
+        moved => {
+            if (self.pressed) {
+                root.drag-value = clamp(self.mouse-x / self.width, 0, 1);
+                root.moved(root.drag-value);
+            }
+        }
+        scroll-event(e) => {
+            if (e.delta-y != 0) {
+                root.released(clamp(root.value + (e.delta-y > 0 ? 0.05 : -0.05), 0, 1));
+                return accept;
+            }
+            reject
+        }
+    }
+}
+
+// A cover, or the note glyph on a raised square while there is none.
+export component Cover inherits Rectangle {
+    in property <image> source;
+    in property <bool> has-cover;
+    in property <image> fallback: Icons.note;
+    in property <bool> round;
+    border-radius: round ? self.width / 2 : Theme.r-md;
+    background: Theme.highest;
+    clip: true;
+    if !root.has-cover: Image {
+        source: root.fallback;
+        width: min(root.width, root.height) * 0.4;
+        height: self.width;
+        colorize: Theme.muted.transparentize(0.3);
+    }
+    if root.has-cover: Image {
+        source: root.source;
+        width: root.width;
+        height: root.height;
+        image-fit: cover;
+    }
+}
+
+// The bars that stand in for a cover's play button on the song playing now.
+component Playing inherits Rectangle {
+    in property <bool> moving;
+    in property <color> ink: Theme.accent;
+    width: 16px;
+    height: 14px;
+    for h[i] in [0.55, 1.0, 0.7] : Rectangle {
+        x: i * 6px;
+        y: parent.height - self.height;
+        width: 3px;
+        height: parent.height * h;
+        border-radius: 1px;
+        background: root.ink;
+    }
+}
+
+// One song in a list: 44 thumb, title over artist, album column when wide, the
+// heart and the length. Riff's rows: 18 x 10 padding, 10 radius.
+export component SongRow inherits Rectangle {
+    in property <Song> song;
+    in property <int> index;
+    in property <bool> show-index;
+    in property <bool> wide;
+    callback play();
+    callback like();
+    callback more();
+    height: max(52px, 64px * (0.8 + 0.2 * Theme.density));
+    border-radius: min(10px * Theme.corner, 14px);
+    accessible-role: list-item;
+    accessible-label: song.title + ", " + song.artist;
+    accessible-action-default => { play(); }
+    // The playing row sits on accent-container with its marker (design system).
+    background: song.playing ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => { root.play(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                SongMenu.x = self.absolute-position.x + self.mouse-x;
+                SongMenu.y = self.absolute-position.y + self.mouse-y;
+                root.more();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 8px;
+        spacing: 14px;
+        if root.show-index: Rectangle {
+            width: 24px;
+            if !root.song.playing && !ta.has-hover: Text {
+                text: root.index + 1;
+                color: Theme.muted;
+                font-size: Type.small;
+                horizontal-alignment: center;
+                vertical-alignment: center;
+            }
+            if root.song.playing && !ta.has-hover: Playing { ink: Theme.on-accent-container; }
+            if ta.has-hover: Image {
+                source: Icons.play-solid;
+                width: 16px;
+                height: 16px;
+                colorize: Theme.foreground;
+            }
+        }
+        Rectangle {
+            width: Metrics.row-thumb;
+            Cover {
+                width: Metrics.row-thumb;
+                height: Metrics.row-thumb;
+                source: root.song.cover;
+                has-cover: root.song.has-cover;
+                border-radius: Theme.r-sm;
+            }
+            if !root.show-index && ta.has-hover: Rectangle {
+                width: Metrics.row-thumb;
+                height: Metrics.row-thumb;
+                border-radius: Theme.r-sm;
+                background: #00000070;
+                Image { source: Icons.play-solid; width: 18px; height: 18px; colorize: white; }
+            }
+        }
+        VerticalLayout {
+            preferred-width: 0px;
+            min-width: 0px;
+            alignment: center;
+            spacing: 3px;
+            horizontal-stretch: 3;
+            Text {
+                text: root.song.title;
+                color: root.song.playing ? Theme.on-accent-container : Theme.foreground;
+                font-size: Type.body;
+                font-weight: 500;
+                overflow: elide;
+            }
+            Text {
+                text: root.song.artist;
+                color: Theme.muted;
+                font-size: Type.subtitle;
+                overflow: elide;
+            }
+        }
+        if root.wide: Text {
+            preferred-width: 0px;
+            min-width: 0px;
+            horizontal-stretch: 2;
+            text: root.song.album;
+            color: Theme.muted;
+            font-size: Type.subtitle;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        Rectangle {
+            width: 36px;
+            if root.song.liked || ta.has-hover: IconButton {
+                icon: root.song.liked ? Icons.liked : Icons.like;
+                active: root.song.liked;
+                tint: Theme.muted;
+                size: 32px;
+                glyph: 18px;
+                label: root.song.liked ? "Remove from liked songs" : "Add to liked songs";
+                clicked => { root.like(); }
+            }
+        }
+        Text {
+            width: 48px;
+            text: root.song.length;
+            color: Theme.muted;
+            font-size: Type.small;
+            horizontal-alignment: right;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// Home's quick tile: a 60 pixel cover and the title, on a faint foreground layer.
+export component QuickTile inherits Rectangle {
+    in property <Song> song;
+    callback play();
+    height: 60px;
+    border-radius: 8px * Theme.corner;
+    clip: true;
+    accessible-role: button;
+    accessible-label: song.title;
+    accessible-action-default => { play(); }
+    background: ta.pressed ? Theme.foreground.transparentize(0.82) : ta.has-hover || root.song.playing ? Theme.foreground.transparentize(0.86) : Theme.foreground.transparentize(0.92);
+    animate background { duration: Theme.t-hover; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.play(); }
+    }
+    HorizontalLayout {
+        spacing: 12px;
+        padding-right: 10px;
+        Cover {
+            width: 60px;
+            border-radius: 0;
+            source: root.song.cover;
+            has-cover: root.song.has-cover;
+        }
+        Text {
+            text: root.song.title;
+            font-size: 14px;
+            font-weight: 600;
+            color: root.song.playing ? Theme.accent : Theme.foreground;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if ta.has-hover || root.song.playing: Rectangle {
+            width: 32px;
+            Rectangle {
+                width: 32px;
+                height: 32px;
+                border-radius: 16px;
+                background: Theme.accent;
+                Image {
+                    source: root.song.playing ? Icons.pause : Icons.play-solid;
+                    width: 14px;
+                    height: 14px;
+                    colorize: Theme.on-accent;
+                }
+            }
+        }
+    }
+}
+
+// A song in an album, playlist or artist page: number, title over artist, plays and
+// length, as the main design's track table lays them out. The one playing sits on
+// accent-container with its number and title in the accent.
+export component TrackRow inherits Rectangle {
+    in property <Song> song;
+    in property <int> index;
+    in property <bool> wide;
+    callback play();
+    callback like();
+    callback more();
+    height: 56px;
+    border-radius: 8px * Theme.corner;
+    accessible-role: list-item;
+    accessible-label: song.title + ", " + song.artist;
+    accessible-action-default => { play(); }
+    background: song.playing ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        double-clicked => { root.play(); }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                SongMenu.x = self.absolute-position.x + self.mouse-x;
+                SongMenu.y = self.absolute-position.y + self.mouse-y;
+                root.more();
+            }
+        }
+    }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 16px;
+        Rectangle {
+            width: 40px;
+            if !ta.has-hover: Text {
+                x: 0;
+                text: root.song.playing ? "▶" : root.index + 1;
+                font-size: 14px;
+                color: root.song.playing ? Theme.accent : Theme.muted;
+                vertical-alignment: center;
+            }
+            if ta.has-hover: Image {
+                x: 0;
+                source: Icons.play-solid;
+                width: 14px;
+                height: 14px;
+                colorize: Theme.foreground;
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            Text {
+                text: root.song.title;
+                font-size: 15px;
+                font-weight: 500;
+                color: root.song.playing ? Theme.accent : Theme.foreground;
+                overflow: elide;
+            }
+            Text {
+                text: root.song.artist;
+                font-size: 13px;
+                color: Theme.muted;
+                overflow: elide;
+            }
+        }
+        if root.wide: Text {
+            width: 140px;
+            text: root.song.plays;
+            font-size: 13px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+        Rectangle {
+            width: 32px;
+            if root.song.liked || ta.has-hover: IconButton {
+                icon: root.song.liked ? Icons.liked : Icons.like;
+                active: root.song.liked;
+                tint: Theme.muted;
+                size: 32px;
+                glyph: 16px;
+                label: root.song.liked ? "Remove from Liked Songs" : "Save to Liked Songs";
+                clicked => { root.like(); }
+            }
+        }
+        Text {
+            width: 48px;
+            text: root.song.length;
+            font-size: 13px;
+            color: Theme.muted;
+            vertical-alignment: center;
+        }
+    }
+}
+
+// A cover card for shelves and grids. Artists get a round picture. On hover the card
+// lifts onto a raised surface and the accent play button rises in its corner.
+export component Card inherits Rectangle {
+    in property <Tile> tile;
+    in property <length> cover-size: Metrics.card;
+    out property <bool> hovered: ta.has-hover || pta-hot;
+    property <bool> pta-hot;
+    callback open();
+    callback play();
+    property <bool> round: tile.kind == "artist";
+    width: cover-size + 16px;
+    height: cover-size + 76px;
+    border-radius: Theme.r-lg;
+    accessible-role: button;
+    accessible-label: tile.title;
+    accessible-action-default => { open(); }
+    background: ta.has-hover ? Theme.raised : transparent;
+    animate background { duration: Theme.t-fast; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.open(); }
+    }
+    VerticalLayout {
+        padding: 8px;
+        spacing: 10px;
+        alignment: start;
+        Rectangle {
+            height: root.cover-size;
+            Cover {
+                width: root.cover-size;
+                height: root.cover-size;
+                round: root.round;
+                border-radius: root.round ? root.cover-size / 2 : min(12px * Theme.corner, 24px);
+                source: root.tile.cover;
+                has-cover: root.tile.has-cover;
+                fallback: root.tile.kind == "artist" ? Icons.headphones : root.tile.kind == "album" ? Icons.albums : root.tile.kind == "playlist" ? Icons.playlists : Icons.note;
+            }
+            play := Rectangle {
+                width: 46px;
+                height: 46px;
+                border-radius: 23px;
+                x: parent.width - self.width - 8px;
+                y: parent.height - self.height - (ta.has-hover ? 8px : 0px);
+                opacity: ta.has-hover ? 1 : 0;
+                background: pta.has-hover ? Theme.accent.brighter(8%) : Theme.accent;
+                animate opacity, y { duration: Theme.t-fast; easing: ease-out; }
+                Image { source: Icons.play-solid; width: 20px; height: 20px; colorize: Theme.on-accent; }
+                pta := TouchArea {
+                    changed has-hover => { root.pta-hot = self.has-hover; }
+                    enabled: ta.has-hover;
+                    mouse-cursor: pointer;
+                    clicked => { root.play(); }
+                }
+            }
+        }
+        VerticalLayout {
+            spacing: 2px;
+            Text {
+                text: root.tile.title;
+                font-size: 15px;
+                font-weight: 600;
+                color: Theme.foreground;
+                overflow: elide;
+                horizontal-alignment: root.round ? center : left;
+            }
+            Text {
+                text: root.tile.subtitle;
+                font-size: Type.small;
+                color: Theme.muted;
+                overflow: elide;
+                horizontal-alignment: root.round ? center : left;
+            }
+        }
+    }
+}
+
+// A shelf heading with an optional action on the right.
+export component ShelfHeader inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> action;
+    callback activated;
+    alignment: space-between;
+    Text {
+        text: root.title;
+        font-size: Type.section;
+        font-weight: 700;
+        color: Theme.foreground;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.action != "": Button {
+        ghost: true;
+        text: root.action;
+        height: 32px;
+        font-size: Type.small;
+        clicked => { root.activated(); }
+    }
+}
+
+// The rounded search field: 44 high, search glyph, clear button.
+export component SearchField inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder: "What do you want to play?";
+    in property <string> hint;
+    callback edited(string);
+    callback accepted(string);
+    callback focused();
+    height: 44px;
+    border-radius: min(self.height / 2, self.height / 2 * Theme.corner + 4px);
+    background: input.has-focus ? Theme.raised : ta.has-hover ? Theme.raised.mix(Theme.panel, 50%) : Theme.panel;
+    border-width: input.has-focus ? 2px : 0px;
+    border-color: Theme.accent;
+    animate background { duration: Theme.t-hover; }
+    ta := TouchArea {
+        mouse-cursor: MouseCursor.text;
+        clicked => { input.focus(); }
+    }
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 6px;
+        spacing: 10px;
+        Image {
+            y: (parent.height - self.height) / 2;
+            source: Icons.search;
+            width: 20px;
+            height: 20px;
+            colorize: Theme.muted;
+        }
+        Rectangle {
+            if root.text == "": Text {
+                x: 0;
+                width: parent.width;
+                text: root.placeholder;
+                color: Theme.muted;
+                font-size: 15px;
+                vertical-alignment: center;
+                overflow: elide;
+            }
+            input := TextInput {
+                text <=> root.text;
+                color: Theme.foreground;
+                font-size: 15px;
+                vertical-alignment: center;
+                selection-background-color: Theme.accent.transparentize(0.6);
+                single-line: true;
+                edited => { root.edited(self.text); }
+                accepted => { root.accepted(self.text); }
+                changed has-focus => { if (self.has-focus) { root.focused(); } }
+            }
+        }
+        if root.text == "" && root.hint != "": Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: hint-text.preferred-width + 12px;
+            height: 22px;
+            border-radius: 6px;
+            border-width: 1px;
+            border-color: Theme.border;
+            hint-text := Text {
+                text: root.hint;
+                font-size: 12px;
+                color: Theme.outline;
+            }
+        }
+        if root.text == "" && root.hint != "": Rectangle { width: 6px; }
+        if root.text != "": IconButton {
+            y: (parent.height - self.height) / 2;
+            icon: Icons.close;
+            size: 32px;
+            glyph: 16px;
+            tint: Theme.muted;
+            label: "Clear search";
+            clicked => {
+                root.text = "";
+                root.edited("");
+                input.focus();
+            }
+        }
+    }
+    // Ctrl+F (or the phone's Search tab) asks for the field by bumping this.
+    in property <int> focus-request;
+    changed focus-request => { input.focus(); }
+}
+
+// A settings row: a label with a note on the left and the control on the right.
+export component SettingRow inherits Rectangle {
+    in property <string> label;
+    in property <string> note;
+    in property <bool> stacked;
+    min-height: lay.preferred-height;
+    lay := HorizontalLayout {
+        padding-top: 14px;
+        padding-bottom: 14px;
+        spacing: 16px;
+        VerticalLayout {
+            alignment: center;
+            spacing: 4px;
+            horizontal-stretch: 1;
+            // Wrapped words may shrink below one line, or the row would push the page
+            // wider than the pane.
+            min-width: 120px;
+            Text {
+                text: root.label;
+                font-size: Type.body;
+                font-weight: 500;
+                color: Theme.foreground;
+                wrap: word-wrap;
+                min-width: 0px;
+            }
+            if root.note != "": Text {
+                text: root.note;
+                font-size: Type.small;
+                color: Theme.muted;
+                wrap: word-wrap;
+                min-width: 0px;
+            }
+        }
+        HorizontalLayout {
+            alignment: end;
+            horizontal-stretch: 0;
+            @children
+        }
+    }
+}
+
+// A group of settings on a raised card, with a heading.
+export component SettingGroup inherits VerticalLayout {
+    in property <string> title;
+    in property <image> icon;
+    spacing: 10px;
+    HorizontalLayout {
+        spacing: 10px;
+        alignment: start;
+        Image {
+            y: (parent.height - self.height) / 2;
+            source: root.icon;
+            width: 20px;
+            height: 20px;
+            colorize: Theme.accent;
+        }
+        Text {
+            text: root.title;
+            font-size: Type.title;
+            font-weight: 700;
+            color: Theme.foreground;
+        }
+    }
+    Rectangle {
+        border-radius: Theme.r-lg;
+        background: Theme.low;
+        VerticalLayout {
+            padding-left: 18px;
+            padding-right: 18px;
+            padding-top: 4px;
+            padding-bottom: 4px;
+            @children
+        }
+    }
+}
+
+// A thin divider between settings rows.
+export component Divider inherits Rectangle {
+    height: 1px;
+    background: Theme.border.transparentize(0.55);
+}
+
+// One segment of a segmented control.
+export component Segment inherits Rectangle {
+    in property <string> text;
+    in property <bool> selected;
+    callback clicked;
+    height: 36px;
+    min-width: label.preferred-width + 28px;
+    border-radius: min(18px, 10px * Theme.corner + 4px);
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: selected;
+    accessible-action-default => { clicked(); }
+    background: selected ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    label := Text {
+        text: root.text;
+        font-size: Type.small;
+        font-weight: root.selected ? 700 : 500;
+        color: root.selected ? Theme.on-accent-container : Theme.foreground;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
+            reject
+        }
+    }
+    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+}
+
+// A single-line text field for settings (application ID, colours).
+export component Field inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    in property <bool> secret;
+    callback accepted(string);
+    width: 220px;
+    height: 40px;
+    border-radius: Theme.r-sm;
+    background: Theme.background;
+    border-width: input.has-focus ? 2px : 1px;
+    border-color: input.has-focus ? Theme.accent : Theme.border;
+    if root.text == "": Text {
+        x: 12px;
+        width: parent.width - 24px;
+        text: root.placeholder;
+        color: Theme.muted.transparentize(0.3);
+        font-size: Type.small;
+        vertical-alignment: center;
+    }
+    input := TextInput {
+        x: 12px;
+        width: parent.width - 24px;
+        text <=> root.text;
+        color: Theme.foreground;
+        font-size: Type.small;
+        vertical-alignment: center;
+        input-type: root.secret ? InputType.password : InputType.text;
+        single-line: true;
+        selection-background-color: Theme.accent.transparentize(0.6);
+        accepted => { root.accepted(self.text); }
+        changed has-focus => { if (!self.has-focus) { root.accepted(self.text); } }
+    }
+}
+
+// A large empty-state message: icon, title, one line of help.
+export component Empty inherits VerticalLayout {
+    in property <image> icon;
+    in property <string> title;
+    in property <string> note;
+    alignment: center;
+    spacing: 10px;
+    padding: 32px;
+    horizontal-stretch: 1;
+    HorizontalLayout {
+        alignment: center;
+        Image {
+            source: root.icon;
+            width: 48px;
+            height: 48px;
+            colorize: Theme.muted.transparentize(0.4);
+        }
+    }
+    Text {
+        text: root.title;
+        font-size: Type.title;
+        font-weight: 700;
+        color: Theme.foreground;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    Text {
+        text: root.note;
+        font-size: Type.small;
+        color: Theme.muted;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+}

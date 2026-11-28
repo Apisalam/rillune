@@ -1,0 +1,135 @@
+//! The window without the system's frame: Rillune's own top bar moves it, its edges
+//! resize it, and the system still gives it its shadow and rounded corners. macOS
+//! keeps its own frame, whose buttons sit where its listeners look for them.
+
+use crate::{AppWindow, Nav};
+use slint::{
+    ComponentHandle,
+    winit_030::{
+        EventResult, WinitWindowAccessor,
+        winit::{
+            dpi::PhysicalPosition,
+            event::{ElementState, MouseButton, WindowEvent},
+            window::{CursorIcon, ResizeDirection, WindowAttributes},
+        },
+    },
+};
+use std::time::{Duration, Instant};
+
+pub const FRAMELESS: bool = !cfg!(target_os = "macos");
+/// How close to the edge a press takes hold of it, in logical pixels.
+const GRIP: f64 = 6.;
+
+/// Before the first window: the software renderer, and the frame's leftovers.
+pub fn backend() -> Result<(), slint::PlatformError> {
+    slint::BackendSelector::new()
+        .backend_name("winit".into())
+        .renderer_name("software".into())
+        .with_winit_window_attributes_hook(dress)
+        .select()
+}
+
+fn dress(attributes: WindowAttributes) -> WindowAttributes {
+    #[cfg(windows)]
+    {
+        use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
+        attributes.with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round)
+    }
+    #[cfg(not(windows))]
+    attributes
+}
+
+/// Which edge or corner a point is on, if any.
+fn edge(x: f64, y: f64, w: f64, h: f64, grip: f64) -> Option<ResizeDirection> {
+    use ResizeDirection::*;
+    let (left, right, top, bottom) = (x < grip, x >= w - grip, y < grip, y >= h - grip);
+    Some(match (left, right, top, bottom) {
+        (true, _, true, _) => NorthWest,
+        (_, true, true, _) => NorthEast,
+        (true, _, _, true) => SouthWest,
+        (_, true, _, true) => SouthEast,
+        (true, ..) => West,
+        (_, true, ..) => East,
+        (_, _, true, _) => North,
+        (_, _, _, true) => South,
+        _ => return None,
+    })
+}
+
+pub fn toggle_maximized(ui: &AppWindow) {
+    let window = ui.window();
+    window.set_maximized(!window.is_maximized());
+}
+
+/// Listen to the window's own events: the side buttons of the mouse everywhere, and
+/// the top bar and the edges where there is no frame to do it.
+pub fn listen(ui: &AppWindow) {
+    let weak = ui.as_weak();
+    let mut at = PhysicalPosition::new(0., 0.);
+    let mut on_edge = false;
+    let mut pressed: Option<Instant> = None;
+    ui.window().on_winit_window_event(move |window, event| {
+        let Some(ui) = weak.upgrade() else { return EventResult::Propagate };
+        let nav = ui.global::<Nav>();
+        let size = window.size();
+        let free = FRAMELESS && !window.is_maximized() && !window.is_fullscreen();
+        let grip = GRIP * f64::from(window.scale_factor());
+        let hold = |at: PhysicalPosition<f64>| {
+            free.then(|| edge(at.x, at.y, f64::from(size.width), f64::from(size.height), grip)).flatten()
+        };
+        match event {
+            WindowEvent::CursorMoved { position, .. } => {
+                at = *position;
+                let side = hold(at);
+                if side.is_some() || on_edge {
+                    let icon = side.map_or(CursorIcon::Default, CursorIcon::from);
+                    window.with_winit_window(|w| w.set_cursor(icon));
+                }
+                on_edge = side.is_some();
+                if on_edge { EventResult::PreventDefault } else { EventResult::Propagate }
+            }
+            WindowEvent::MouseInput { state: ElementState::Pressed, button, .. } => match button {
+                MouseButton::Back => {
+                    nav.invoke_back();
+                    EventResult::PreventDefault
+                }
+                MouseButton::Forward => {
+                    nav.invoke_forward();
+                    EventResult::PreventDefault
+                }
+                MouseButton::Left if hold(at).is_some() => {
+                    if let Some(side) = hold(at) {
+                        window.with_winit_window(|w| w.drag_resize_window(side));
+                    }
+                    EventResult::PreventDefault
+                }
+                MouseButton::Left if FRAMELESS && nav.get_on_bar() => {
+                    if pressed.take().is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+                        toggle_maximized(&ui);
+                    } else {
+                        pressed = Some(Instant::now());
+                        window.with_winit_window(|w| w.drag_window());
+                    }
+                    EventResult::PreventDefault
+                }
+                _ => EventResult::Propagate,
+            },
+            _ => EventResult::Propagate,
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn the_edges_and_corners_are_taken_hold_of_and_the_inside_is_not() {
+        let at = |x, y| edge(x, y, 1000., 600., 6.);
+        assert_eq!(at(2., 2.), Some(ResizeDirection::NorthWest));
+        assert_eq!(at(998., 300.), Some(ResizeDirection::East));
+        assert_eq!(at(500., 598.), Some(ResizeDirection::South));
+        assert_eq!(at(999., 599.), Some(ResizeDirection::SouthEast));
+        assert_eq!(at(500., 300.), None);
+    }
+}

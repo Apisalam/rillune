@@ -6,8 +6,10 @@
 //! answers in a fraction of a second rather than the two or three a helper process
 //! needs just to start.
 
+pub mod archive;
 pub mod http;
 pub mod spotify;
+pub mod subsonic;
 pub mod tidal;
 pub mod ytm;
 

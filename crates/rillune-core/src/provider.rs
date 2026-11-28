@@ -481,6 +481,12 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
     if source == crate::source::tidal::SOURCE {
         return crate::source::tidal::search(&query, ticket).map(|f| f.tracks);
     }
+    if source == crate::source::subsonic::SOURCE {
+        return crate::source::subsonic::search(&query, ticket);
+    }
+    if source == crate::source::archive::SOURCE {
+        return crate::source::archive::search(&query, ticket);
+    }
     if source == crate::source::spotify::SOURCE {
         return crate::source::spotify::search(&query, ticket).map(|f| f.tracks);
     }
@@ -790,6 +796,27 @@ fn direct(
     })
 }
 
+/// A song that is one file at one address. A FLAC, MP3 or AAC file plays while it
+/// arrives; anything else once it is here.
+fn plain(t: &Track, s: &crate::source::Stream, file: &Path, canceled: &dyn Fn() -> bool) -> Result<Ready> {
+    let progress = crate::stream::fetch(s, file);
+    let waited = if s.native() {
+        progress.wait_for(crate::stream::START_BYTES, Duration::from_secs(40), canceled)
+    } else {
+        progress.wait_for(u64::MAX, Duration::from_secs(180), canceled)
+    };
+    if let Err(e) = waited {
+        if canceled() {
+            progress.abandon();
+        }
+        return Err(e);
+    }
+    if !s.native() || progress.done() {
+        return Ok(Ready { track: described(t, file), path: file.to_owned(), progress: None, mime: s.mime.clone() });
+    }
+    Ok(Ready { track: t.clone(), path: progress.part.clone(), progress: Some(progress), mime: s.mime.clone() })
+}
+
 /// A TIDAL song: the stream description from the account, then the same shared,
 /// play-while-it-arrives download as any other service. A single FLAC or AAC file
 /// starts after the first quarter megabyte; a segmented Hi-Res stream is joined
@@ -925,6 +952,12 @@ pub fn prepare(
     anyhow::ensure!(!offline, "This recording has no offline copy");
     if t.source == crate::source::tidal::SOURCE {
         return tidal(t, &file, &canceled);
+    }
+    if t.source == crate::source::subsonic::SOURCE {
+        return plain(t, &crate::source::subsonic::stream(t)?, &file, &canceled);
+    }
+    if t.source == crate::source::archive::SOURCE {
+        return plain(t, &crate::source::archive::stream(t)?, &file, &canceled);
     }
     if t.source == crate::source::spotify::SOURCE {
         return spotify(t, &file, quality, tools, &canceled);

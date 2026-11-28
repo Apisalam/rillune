@@ -1,0 +1,78 @@
+// Design tokens shared with the GPUI app. The colours come from
+// `rillune_core::theme::live` + `customise` (the same palette engine the main window
+// uses), pushed in from Rust whenever the colour mode, accent or custom colours
+// change. Sizes are the ones in `rillune_core::theme`, which follow Riff's
+// stylesheet at its font scale of 1.1875.
+
+export global Theme {
+    in property <bool> dark: true;
+    in property <color> background: #121214;
+    in property <color> lowest: #0d0e0f;
+    in property <color> low: #1a1b1e;
+    in property <color> panel: #1e1f22;
+    in property <color> raised: #28292c;
+    in property <color> highest: #333438;
+    in property <color> foreground: #e6e6e8;
+    in property <color> muted: #cac4d0;
+    in property <color> outline: #938f99;
+    in property <color> border: #49454f;
+    in property <color> danger: #f2b8b5;
+    in property <color> accent: #b69df8;
+    in property <color> on-accent: #1d1b20;
+    in property <color> accent-container: #282366;
+    in property <color> on-accent-container: #e0dfff;
+    in property <color> secondary-container: #4a4458;
+    in property <color> on-secondary-container: #e8def8;
+
+    // `theme::shape`: Sharp 0.25, Soft 1, Round 1.5 on every corner.
+    in property <float> corner: 1.0;
+    // Compact 0.6, Comfortable 1, Spacious 1.45 on row padding.
+    in property <float> density: 1.0;
+    in property <bool> reduced-motion: false;
+
+    out property <length> r-xs: 4px * corner;
+    out property <length> r-sm: 8px * corner;
+    out property <length> r-md: 12px * corner;
+    out property <length> r-lg: 16px * corner;
+    out property <length> r-xl: 28px * corner;
+
+    // State layers: on-surface at 8 % on hover, 12 % pressed.
+    out property <color> hover: foreground.transparentize(0.92);
+    out property <color> pressed: foreground.transparentize(0.88);
+
+    // Motion: hover in 70 ms / out 100 ms, fast 150, normal 200. Reduced motion
+    // switches every transition off.
+    out property <duration> t-hover: reduced-motion ? 0ms : 100ms;
+    out property <duration> t-fast: reduced-motion ? 0ms : 150ms;
+    out property <duration> t-normal: reduced-motion ? 0ms : 200ms;
+}
+
+// Type ramp: Riff's px values times the 1.1875 font scale.
+export global Type {
+    out property <length> display: 33px;        // 28
+    out property <length> headline: 26px;       // 22, page headers on narrow windows
+    out property <length> section: 22px;        // home shelf titles
+    out property <length> title: 19px;          // 16
+    out property <length> body: 16.6px;         // 14, row titles
+    out property <length> card: 14.5px;
+    out property <length> subtitle: 14.8px;     // 12.5
+    out property <length> meta: 15.4px;         // 13
+    out property <length> small: 13px;
+    out property <length> chip: 13px;
+}
+
+// Layout sizes from `rillune_core::theme`.
+export global Metrics {
+    out property <length> top-nav: 64px;
+    out property <length> rail: 84px;
+    out property <length> drawer: 320px;
+    out property <length> player-bar: 98px;
+    out property <length> right-panel: 340px;
+    out property <length> gap: 16px;
+    out property <length> nav-item: 48px;
+    out property <length> row-thumb: 48px;
+    out property <length> tile: 64px;
+    out property <length> card: 192px;
+    out property <length> playbar-art: 72px;
+    out property <length> panel-art: 292px;
+}

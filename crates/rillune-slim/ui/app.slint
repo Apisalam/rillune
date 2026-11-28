@@ -1,0 +1,221 @@
+// Rillune in performance mode: the same player as the GPUI window, drawn by Slint's
+// software renderer, laid out after the desktop boards of the "Rillune App Design"
+// canvas: the top bar with Home and search, Your Library on the left, the page in a
+// 12 pixel pane, the now playing panel on the right and the play bar flat on the
+// window's ground. Full-screen lyrics take the whole window.
+
+import "../../../assets/fonts/Inter-Regular.ttf";
+import "../../../assets/fonts/Inter-Medium.ttf";
+import "../../../assets/fonts/Inter-SemiBold.ttf";
+import "../../../assets/fonts/Inter-Bold.ttf";
+
+import { Palette } from "std-widgets.slint";
+import { Theme, Type, Metrics } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Page, Song, Tile, Line, Choice, Swatch, Player, Nav, Lists, Prefs, Tip, SongMenu, Sound } from "state.slint";
+import { Sidebar, TopBar, NowPlayingPanel, PlayBar } from "shell.slint";
+import { HomePage, SearchPage, LibraryPage, CollectionPage, QueuePage, LyricsPage } from "pages.slint";
+import { SettingsPage } from "settings.slint";
+import { WindowButtons, SongMenuLayer, SoundLayer, TipLayer, ToastLayer } from "popups.slint";
+
+export { Theme, Page, Song, Tile, Line, Choice, Swatch, Player, Nav, Lists, Prefs, Tip, SongMenu, Sound }
+
+// The page the main pane shows, faded and lifted in over 150 ms when it changes.
+component PageHost inherits Rectangle {
+    property <bool> entered: true;
+    property <Page> shown: Nav.page;
+    changed shown => { self.entered = false; }
+    // One tick after a page changes, let it in. The timer runs only for that tick.
+    Timer {
+        interval: 16ms;
+        running: !root.entered;
+        triggered => { root.entered = true; }
+    }
+    Rectangle {
+        y: root.entered ? 0px : 10px;
+        height: root.height;
+        opacity: root.entered ? 1 : 0;
+        animate opacity, y { duration: root.entered ? Theme.t-fast : 0ms; easing: ease-out; }
+        // Home carries a wash of the accent at its top, as the main design does.
+        if Nav.page == Page.home: Rectangle {
+            y: 0;
+            height: min(parent.height, 260px);
+            background: @linear-gradient(180deg, Theme.accent-container 0%, Theme.background 100%);
+        }
+        if Nav.page == Page.home: HomePage { }
+        if Nav.page == Page.search: SearchPage { }
+        if Nav.page == Page.library: LibraryPage { }
+        if Nav.page == Page.liked: CollectionPage {
+            list: "songs";
+            kind: "Playlist";
+            title: "Liked Songs";
+            subtitle: Lists.count-note;
+            glyph: Icons.liked;
+            gradient: true;
+            tint: Theme.accent-container;
+        }
+        if Nav.page == Page.recent: CollectionPage {
+            list: "songs";
+            kind: "History";
+            title: "Recently played";
+            subtitle: Lists.count-note;
+            glyph: Icons.history;
+            gradient: true;
+            tint: Theme.accent-container;
+        }
+        if Nav.page == Page.collection: CollectionPage {
+            list: "songs";
+            kind: Lists.header-kind;
+            title: Lists.header-title;
+            artist: Lists.header-artist;
+            subtitle: Lists.header-detail;
+            quality: Lists.header-quality;
+            cover: Lists.header-cover;
+            has-cover: Lists.header-has-cover;
+            tint: Lists.header-tint;
+            glyph: Lists.header-kind == "Artist" ? Icons.headphones : Lists.header-kind == "Album" ? Icons.albums : Icons.playlists;
+        }
+        if Nav.page == Page.queue: QueuePage { }
+        if Nav.page == Page.settings: SettingsPage { }
+    }
+}
+
+export component AppWindow inherits Window {
+    title: "Rillune";
+    in property <bool> frameless;
+    no-frame: root.frameless;
+    icon: @image-url("../../../assets/hicolor/64x64/apps/rillune.png");
+    preferred-width: 1440px;
+    preferred-height: 900px;
+    min-width: 960px;
+    min-height: 600px;
+    background: Theme.lowest;
+    default-font-family: "Inter";
+    default-font-size: 14px;
+
+    // Below 1200 the now playing panel steps aside for the page.
+    out property <bool> roomy: self.width >= 1200px;
+    property <bool> panel: Nav.panel-shown && Prefs.panel && root.roomy;
+    // The desktop's light or dark setting, for the System colour mode.
+    out property <bool> system-dark: Palette.color-scheme != ColorScheme.light;
+    callback system-scheme-changed();
+    changed width => { Nav.window-width = self.width; }
+    changed system-dark => { root.system-scheme-changed(); }
+
+    init => { Nav.window-width = self.width; }
+    forward-focus: keys;
+    keys := FocusScope {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        key-pressed(e) => {
+            if (e.modifiers.control && (e.text == "f" || e.text == "k")) {
+                Nav.navigate(Page.search);
+                Lists.focus-search += 1;
+                return accept;
+            }
+            if (e.modifiers.control && e.text == "b") { Nav.toggle-sidebar(); return accept; }
+            if (e.modifiers.control && e.text == "l") { Nav.navigate(Nav.page == Page.lyrics ? Page.home : Page.lyrics); return accept; }
+            if (e.modifiers.control && e.text == ",") { Nav.navigate(Page.settings); return accept; }
+            if (e.modifiers.control && e.text == Key.RightArrow) { Player.next(); return accept; }
+            if (e.modifiers.control && e.text == Key.LeftArrow) { Player.previous(); return accept; }
+            if (e.modifiers.alt && e.text == Key.LeftArrow) { Nav.back(); return accept; }
+            if (e.modifiers.alt && e.text == Key.RightArrow) { Nav.forward(); return accept; }
+            if (e.text == " ") { Player.toggle(); return accept; }
+            if (e.text == Key.Escape && SongMenu.shown) { SongMenu.shown = false; return accept; }
+            if (e.text == Key.Escape && Sound.shown) { Sound.shown = false; return accept; }
+            if (e.text == Key.Escape && Nav.page == Page.lyrics) { Nav.back(); return accept; }
+            reject
+        }
+
+        // The bar the window is moved by: behind everything, so only its empty parts.
+        bar := TouchArea {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: 64px;
+            changed has-hover => { Nav.on-bar = self.has-hover; }
+        }
+        if Nav.page != Page.lyrics: VerticalLayout {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+            TopBar { }
+            HorizontalLayout {
+                padding-left: 8px;
+                padding-right: 8px;
+                spacing: 8px;
+                vertical-stretch: 1;
+                Sidebar {
+                    width: Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail;
+                }
+                Rectangle {
+                    background: Theme.background;
+                    border-radius: 12px * Theme.corner;
+                    clip: true;
+                    PageHost { }
+                }
+                if root.panel: NowPlayingPanel {
+                    width: Metrics.right-panel;
+                }
+            }
+            PlayBar { compact: !root.roomy; }
+        }
+
+        // The sidebar's edge: pulled to widen it, pushed in to fold it into its rail,
+        // and pulled out of the rail again.
+        if Nav.page != Page.lyrics: Rectangle {
+            x: (Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail) + 6px;
+            y: 64px;
+            width: 12px;
+            height: root.height - 64px - 88px;
+            Rectangle {
+                x: 5px;
+                y: parent.height * 0.14;
+                width: 2px;
+                height: parent.height * 0.72;
+                border-radius: 1px;
+                background: edge.has-hover || edge.pressed ? Theme.accent.transparentize(0.3) : transparent;
+            }
+            edge := TouchArea {
+                mouse-cursor: ew-resize;
+                moved => {
+                    if (self.pressed) {
+                        // Where the pointer is in the window, less the sidebar's inset.
+                        pull.to(parent.x + self.mouse-x - 12px);
+                    }
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up) { Nav.pulled(); }
+                }
+            }
+            pull := Rectangle {
+                function to(wide: length) {
+                    Nav.sidebar-expanded = wide >= 160px;
+                    if (wide >= 160px) { Nav.drawer = clamp(wide, 260px, min(480px, root.width - 620px)); }
+                }
+            }
+        }
+
+        if Nav.page == Page.lyrics: LyricsPage {
+            x: 0;
+            y: 0;
+            width: root.width;
+            height: root.height;
+        }
+
+        if Sound.shown: SoundLayer { width: root.width; height: root.height; }
+        if SongMenu.shown: SongMenuLayer { width: root.width; height: root.height; }
+        if root.frameless: WindowButtons {
+            ink: Nav.page == Page.lyrics ? white : Theme.muted;
+            x: root.width - self.width - 10px;
+            y: 16px;
+            width: 124px;
+            height: 32px;
+        }
+        TipLayer { width: root.width; height: root.height; }
+        ToastLayer { width: root.width; height: root.height; }
+    }
+}

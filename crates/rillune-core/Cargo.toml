@@ -32,6 +32,10 @@ signalsmith-stretch = { path = "../../vendor/signalsmith-stretch" }
 # Desktop only: keys for the whole desktop make no sense on a phone.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 global-hotkey = "0.7"
+# `use_zbus` is the pure-Rust MPRIS backend for Linux media keys; on Windows
+# souvlaki uses SMTC and ignores the feature entirely. Without either backend
+# feature the crate does not compile, so it is not optional.
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
 [target.'cfg(windows)'.dependencies]
 # Exclusive-mode output (exclusive.rs): rodio's mixer straight into a WASAPI

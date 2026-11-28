@@ -1,0 +1,373 @@
+// What floats over the window: the song menu, the sound menu, the hover tip and the
+// word about what was just done.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Choice, SongMenu, Sound, Tip, Nav } from "state.slint";
+import { Bar, Button, Chip, Switch } from "widgets.slint";
+
+component Entry inherits Rectangle {
+    in property <image> icon;
+    in property <string> text;
+    callback clicked;
+    height: 36px;
+    border-radius: 6px * Theme.corner;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-action-default => { clicked(); }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 12px;
+        spacing: 12px;
+        Image {
+            y: (parent.height - self.height) / 2;
+            source: root.icon;
+            width: 16px;
+            height: 16px;
+            colorize: ta.has-hover ? Theme.foreground : Theme.muted;
+        }
+        Text {
+            text: root.text;
+            font-size: 13px;
+            color: Theme.foreground;
+            vertical-alignment: center;
+            overflow: elide;
+            horizontal-stretch: 1;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component SongMenuLayer inherits Rectangle {
+    TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { SongMenu.shown = false; } }
+    }
+    Rectangle {
+        x: clamp(SongMenu.x, 8px, max(8px, root.width - self.width - 8px));
+        y: clamp(SongMenu.y, 8px, max(8px, root.height - self.height - 8px));
+        width: 240px;
+        height: list.preferred-height;
+        border-radius: 12px * Theme.corner;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        TouchArea { }
+        list := VerticalLayout {
+            padding: 6px;
+            spacing: 1px;
+            if !SongMenu.choosing: VerticalLayout {
+                spacing: 1px;
+                Entry { icon: Icons.play-solid; text: "Play"; clicked => { SongMenu.pick("play", ""); } }
+                if SongMenu.list != "up-next": Entry { icon: Icons.next; text: "Play next"; clicked => { SongMenu.pick("next", ""); } }
+                if SongMenu.list != "up-next": Entry { icon: Icons.queue; text: "Add to queue"; clicked => { SongMenu.pick("queue", ""); } }
+                if SongMenu.list == "up-next": Entry { icon: Icons.close; text: "Remove from queue"; clicked => { SongMenu.pick("remove", ""); } }
+                Entry {
+                    icon: SongMenu.liked ? Icons.liked : Icons.like;
+                    text: SongMenu.liked ? "Remove from Liked Songs" : "Save to Liked Songs";
+                    clicked => { SongMenu.pick("like", ""); }
+                }
+                if SongMenu.playlists.length > 0: Entry { icon: Icons.add; text: "Add to a playlist"; clicked => { SongMenu.choosing = true; } }
+                if SongMenu.has-artist: Entry { icon: Icons.headphones; text: "Go to the artist"; clicked => { SongMenu.pick("artist", ""); } }
+                if SongMenu.has-album: Entry { icon: Icons.albums; text: "Go to the album"; clicked => { SongMenu.pick("album", ""); } }
+            }
+            if SongMenu.choosing: VerticalLayout {
+                spacing: 1px;
+                Entry { icon: Icons.back; text: "Back"; clicked => { SongMenu.choosing = false; } }
+                Flickable {
+                    height: min(8, SongMenu.playlists.length) * 37px;
+                    content-height: SongMenu.playlists.length * 37px;
+                    VerticalLayout {
+                        spacing: 1px;
+                        for p in SongMenu.playlists: Entry {
+                            icon: Icons.playlists;
+                            text: p.label;
+                            clicked => { SongMenu.pick("playlist", p.value); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component Knob inherits HorizontalLayout {
+    in property <string> label;
+    in property <string> shown;
+    in property <string> key;
+    in property <float> low;
+    in property <float> high: 1;
+    in property <float> value;
+    height: 26px;
+    spacing: 12px;
+    Text {
+        width: 76px;
+        text: root.label;
+        font-size: 13px;
+        color: Theme.foreground;
+        vertical-alignment: center;
+    }
+    Bar {
+        y: (parent.height - self.height) / 2;
+        horizontal-stretch: 1;
+        always-knob: true;
+        fill: Theme.accent;
+        value: (root.value - root.low) / (root.high - root.low);
+        moved(v) => { Sound.set(root.key, root.low + v * (root.high - root.low)); }
+        released(v) => {
+            Sound.set(root.key, root.low + v * (root.high - root.low));
+            Sound.keep();
+        }
+    }
+    Text {
+        width: 58px;
+        text: root.shown;
+        font-size: 12px;
+        color: Theme.muted;
+        horizontal-alignment: right;
+        vertical-alignment: center;
+    }
+}
+
+// One band of the equaliser, pulled up and down from its middle.
+component Band inherits Rectangle {
+    in property <string> name;
+    in property <float> gain;
+    callback set(float);
+    callback done();
+    property <length> rail: root.height - 20px;
+    Rectangle {
+        x: (root.width - 4px) / 2;
+        y: 0;
+        width: 4px;
+        height: root.rail;
+        border-radius: 2px;
+        background: Theme.highest;
+        Rectangle {
+            y: root.gain > 0 ? parent.height * (0.5 - root.gain / 24) : parent.height / 2;
+            height: parent.height * abs(root.gain) / 24;
+            background: Theme.accent;
+        }
+    }
+    Rectangle {
+        x: (root.width - 12px) / 2;
+        y: (root.rail - 12px) * (0.5 - root.gain / 24);
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: Theme.foreground;
+    }
+    Text {
+        y: root.rail + 4px;
+        width: root.width;
+        text: root.name;
+        font-size: 10px;
+        color: Theme.muted;
+        horizontal-alignment: center;
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.set(12 - clamp(self.mouse-y / root.rail, 0, 1) * 24); }
+            if (e.kind == PointerEventKind.up) { root.done(); }
+        }
+        moved => { if (self.pressed) { root.set(12 - clamp(self.mouse-y / root.rail, 0, 1) * 24); } }
+        double-clicked => { root.set(0); root.done(); }
+    }
+}
+
+component Heading inherits Text {
+    font-size: 12px;
+    font-weight: 700;
+    color: Theme.muted;
+}
+
+export component SoundLayer inherits Rectangle {
+    TouchArea { clicked => { Sound.shown = false; } }
+    Rectangle {
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 96px;
+        width: 440px;
+        height: min(body.preferred-height, root.height - 112px);
+        border-radius: 14px * Theme.corner;
+        background: Theme.panel;
+        border-width: 1px;
+        border-color: Theme.border;
+        clip: true;
+        TouchArea { }
+        Flickable {
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                width: 440px;
+                padding: 18px;
+                spacing: 10px;
+                HorizontalLayout {
+                    height: 32px;
+                    Text {
+                        text: "Sound";
+                        font-size: 17px;
+                        font-weight: 700;
+                        color: Theme.foreground;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Button {
+                        height: 32px;
+                        ghost: true;
+                        text: "Reset";
+                        clicked => { Sound.use-preset(0); }
+                    }
+                }
+                for row in Sound.presets: HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for name[i] in row.names: Chip {
+                        small: true;
+                        text: name;
+                        selected: Sound.preset == row.first + i;
+                        clicked => { Sound.use-preset(row.first + i); }
+                    }
+                }
+                Heading { text: "Equaliser"; }
+                HorizontalLayout {
+                    height: 120px;
+                    for gain[i] in Sound.eq: Band {
+                        horizontal-stretch: 1;
+                        gain: gain;
+                        name: ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"][i];
+                        set(v) => { Sound.set("eq" + i, v); }
+                        done => { Sound.keep(); }
+                    }
+                }
+                Heading { text: "Effects"; }
+                VerticalLayout {
+                    Knob { label: "Speed"; key: "speed"; low: 0.5; high: 1.75; value: Sound.speed; shown: round(Sound.speed * 100) / 100 + "×"; }
+                    Knob { label: "Pitch"; key: "pitch"; low: -12; high: 12; value: Sound.pitch; shown: round(Sound.pitch * 10) / 10 + " st"; }
+                    Knob { label: "Reverb"; key: "reverb"; value: Sound.reverb; shown: round(Sound.reverb * 100) + "%"; }
+                    Knob { label: "Echo"; key: "echo"; value: Sound.echo; shown: round(Sound.echo * 100) + "%"; }
+                    Knob { label: "Distortion"; key: "distortion"; value: Sound.distortion; shown: round(Sound.distortion * 100) + "%"; }
+                    Knob { label: "Crossfade"; key: "crossfade"; high: 12; value: Sound.crossfade; shown: round(Sound.crossfade) + " s"; }
+                }
+                HorizontalLayout {
+                    height: 34px;
+                    Text {
+                        text: "Link speed and pitch, like a turntable";
+                        font-size: 13px;
+                        color: Theme.foreground;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                    }
+                    Switch {
+                        checked: Sound.link;
+                        toggled => {
+                            Sound.set("link", Sound.link ? 0 : 1);
+                            Sound.keep();
+                        }
+                    }
+                }
+                Heading { text: "Sleep timer · " + Sound.sleep-label; }
+                HorizontalLayout {
+                    spacing: 6px;
+                    alignment: start;
+                    for c in [
+                        { label: "15 min", value: "15" }, { label: "30 min", value: "30" },
+                        { label: "45 min", value: "45" }, { label: "1 hour", value: "60" },
+                        { label: "End of song", value: "end" },
+                    ]: Chip {
+                        small: true;
+                        text: c.label;
+                        selected: Sound.sleep-choice == c.value;
+                        clicked => { Sound.set-sleep(Sound.sleep-choice == c.value ? "off" : c.value); }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component WindowButton inherits Rectangle {
+    in property <string> what;
+    in property <image> icon;
+    in property <color> ink: Theme.muted;
+    width: 40px;
+    height: 32px;
+    border-radius: 8px * Theme.corner;
+    accessible-role: button;
+    accessible-label: what;
+    accessible-action-default => { Nav.window(what); }
+    background: what == "close"
+        ? (ta.pressed ? #a51f1f : ta.has-hover ? #c42b2b : transparent)
+        : (ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent);
+    Image {
+        source: root.icon;
+        width: 14px;
+        height: 14px;
+        colorize: root.what == "close" && ta.has-hover ? white : root.ink;
+    }
+    ta := TouchArea { clicked => { Nav.window(root.what); } }
+}
+
+// Minimise, maximise and close, in the top bar's corner.
+export component WindowButtons inherits HorizontalLayout {
+    in property <color> ink: Theme.muted;
+    spacing: 2px;
+    WindowButton { what: "minimize"; icon: Icons.minimize; ink: root.ink; }
+    WindowButton { what: "maximize"; icon: Icons.maximize; ink: root.ink; }
+    WindowButton { what: "close"; icon: Icons.close; ink: root.ink; }
+}
+
+export component TipLayer inherits Rectangle {
+    in property <bool> shown: Tip.text != "";
+    property <bool> due;
+    changed shown => { self.due = false; }
+    Timer {
+        interval: 450ms;
+        running: root.shown && !root.due;
+        triggered => { root.due = true; }
+    }
+    if root.shown && root.due: Rectangle {
+        width: words.preferred-width + 20px;
+        height: 28px;
+        x: clamp(Tip.x - self.width / 2, 6px, max(6px, root.width - self.width - 6px));
+        y: Tip.y > 60px ? Tip.y - self.height - 8px : Tip.y + Tip.tall + 8px;
+        border-radius: 8px * Theme.corner;
+        background: Theme.highest;
+        border-width: 1px;
+        border-color: Theme.border;
+        words := Text {
+            text: Tip.text;
+            font-size: 12px;
+            font-weight: 500;
+            color: Theme.foreground;
+        }
+    }
+}
+
+export component ToastLayer inherits Rectangle {
+    Timer {
+        interval: 2600ms;
+        running: !Nav.toast-seen;
+        triggered => { Nav.toast-seen = true; }
+    }
+    if !Nav.toast-seen && Nav.toast != "": Rectangle {
+        width: min(words.preferred-width + 36px, root.width - 48px);
+        height: 42px;
+        x: (root.width - self.width) / 2;
+        y: root.height - 88px - self.height - 16px;
+        border-radius: 21px;
+        background: Theme.highest;
+        border-width: 1px;
+        border-color: Theme.border;
+        words := Text {
+            width: min(self.preferred-width, root.width - 84px);
+            text: Nav.toast;
+            font-size: 13px;
+            font-weight: 600;
+            color: Theme.foreground;
+            overflow: elide;
+        }
+    }
+}
