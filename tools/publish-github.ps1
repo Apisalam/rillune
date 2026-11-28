@@ -78,6 +78,8 @@ try {
     }
 
     if ($Release) {
+        # gh, like git, says "not found" on stderr; its exit code is what counts.
+        $ErrorActionPreference = 'Continue'
         $tag = "v$version"
         $setup = Join-Path $root "dist\Rillune Setup $version.exe"
         if (-not (Test-Path -LiteralPath $setup)) {
