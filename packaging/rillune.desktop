@@ -1,0 +1,14 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Rillune
+GenericName=Music player
+Comment=Play music from your library, YouTube and SoundCloud, with lyrics and sound shaping
+Exec=@EXEC@
+Icon=@ICON@
+Terminal=false
+Categories=Audio;Music;Player;AudioVideo;
+Keywords=music;player;library;playlist;lyrics;youtube;soundcloud;
+StartupNotify=true
+MimeType=audio/mpeg;audio/flac;audio/x-flac;audio/ogg;audio/mp4;audio/x-m4a;audio/wav;audio/x-wav;audio/aac;audio/x-matroska;audio/basic;
+StartupWMClass=rillune

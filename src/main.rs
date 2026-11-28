@@ -1,0 +1,174 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+// The theme audit writes its whole report as one literal, and that literal is larger
+// than the default macro expansion depth allows.
+#![recursion_limit = "256"]
+mod app;
+mod fonts;
+mod icons;
+/// The core's integrations, plus the one that needs the GPUI window.
+mod integrations {
+    pub use rillune_core::integrations::*;
+    pub mod window;
+}
+mod media;
+mod verify;
+#[allow(unused_imports)]
+use rillune_core::{audio, download, dsp, imports, library, lyrics, model, pack, palette, pcm, process, provider, source, spectrum, store, stream, theme, tools, work};
+
+fn main() {
+    // The clock a smoke run reads: everything from process entry to the first
+    // frame the app builds.
+    app::START.set(std::time::Instant::now()).ok();
+    if let Err(error) = run() {
+        eprintln!("Rillune: {error:#}");
+        std::process::exit(1)
+    }
+}
+fn run() -> anyhow::Result<()> {
+    let args: Vec<_> = std::env::args().skip(1).collect();
+    // One command makes the player show up in the applications grid, which is the
+    // difference between a downloaded binary and an installed app.
+    match args.first().map(String::as_str) {
+        Some("--install-desktop") => {
+            let placed = pack::install()?;
+            println!(
+                "Rillune is in the applications menu: {}",
+                placed.entry.display()
+            );
+            println!("Starting from: {}", placed.executable.display());
+            println!("Icon: {}", placed.icon.display());
+            return Ok(());
+        }
+        Some("--uninstall-desktop") => {
+            let removed = pack::uninstall()?;
+            if removed.is_empty() {
+                println!("Rillune had not added a menu entry.");
+            } else {
+                println!("Removed {} files:", removed.len());
+                for path in removed {
+                    println!("  {}", path.display());
+                }
+            }
+            return Ok(());
+        }
+        _ => {}
+    }
+    if args.first().is_some_and(|s| s.starts_with("--verify-")) {
+        return verify::run(&args);
+    }
+    let resume = args.iter().any(|a| a == "--resume");
+    let instance = single_instance(resume);
+    // The lean edition (performance mode), drawn with Slint.
+    if args.iter().any(|a| a == "--slim") {
+        let result = rillune_slim::run();
+        drop(instance);
+        if let Err(error) = &result {
+            eprintln!("Rillune: {error:#}");
+        }
+        std::process::exit(if result.is_ok() { 0 } else { 1 });
+    }
+    // The classic skin is the lightweight window: no GPU renderer at all. It is
+    // chosen by its saved skin or by `--lite`, before GPUI is ever started.
+    let classic = args.iter().any(|a| a == "--lite")
+        || store::Store::open(&store::data_dir().join("library.sqlite"))
+            .and_then(|s| s.state::<model::Settings>("settings"))
+            .is_ok_and(|s| theme::skin(&s.theme) == theme::Skin::Amp);
+    if classic {
+        let exit = rillune_lite::run(resume)?;
+        if exit == rillune_lite::Exit::FullPlayer {
+            drop(instance);
+            hand_over(false)?;
+        }
+        return Ok(());
+    }
+    let result = app::run();
+    // Everything worth keeping is saved by now. Leave at once rather than wait on
+    // audio and window threads tearing themselves down: a quit, or a hand-over to
+    // the classic window, must not leave a process behind.
+    drop(instance);
+    if let Err(error) = &result {
+        eprintln!("Rillune: {error:#}");
+    }
+    std::process::exit(if result.is_ok() { 0 } else { 1 })
+}
+
+/// Start the other window and let this process end: the full player hands over to
+/// the classic window and back. The new process waits for this one's lock, then
+/// plays on from the saved position.
+pub fn hand_over(lite: bool) -> anyhow::Result<()> {
+    let exe = std::env::current_exe()?;
+    let mut command = std::process::Command::new(exe);
+    if lite {
+        command.arg("--lite");
+    }
+    command.arg("--resume");
+    // Off the parent's process group on Unix, so the new window outlives this one
+    // and a terminal closing does not take it along.
+    #[cfg(unix)]
+    {
+        use std::os::unix::process::CommandExt;
+        command.process_group(0);
+    }
+    command.spawn()?;
+    Ok(())
+}
+
+/// One player per library. A second launch, from a shortcut pressed twice or a
+/// start menu entry, brings the running window forward and leaves, rather than
+/// starting a second player that fights the first over the sound and the catalogue.
+/// The lock lives in the data folder, so a test run with a folder of its own is
+/// never turned away. If the lock cannot be taken for any other reason the
+/// player starts anyway.
+fn single_instance(resume: bool) -> Option<std::fs::File> {
+    let dir = store::data_dir();
+    std::fs::create_dir_all(&dir).ok()?;
+    let file = std::fs::OpenOptions::new()
+        .create(true)
+        .truncate(false)
+        .write(true)
+        .open(dir.join("rillune.lock"))
+        .ok()?;
+    // A window taking over waits for the one handing over to let go.
+    let tries = if resume { 100 } else { 1 };
+    for attempt in 0..tries {
+        match file.try_lock() {
+            Ok(()) => return Some(file),
+            Err(std::fs::TryLockError::WouldBlock) if attempt + 1 < tries => {
+                std::thread::sleep(std::time::Duration::from_millis(50));
+            }
+            Err(std::fs::TryLockError::WouldBlock) => {
+                bring_forward();
+                std::process::exit(0)
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[cfg(windows)]
+fn bring_forward() {
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        FindWindowW, IsIconic, SW_RESTORE, SW_SHOW, SetForegroundWindow, ShowWindow,
+    };
+    let title: Vec<u16> = "Rillune".encode_utf16().chain(Some(0)).collect();
+    // SAFETY: the title is a NUL-terminated UTF-16 string that outlives the call,
+    // and a null class name asks for any window class.
+    unsafe {
+        let window = FindWindowW(std::ptr::null(), title.as_ptr());
+        if !window.is_null() {
+            // Shown from the tray, restored from the taskbar, and a maximised window
+            // left maximised.
+            ShowWindow(window, SW_SHOW);
+            if IsIconic(window) != 0 {
+                ShowWindow(window, SW_RESTORE);
+            }
+            SetForegroundWindow(window);
+        }
+    }
+}
+
+#[cfg(not(windows))]
+fn bring_forward() {
+    eprintln!("Rillune is already running.");
+}

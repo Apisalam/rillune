@@ -1,0 +1,69 @@
+# Build and test on every desktop Rillune ships for, and check that the lightweight
+# classic window still compiles for Android phones.
+name: CI
+
+on:
+  push:
+  pull_request:
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  desktop:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [windows-latest, ubuntu-24.04, macos-latest]
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libfreetype-dev libfontconfig-dev libvulkan-dev libdbus-1-dev
+
+      - uses: dtolnay/rust-toolchain@stable
+
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Build
+        run: cargo build --workspace --locked
+
+      - name: Test
+        run: cargo test --workspace --locked
+
+      - name: Settings and theme audits
+        shell: bash
+        run: |
+          cargo run --locked -- --verify-settings target/verify-settings.json
+          cargo run --locked -- --verify-theme target/verify-theme.json
+
+  android:
+    # The phone app is the next phase: the core still pulls in desktop-only pieces
+    # (tray, global hotkeys, file dialogs). This job shows how far the shared crates
+    # are from building for Android; it does not fail the run yet.
+    name: Android compile check (lite)
+    runs-on: ubuntu-24.04
+    continue-on-error: true
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-linux-android
+      - uses: nttld/setup-ndk@v1
+        id: ndk
+        with:
+          ndk-version: r27c
+      - name: cargo-ndk
+        run: cargo install cargo-ndk --locked
+      - name: Build rillune-lite for Android
+        env:
+          ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
+        run: cargo ndk -t arm64-v8a build -p rillune-lite --locked

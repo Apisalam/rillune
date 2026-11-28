@@ -1,0 +1,81 @@
+[package]
+name = "rillune"
+version = "0.2.0"
+edition = "2024"
+authors = ["apisalam"]
+publish = false
+license = "MIT"
+
+[workspace]
+members = ["crates/rillune-core", "crates/rillune-lite", "crates/rillune-slim"]
+
+[dependencies]
+rillune-core = { path = "crates/rillune-core" }
+rillune-lite = { path = "crates/rillune-lite" }
+rillune-slim = { path = "crates/rillune-slim" }
+futures = { version = "0.3.34", default-features = false, features = ["std"] }
+gpui = "=0.2.2"
+gpui-component = { version = "=0.5.1", default-features = false }
+gpui-component-assets = "=0.5.1"
+anyhow = "1"
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+rodio = { version = "0.23", default-features = false, features = ["playback", "symphonia-all"] }
+lofty = "0.22"
+rusqlite = { version = "0.38", features = ["bundled"] }
+reqwest = { version = "0.13", default-features = false, features = ["blocking", "json", "rustls", "gzip", "brotli"] }
+rfd = "0.16"
+sha2 = "0.10"
+fastrand = "2"
+url = "2"
+unicode-segmentation = "1"
+image = { version = "0.25", default-features = false, features = ["jpeg","png","webp"] }
+# `use_zbus` is the pure-Rust MPRIS backend for Linux media keys; on Windows
+# souvlaki uses SMTC and ignores the feature entirely. Without either backend
+# feature the crate does not compile, so it is not optional.
+souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
+raw-window-handle = "0.6"
+async-channel = "2"
+flume = { version = "0.11", default-features = false }
+# Riff's system integrations. Discord talks over its local IPC pipe, Last.fm's
+# request signature is an MD5 of the sorted parameters, and the global hotkeys are
+# registered with the window system (X11 on Linux; Wayland has no such thing).
+discord-rich-presence = "1"
+md-5 = "0.10"
+global-hotkey = "0.7"
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
+# The notification area icon. Linux gets a StatusNotifierItem through ksni instead,
+# which needs neither GTK nor a second event loop.
+tray-icon = { version = "0.21", default-features = false }
+
+[target.'cfg(target_os = "linux")'.dependencies]
+ksni = { version = "0.3", default-features = false, features = ["blocking", "async-io"] }
+
+# gpui -> gpui_http_client -> zed-async-tar pins xattr 0.2.3, which resolves
+# `libc::ENOATTR`. Current libc no longer exports that constant for linux-gnu
+# (getxattr reports a missing attribute as ENODATA there), so the crate is
+# vendored with that one-line substitution. See vendor/xattr/PATCH.md.
+[patch.crates-io]
+xattr = { path = "vendor/xattr" }
+gpui = { path = "vendor/gpui" }
+gpui-component = { path = "vendor/gpui-component" }
+
+[profile.release]
+# A shipped Rillune spends its time painting, so the release build is tuned for
+# that: one code generation unit and thin link time optimisation across the
+# dependency graph. Debug information is stripped but the symbol table is kept, so
+# a panic on a user's machine still names the function that panicked.
+strip = "debuginfo"
+codegen-units = 1
+lto = "thin"
+
+# What the installer ships: the release build with full link time optimisation,
+# which drops the code no window reaches. Slower to build, so day-to-day release
+# builds keep thin LTO. `cargo build --profile dist` writes target/dist.
+[profile.dist]
+inherits = "release"
+lto = "fat"
+

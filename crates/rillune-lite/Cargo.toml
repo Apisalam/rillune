@@ -1,0 +1,17 @@
+[package]
+name = "rillune-lite"
+version = "0.2.0"
+edition = "2024"
+authors = ["apisalam"]
+publish = false
+license = "MIT"
+description = "Rillune's lightweight classic window: drawn on the CPU, no GPU renderer."
+
+[dependencies]
+rillune-core = { path = "../rillune-core" }
+anyhow = "1"
+winit = { version = "0.30.12", default-features = false, features = ["rwh_06", "x11", "wayland", "wayland-dlopen"] }
+softbuffer = { version = "0.4.6", default-features = false, features = ["x11", "wayland", "wayland-dlopen"] }
+fontdue = "0.9.3"
+image = { version = "0.25", default-features = false, features = ["png"] }
+rfd = "0.16"

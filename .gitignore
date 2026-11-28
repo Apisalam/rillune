@@ -1,0 +1,10 @@
+/target/
+/.cargo-home/
+/dist/
+/evidence/*.data/
+/evidence/format-fixtures/
+/.rustup-home/
+*.log
+/--verify-theme.data/
+/tools/rustup-init.exe
+/evidence/*.data/
