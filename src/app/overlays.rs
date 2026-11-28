@@ -23,7 +23,7 @@ impl PlayerApp {
                     .items_center()
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(desktop::fs(14.))
                             .text_color(self.muted())
                             .child(if self.searching {
                                 "Searching…"
@@ -49,10 +49,10 @@ impl PlayerApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .child(div().text_sm().truncate().child(track.title.clone()))
+                            .child(div().text_size(desktop::fs(14.)).truncate().child(track.title.clone()))
                             .child(
                                 div()
-                                    .text_xs()
+                                    .text_size(desktop::fs(12.))
                                     .text_color(self.muted())
                                     .truncate()
                                     .child(track.artist.clone()),
@@ -131,7 +131,7 @@ impl PlayerApp {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .text_size(px(crate::theme::KEYCAP_TYPE))
+                    .text_size(desktop::fs(crate::theme::KEYCAP_TYPE))
                     .font_weight(FontWeight(crate::theme::KEYCAP_TYPE_WEIGHT))
                     .text_color(self.foreground())
                     .child(label.to_owned()),
@@ -160,7 +160,7 @@ impl PlayerApp {
                         .w_full()
                         .flex()
                         .justify_center()
-                        .text_size(px(crate::theme::ROW_ARTIST))
+                        .text_size(desktop::fs(crate::theme::ROW_ARTIST))
                         .text_color(self.outline())
                         .child("No playlists yet. Create one first."),
                 )
@@ -215,14 +215,14 @@ impl PlayerApp {
                             .flex_col()
                             .child(
                                 div()
-                                    .text_size(px(crate::theme::TRACK_TITLE))
+                                    .text_size(desktop::fs(crate::theme::TRACK_TITLE))
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(name),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::theme::ROW_ARTIST))
+                                    .text_size(desktop::fs(crate::theme::ROW_ARTIST))
                                     .text_color(self.muted())
                                     .child(format!(
                                         "{count} track{}",
@@ -235,7 +235,7 @@ impl PlayerApp {
                             .flex()
                             .items_center()
                             .gap_1()
-                            .text_size(px(crate::theme::ROW_ARTIST))
+                            .text_size(desktop::fs(crate::theme::ROW_ARTIST))
                             .text_color(self.muted())
                             .child(icon("check").size(px(12.)))
                             .child("Already added")
@@ -283,15 +283,20 @@ impl PlayerApp {
             .shadow_lg()
             .bg(self.panel())
             .p_6()
+            .relative()
             .flex()
             .flex_col()
             .gap_4()
-            .child(div().flex().justify_end().when(!blocked, |row| {
-                row.child(
-                    button("close-dialog", "Close", IconName::Close)
-                        .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
+            // The close button sits in the corner, over the card, so the title starts
+            // at the top rather than under a row that holds only a cross.
+            .when(!blocked, |card| {
+                card.child(
+                    div().absolute().top(px(14.)).right(px(14.)).child(
+                        button("close-dialog", "Close", IconName::Close)
+                            .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
+                    ),
                 )
-            }));
+            });
         match self.modal.clone() {
             Modal::Keys => {
                 content = content.child(section(
@@ -310,7 +315,7 @@ impl PlayerApp {
                                 div()
                                     .flex_1()
                                     .min_w_0()
-                                    .text_size(px(crate::theme::KEYCAP_ROWS_TEXT))
+                                    .text_size(desktop::fs(crate::theme::KEYCAP_ROWS_TEXT))
                                     .child(what.to_owned()),
                             )
                             .child(
@@ -322,7 +327,7 @@ impl PlayerApp {
                                     .children(keys::chips(keys).into_iter().map(|chip| {
                                         match chip {
                                             keys::Chip::Mark(mark) => div()
-                                                .text_size(px(crate::theme::KEYCAP_TYPE))
+                                                .text_size(desktop::fs(crate::theme::KEYCAP_TYPE))
                                                 .text_color(self.muted())
                                                 .child(mark.to_owned())
                                                 .into_any_element(),
@@ -355,7 +360,7 @@ impl PlayerApp {
                             .py(px(4.))
                             .rounded_full()
                             .bg(self.raised())
-                            .text_size(px(12.))
+                            .text_size(desktop::fs(12.))
                             .cursor_pointer()
                             .hover(|p| p.bg(self.highest()))
                             .child(preset.name.clone())
@@ -445,7 +450,7 @@ impl PlayerApp {
                                             div()
                                                 .min_w_0()
                                                 .truncate()
-                                                .text_size(px(crate::theme::EQ_NAME))
+                                                .text_size(desktop::fs(crate::theme::EQ_NAME))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(self.muted())
                                                 .child(label),
@@ -454,7 +459,7 @@ impl PlayerApp {
                                             div()
                                                 .flex_none()
                                                 .text_align(TextAlign::Right)
-                                                .text_size(px(crate::theme::EQ_VALUE))
+                                                .text_size(desktop::fs(crate::theme::EQ_VALUE))
                                                 .font_weight(FontWeight::MEDIUM)
                                                 .text_color(self.accent())
                                                 .child(format!("{value:.2}")),
@@ -486,7 +491,7 @@ impl PlayerApp {
                                 .mb(px(crate::theme::EQ_SECTION_HEADER_GAP))
                                 .child(
                                     div()
-                                        .text_size(px(crate::theme::EQ_NAME))
+                                        .text_size(desktop::fs(crate::theme::EQ_NAME))
                                         .font_weight(FontWeight::MEDIUM)
                                         .text_color(self.muted())
                                         .child("Equalizer"),
@@ -537,7 +542,7 @@ impl PlayerApp {
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::theme::EQ_BAND_LABEL))
+                                                .text_size(desktop::fs(crate::theme::EQ_BAND_LABEL))
                                                 .text_color(self.muted())
                                                 .child(label),
                                         ),
@@ -547,9 +552,9 @@ impl PlayerApp {
                         })
                         .child(
                             div()
-                                .text_size(px(crate::theme::EQ_BAND_LABEL))
+                                .text_size(desktop::fs(crate::theme::EQ_BAND_LABEL))
                                 .text_color(self.outline())
-                                .child("Speed and pitch currently share the playback rate."),
+                                .child("Speed keeps the pitch; pitch moves without changing the speed."),
                         ),
                 );
             }
@@ -588,14 +593,14 @@ impl PlayerApp {
                                     .flex_col()
                                     .child(
                                         div()
-                                            .text_size(px(crate::theme::PICK_PREVIEW_TYPE))
+                                            .text_size(desktop::fs(crate::theme::PICK_PREVIEW_TYPE))
                                             .font_weight(FontWeight::SEMIBOLD)
                                             .truncate()
                                             .child(song.title.clone()),
                                     )
                                     .child(
                                         div()
-                                            .text_size(px(crate::theme::PICK_PREVIEW_HINT))
+                                            .text_size(desktop::fs(crate::theme::PICK_PREVIEW_HINT))
                                             .text_color(self.outline())
                                             .truncate()
                                             .child(if song.artist.is_empty() {
@@ -709,7 +714,7 @@ impl PlayerApp {
                             this.importing_playlist=true;this.searching=true;this.wake(cx);cx.notify();
                         })))
                     .child(Button::new("import-playlist-file").ghost().label("Import a playlist file (M3U, JSON)").on_click(cx.listener(|this,_,_,cx|this.import_playlist_file(cx))))
-                    .child(div().text_sm().text_color(self.muted()).child("Spotify, Deezer and Apple Music links bring in the song names; each song is matched to a recording on YouTube Music the first time it plays. Files from other players keep their local songs and match the rest by name."));
+                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child("Spotify, Deezer and Apple Music links bring in the song names; each song is matched to a recording on YouTube Music the first time it plays. Files from other players keep their local songs and match the rest by name."));
             }
             Modal::Mode(mode) => {
                 content = content
@@ -749,7 +754,7 @@ impl PlayerApp {
             }
             Modal::Welcome => {
                 content=content.child(section("Welcome to Rillune","Your music, with room to breathe."))
-                    .child(div().text_sm().text_color(self.muted()).child("Choose your look in Settings, search YouTube Music right away, or add music from your PC."))
+                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child("Choose your look in Settings, search YouTube Music right away, or add music from your PC."))
                     .child(Button::new("welcome-start").primary().label("Start listening").on_click(cx.listener(|this,_,_,cx|{
                         this.settings.first_run=false;this.save();this.modal=Modal::None;cx.notify();
                     })))
@@ -765,7 +770,7 @@ impl PlayerApp {
                         "Sign in to TIDAL",
                         "Your TIDAL library and lossless streams, with your own subscription.",
                     ))
-                    .child(div().text_sm().text_color(self.muted()).child(
+                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(
                         "TIDAL's device sign-in needs a client ID, and some clients a secret too. Rillune does not ship one: paste the values of a client you are allowed to use.",
                     ))
                     .child(Input::new(&self.tidal_id))
@@ -781,10 +786,10 @@ impl PlayerApp {
                                 .p_4()
                                 .rounded_lg()
                                 .bg(self.panel())
-                                .child(div().text_sm().text_color(self.muted()).child("Your code"))
+                                .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child("Your code"))
                                 .child(
                                     div()
-                                        .text_3xl()
+                                        .text_size(desktop::fs(30.))
                                         .font_weight(FontWeight::BOLD)
                                         .text_color(self.accent())
                                         .child(code.user_code.clone()),
@@ -800,7 +805,7 @@ impl PlayerApp {
                     .when(!self.tidal_message.is_empty(), |content| {
                         content.child(
                             div()
-                                .text_sm()
+                                .text_size(desktop::fs(14.))
                                 .text_color(self.muted())
                                 .child(self.tidal_message.clone()),
                         )
@@ -842,11 +847,11 @@ impl PlayerApp {
                     .child(section(&track.title, &track.artist))
                     .child(
                         div()
-                            .text_sm()
+                            .text_size(desktop::fs(14.))
                             .text_color(self.muted())
                             .child(track.description()),
                     )
-                    .child(div().text_sm().text_color(self.muted()).child(
+                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(
                         if track.album.is_empty() {
                             "Album unavailable".into()
                         } else {
@@ -912,7 +917,7 @@ impl PlayerApp {
                 let key = request.map(|r| r.key()).unwrap_or_default();
                 let running = self.download_keys.contains(&key);
                 content = content.child(section(&track.title, &track.artist));
-                content = content.child(div().text_sm().text_color(self.muted()).child(format!(
+                content = content.child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(format!(
                     "Files land in {}.",
                     self.download_folder().display()
                 )));
@@ -953,7 +958,7 @@ impl PlayerApp {
                 }
                 content = content.child(qualities);
                 content =
-                    content.child(div().text_sm().text_color(self.muted()).child(if running {
+                    content.child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(if running {
                         self.download_text()
                     } else {
                         "One file per track, with its artwork and tags.".into()
@@ -992,7 +997,7 @@ impl PlayerApp {
             }
             Modal::About => {
                 content=content.child(section("Rillune","Native Rust music player by apisalam."))
-                    .child(div().text_sm().text_color(self.muted()).child("Riff by rootscripts is the feature and layout reference. Its MIT attribution is retained. GPUI is provided by Zed Industries, with GPUI Component by Longbridge."))
+                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child("Riff by rootscripts is the feature and layout reference. Its MIT attribution is retained. GPUI is provided by Zed Industries, with GPUI Component by Longbridge."))
                     .child(Button::new("upstream").ghost().label("Riff source").on_click(|_,_,cx|cx.open_url("https://github.com/rootscripts/riff")));
             }
             Modal::Tools => {
@@ -1014,7 +1019,7 @@ impl PlayerApp {
                             .p_2()
                             .rounded_lg()
                             .bg(self.danger().opacity(0.12))
-                            .text_xs()
+                            .text_size(desktop::fs(12.))
                             .text_color(self.danger())
                             .child(setup.error.clone()),
                     );
@@ -1035,7 +1040,7 @@ impl PlayerApp {
                             )
                         })
                         .when(setup.status != crate::tools::Status::Error, |row| {
-                            row.child(div().text_sm().text_color(self.muted()).child(
+                            row.child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(
                                 if setup.status == crate::tools::Status::Downloading {
                                     "Downloading. This happens once."
                                 } else {
@@ -1044,6 +1049,36 @@ impl PlayerApp {
                             ))
                         }),
                 );
+            }
+            Modal::ConfirmDelete(id, name) => {
+                content = content
+                    .child(section(
+                        "Delete from Your Library?",
+                        &format!(
+                            "This will delete {name}. Its songs stay in your library. This cannot be undone."
+                        ),
+                    ))
+                    .child(
+                        div()
+                            .flex()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                Button::new("confirm-cancel")
+                                    .ghost()
+                                    .label("Cancel")
+                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
+                            )
+                            .child(
+                                Button::new("confirm-delete")
+                                    .danger()
+                                    .label("Delete")
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.modal = Modal::None;
+                                        this.delete_playlist(id, cx);
+                                    })),
+                            ),
+                    );
             }
             Modal::None => {}
         }
@@ -1110,7 +1145,7 @@ impl PlayerApp {
                     )
                     .child(
                         div()
-                            .text_xs()
+                            .text_size(desktop::fs(12.))
                             .text_color(if state == Failed {
                                 self.danger()
                             } else {

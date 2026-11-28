@@ -25,13 +25,40 @@ pub const YT_PLAYERS: [&str; 2] = [
 ];
 
 /// The label for Riff's Music catalogue. Riff links a YouTube song id to
-/// `music.youtube.com/watch?v=` everywhere, so Rillune treats the Music shelf as
-/// the default search shelf and keeps plain YouTube behind it.
+/// `music.youtube.com/watch?v=` everywhere, and Rillune reads YouTube through it.
 pub const MUSIC: &str = "YouTube Music";
-/// Both YouTube flavours share one extractor and one set of player-client
-/// workarounds.
+/// The plain YouTube source Rillune used to have. It is gone: songs, settings and
+/// queues that still name it are moved to YouTube Music (`migrate_track`), where
+/// the same video id plays.
+pub const LEGACY_YOUTUBE: &str = "YouTube";
+/// Songs from YouTube Music, and any old song still labelled plain YouTube, share
+/// one extractor and one set of player-client workarounds.
 pub fn is_youtube(source: &str) -> bool {
-    source == "YouTube" || source == MUSIC
+    source == LEGACY_YOUTUBE || source == MUSIC
+}
+/// The source a stored value means now: plain YouTube is YouTube Music.
+pub fn current_source(source: &str) -> &str {
+    if source == LEGACY_YOUTUBE { MUSIC } else { source }
+}
+/// The Music address for a video id.
+pub fn music_link(video: &str) -> String {
+    format!("https://music.youtube.com/watch?v={video}")
+}
+/// Move a song saved from plain YouTube to YouTube Music: the label, and the link,
+/// which keeps its video id. The song's own id stays, so playlists and the history
+/// still find it. Returns whether anything changed.
+pub fn migrate_track(t: &mut Track) -> bool {
+    if t.source != LEGACY_YOUTUBE {
+        return false;
+    }
+    t.source = MUSIC.into();
+    if let Some(video) = crate::source::ytm::parse_video(&t.location).or_else(|| crate::source::ytm::parse_video(&t.id)) {
+        t.location = music_link(&video);
+        if t.source_id.is_empty() {
+            t.source_id = video;
+        }
+    }
+    true
 }
 /// The yt-dlp search target for a source, and the label its results carry.
 /// `ytmsearch` is the same extractor pointed at the Music catalogue, which is
@@ -47,8 +74,7 @@ pub fn search_target(source: &str, query: &str) -> (String, &'static str) {
         // either. So Music reads the same catalogue through a prefix the tool
         // knows, and the results still arrive labelled as Music and linked into
         // music.youtube.com, where the same id plays in the Music player.
-        MUSIC => (format!("ytsearch16:{query}"), MUSIC),
-        _ => (format!("ytsearch16:{query}"), "YouTube"),
+        _ => (format!("ytsearch16:{query}"), MUSIC),
     }
 }
 
@@ -370,10 +396,9 @@ fn track(v: &Value, source: &str) -> Option<Track> {
     {
         return None;
     }
+    let source = current_source(source);
     let location = if source == MUSIC {
-        format!("https://music.youtube.com/watch?v={id}")
-    } else if source == "YouTube" {
-        format!("https://www.youtube.com/watch?v={id}")
+        music_link(&id)
     } else {
         let candidate = text(v, "webpage_url");
         if candidate.is_empty() {
@@ -400,6 +425,11 @@ fn track(v: &Value, source: &str) -> Option<Track> {
         .or_else(|| v["uploader"].as_str())
         .or_else(|| v["channel"].as_str())
         .unwrap_or_default();
+    let (artist, title) = if source == "SoundCloud" {
+        credit(&text(v, "title"), artist)
+    } else {
+        (artist.to_owned(), text(v, "title"))
+    };
     Some(Track {
         id: {
             let shelf = if source == MUSIC {
@@ -409,7 +439,7 @@ fn track(v: &Value, source: &str) -> Option<Track> {
             };
             format!("{shelf}:{id}")
         },
-        title: text(v, "title"),
+        title,
         artist: artist.chars().take(180).collect(),
         album: text(v, "album"),
         source: source.into(),
@@ -418,6 +448,22 @@ fn track(v: &Value, source: &str) -> Option<Track> {
         duration: v["duration"].as_f64().unwrap_or_default(),
         ..Track::default()
     })
+}
+/// SoundCloud names the account that uploaded a song, and labels, fans and the
+/// artists themselves put the real credit in the title: "Teedra Moses - Be Your
+/// Girl (Kaytranada Edition)". The credit in the title wins over the account, so
+/// the artist rules of autoplay and the match against other services see the
+/// artist rather than the label.
+fn credit(title: &str, uploader: &str) -> (String, String) {
+    for separator in [" - ", " \u{2013} ", " \u{2014} "] {
+        if let Some((who, what)) = title.split_once(separator) {
+            let (who, what) = (who.trim(), what.trim());
+            if !who.is_empty() && !what.is_empty() && who.chars().count() <= 80 {
+                return (who.to_owned(), what.to_owned());
+            }
+        }
+    }
+    (uploader.to_owned(), title.to_owned())
 }
 pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Result<Vec<Track>> {
     let query: String = query
@@ -435,6 +481,9 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
     if source == crate::source::tidal::SOURCE {
         return crate::source::tidal::search(&query, ticket).map(|f| f.tracks);
     }
+    if source == crate::source::spotify::SOURCE {
+        return crate::source::spotify::search(&query, ticket).map(|f| f.tracks);
+    }
     if source == MUSIC {
         match crate::source::ytm::search(&query, crate::source::Filter::Songs, ticket) {
             Ok(found) if !found.tracks.is_empty() => return Ok(found.tracks),
@@ -445,10 +494,10 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
     }
     let (target, shelf) = search_target(source, &query);
     let mut found = search_page(tools, &target, shelf, ticket)?;
-    // SoundCloud is a second catalogue and can come up empty where YouTube is
-    // not; a Music search already reads YouTube, so asking it twice adds noise.
+    // SoundCloud is a second catalogue and can come up empty where YouTube Music
+    // is not; a Music search already reads YouTube, so asking it twice adds noise.
     if found.is_empty() && shelf == "SoundCloud" && !ticket.canceled() {
-        found = search_page(tools, &format!("ytsearch16:{query}"), "YouTube", ticket)?;
+        found = search_page(tools, &format!("ytsearch16:{query}"), MUSIC, ticket)?;
     }
     Ok(found)
 }
@@ -523,8 +572,8 @@ pub fn playlist(tools: &Tools, link: &str, ticket: &Ticket) -> Result<Vec<Track>
         return Ok(page.tracks);
     }
     let source = match host {
-        "youtube.com" | "www.youtube.com" => "YouTube",
-        "music.youtube.com" => MUSIC,
+        // A YouTube playlist link still imports; its songs play from YouTube Music.
+        "youtube.com" | "www.youtube.com" | "music.youtube.com" => MUSIC,
         "soundcloud.com" | "www.soundcloud.com" => "SoundCloud",
         _ => anyhow::bail!(
             "Use a public Spotify, Deezer, Apple Music, YouTube, SoundCloud or TIDAL playlist link."
@@ -622,6 +671,48 @@ pub fn match_score(wanted: &Track, candidate: &Track) -> f64 {
         }
     }
     score
+}
+
+/// A Spotify song. Its own audio is DRM-protected and never touched: the same
+/// recording is found on TIDAL (when signed in, by ISRC first) or on YouTube Music,
+/// and played from there. The song keeps its Spotify identity, so likes, playlists
+/// and the history stay with it, and says where it plays from.
+fn spotify(
+    t: &Track,
+    file: &Path,
+    quality: crate::source::Quality,
+    tools: &Tools,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Ready> {
+    let ticket = crate::work::Ticket::detached();
+    let (found, _) = crate::source::spotify::resolve(t, &ticket)?;
+    anyhow::ensure!(!canceled(), "Canceled");
+    let mut ready = if found.source == crate::source::tidal::SOURCE {
+        tidal(&found, file, canceled)?
+    } else {
+        let quality = match quality {
+            crate::source::Quality::High | crate::source::Quality::Max if !tools.ffmpeg.is_file() => {
+                crate::source::Quality::Medium
+            }
+            q => q,
+        };
+        direct(&found, file, quality, canceled)?
+    };
+    let played = std::mem::take(&mut ready.track);
+    let mut shown = t.clone();
+    shown.plays_from = played.source.clone();
+    shown.codec = played.codec;
+    shown.bitrate = played.bitrate;
+    shown.sample_rate = played.sample_rate;
+    shown.bit_depth = played.bit_depth;
+    if shown.duration <= 0. {
+        shown.duration = played.duration;
+    }
+    if shown.thumbnail.is_empty() {
+        shown.thumbnail = played.thumbnail;
+    }
+    ready.track = shown;
+    Ok(ready)
 }
 
 /// A song read straight from YouTube Music: the address of its audio from the
@@ -835,6 +926,9 @@ pub fn prepare(
     if t.source == crate::source::tidal::SOURCE {
         return tidal(t, &file, &canceled);
     }
+    if t.source == crate::source::spotify::SOURCE {
+        return spotify(t, &file, quality, tools, &canceled);
+    }
     if is_youtube(&t.source) || crate::imports::imported(&t.source) {
         // High and Max are Opus, which only FFmpeg decodes. Without it the song
         // still plays, in AAC, rather than failing after the download.
@@ -915,8 +1009,9 @@ pub fn prepare(
         info.sample_rate = v["asr"].as_u64().unwrap_or_default() as u32;
         info.bit_depth = 0;
         if crate::imports::imported(&t.source) {
-            info.source = "YouTube".into();
-            info.location = text(&v, "webpage_url");
+            info.source = MUSIC.into();
+            let page = text(&v, "webpage_url");
+            info.location = crate::source::ytm::parse_video(&page).map_or(page, |video| music_link(&video));
             if !text(&v, "thumbnail").is_empty() {
                 info.thumbnail = text(&v, "thumbnail");
             }
@@ -1168,14 +1263,16 @@ mod tests {
     }
 
     #[test]
-    fn the_music_shelf_is_the_default_and_youtube_sits_behind_it() {
+    fn every_youtube_search_reads_the_music_shelf() {
         assert_eq!(search_target("YouTube Music", "a b").0, "ytsearch16:a b");
         assert_eq!(search_target("YouTube Music", "a b").1, MUSIC);
-        assert_eq!(search_target("YouTube", "a b").0, "ytsearch16:a b");
+        // An old setting that still says plain YouTube lands on the Music shelf.
+        assert_eq!(search_target("YouTube", "a b").1, MUSIC);
         assert_eq!(search_target("SoundCloud", "a b").0, "scsearch16:a b");
-        assert_eq!(search_target("YouTube Music", "a b").1, MUSIC);
-        assert!(is_youtube("YouTube Music") && is_youtube("YouTube"));
+        assert!(is_youtube("YouTube Music") && is_youtube(LEGACY_YOUTUBE));
         assert!(!is_youtube("SoundCloud"));
+        assert_eq!(current_source("YouTube"), MUSIC);
+        assert_eq!(current_source("SoundCloud"), "SoundCloud");
     }
     #[test]
     fn a_music_result_keeps_the_music_host_and_id() {
@@ -1187,16 +1284,46 @@ mod tests {
         assert_eq!(found.location, "https://music.youtube.com/watch?v=abc123");
         assert_eq!(found.source, MUSIC);
         assert_eq!(found.id, "ytmusic:abc123");
+        // A result asked for under the old label comes back as Music too.
+        let old = track(&serde_json::json!({"id": "abc123", "title": "Song"}), "YouTube").unwrap();
+        assert_eq!((old.source.as_str(), old.id.as_str()), (MUSIC, "ytmusic:abc123"));
     }
     #[test]
-    fn a_plain_youtube_result_still_links_to_the_main_site() {
-        let found = track(
-            &serde_json::json!({"id": "abc123", "title": "Song", "uploader": "A/B"}),
-            "YouTube",
+    fn a_saved_plain_youtube_song_moves_to_music_and_keeps_its_id() {
+        let mut t = Track {
+            id: "youtube:dQw4w9WgXcQ".into(),
+            source: "YouTube".into(),
+            location: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            ..Track::default()
+        };
+        assert!(migrate_track(&mut t));
+        assert_eq!(t.source, MUSIC);
+        assert_eq!(t.location, "https://music.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert_eq!(t.id, "youtube:dQw4w9WgXcQ", "playlists and history still find it");
+        assert_eq!(t.source_id, "dQw4w9WgXcQ");
+        assert!(!migrate_track(&mut t), "a second pass changes nothing");
+        let mut sc = Track { source: "SoundCloud".into(), ..Track::default() };
+        assert!(!migrate_track(&mut sc));
+    }
+    #[test]
+    fn a_soundcloud_upload_credits_the_artist_named_in_its_title() {
+        let label = track(
+            &serde_json::json!({"id": "1", "title": "\u{d3}lafur Arnalds - Near Light", "uploader": "Erased Tapes",
+                "webpage_url": "https://soundcloud.com/erasedtapes/olafur-arnalds-near-light"}),
+            "SoundCloud",
         )
-        .expect("a youtube search result");
-        assert_eq!(found.location, "https://www.youtube.com/watch?v=abc123");
-        assert_eq!(found.id, "youtube:abc123");
+        .unwrap();
+        assert_eq!((label.artist.as_str(), label.title.as_str()), ("\u{d3}lafur Arnalds", "Near Light"));
+        let own = track(
+            &serde_json::json!({"id": "2", "title": "Lynn's Theme", "uploader": "Olafur Arnalds",
+                "webpage_url": "https://soundcloud.com/olafur-arnalds/lynns-theme"}),
+            "SoundCloud",
+        )
+        .unwrap();
+        assert_eq!((own.artist.as_str(), own.title.as_str()), ("Olafur Arnalds", "Lynn's Theme"));
+        let dash = credit("Life Story \u{2013} live", "Erased Tapes");
+        assert_eq!(dash, ("Life Story".into(), "live".into()));
+        assert_eq!(credit("A - ", "U"), ("U".into(), "A - ".into()), "an empty half is not a credit");
     }
     #[test]
     fn a_link_from_elsewhere_is_not_mistaken_for_a_song() {

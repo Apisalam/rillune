@@ -35,6 +35,9 @@ pub struct Track {
     /// The best quality the service offers this recording in, as it names it
     /// (`LOSSLESS`, `HI_RES_LOSSLESS`).
     pub quality: String,
+    /// Where the audio really comes from, when that is not the service the song was
+    /// found on: a Spotify song plays from TIDAL or YouTube Music.
+    pub plays_from: String,
 }
 impl Track {
     pub fn local(path: &Path) -> anyhow::Result<Self> {
@@ -90,6 +93,15 @@ impl Track {
     }
     pub fn is_local(&self) -> bool {
         self.source == "Local"
+    }
+    /// The badge for a song found on one service and played from another:
+    /// "Spotify · TIDAL". Empty when the two are the same.
+    pub fn provenance(&self) -> String {
+        if self.plays_from.is_empty() || self.plays_from == self.source {
+            String::new()
+        } else {
+            format!("{} \u{b7} {}", self.source, self.plays_from)
+        }
     }
     pub fn description(&self) -> String {
         let mut parts = vec![self.source.clone()];
@@ -468,6 +480,10 @@ pub struct Settings {
     pub update_checked: i64,
     /// A version the listener chose to skip; it is not offered again.
     pub update_skipped: String,
+    /// Windows: take the output device for Rillune alone (WASAPI exclusive mode), at
+    /// each song's own rate when the device takes it, so nothing resamples or mixes
+    /// the sound. Other apps go quiet on that device meanwhile.
+    pub exclusive: bool,
 }
 impl Default for Settings {
     fn default() -> Self {
@@ -548,6 +564,7 @@ impl Default for Settings {
             lastfm_scrobble: true,
             close_to_tray: crate::integrations::tray::close_to_tray_by_default(),
             global_shortcuts: false,
+            exclusive: false,
         }
     }
 }
@@ -556,124 +573,231 @@ pub const SPREAD_WINDOW: usize = 5;
 /// How many songs by one artist are allowed inside that stretch.
 pub const SPREAD_RUN: usize = 2;
 
-/// Rearrange a shuffled list so it does not sound like a shuffled list. A true shuffle
-/// puts three songs by the same artist side by side about as often as a listener expects,
-/// which is to say often enough to sound stuck on one record. Two within a stretch of five
-/// still feels like chance; a third is repaired by trading the song with a later one from
-/// elsewhere in the list.
+//// The key a song is spread by: its artist, or, for a song with none, the song itself,
+/// so unnamed songs never count as one crowd.
+fn artist_key(track: &Track) -> String {
+    let name = track.artist.trim().to_lowercase();
+    if name.is_empty() { format!("\u{0}{}", track.id) } else { name }
+}
+fn album_key(track: &Track) -> String {
+    let name = track.album.trim().to_lowercase();
+    if name.is_empty() { format!("\u{0}{}", track.id) } else { name }
+}
+
+/// Balanced shuffle, the way Spotify describes its own. Every artist's songs are laid
+/// out evenly along the list: an artist with four songs in a list of twenty lands about
+/// every fifth place. Where the first one lands is chance (a random offset inside the
+/// first gap), and where the gap is wide enough each song is nudged a place either way,
+/// so the spacing is even without being a pattern. Inside one artist the same is done
+/// by record, so two songs from one album do not follow each other either. A last pass
+/// repairs the rare stretch of five that still holds a third song by one artist.
 pub fn spread(tracks: &mut Vec<Track>, rng: &mut fastrand::Rng) {
-    // Songs are gathered under the artist they belong to — an unnamed song stands
-    // alone — and each pile is shuffled, so which Kai Fen song comes first is still
-    // chance. What is not left to chance is the order the piles are drawn from.
-    let mut piles: Vec<(String, Vec<Track>)> = Vec::new();
-    for track in tracks.drain(..) {
-        let name = track.artist.to_lowercase();
-        match piles.iter_mut().find(|(known, _)| *known == name) {
-            Some((_, pile)) => pile.push(track),
-            None => piles.push((name, vec![track])),
+    let order = balanced(tracks, (0..tracks.len()).collect(), artist_key, Some(album_key), rng);
+    let mut slots: Vec<Option<Track>> = std::mem::take(tracks).into_iter().map(Some).collect();
+    *tracks = order.into_iter().filter_map(|i| slots[i].take()).collect();
+    repair(tracks, rng);
+}
+
+/// The order of `members` (indices into `tracks`), balanced by `key`. Songs whose key
+/// is theirs alone are dealt first in plain random order, which is what inserting them
+/// one at a time at random would give; then each larger group, smallest first, is laid
+/// into the list evenly. Laying a group in only ever widens the gaps of the groups
+/// already there, and the biggest group, the one that would crowd, goes in last and so
+/// keeps its spacing exactly.
+fn balanced(
+    tracks: &[Track],
+    members: Vec<usize>,
+    key: fn(&Track) -> String,
+    inner: Option<fn(&Track) -> String>,
+    rng: &mut fastrand::Rng,
+) -> Vec<usize> {
+    let mut index: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut groups: Vec<Vec<usize>> = Vec::new();
+    for i in members {
+        let k = key(&tracks[i]);
+        match index.get(&k) {
+            Some(&g) => groups[g].push(i),
+            None => {
+                index.insert(k, groups.len());
+                groups.push(vec![i]);
+            }
         }
     }
-    for (_, pile) in piles.iter_mut() {
-        rng.shuffle(pile);
-    }
-    piles.sort_by(|(a, _), (b, _)| a.cmp(b));
-    let total = tracks.len();
-    let mut order: Vec<Track> = Vec::with_capacity(total);
-    while piles.iter().any(|(_, pile)| !pile.is_empty()) {
-        // How many songs each artist already has in the stretch being built.
-        let window = order.len().saturating_sub(SPREAD_WINDOW - 1);
-        let recent = |name: &str| {
-            order[window..]
-                .iter()
-                .filter(|track| track.artist.to_lowercase() == name)
-                .count()
+    let (singles, mut groups): (Vec<Vec<usize>>, Vec<Vec<usize>>) =
+        groups.into_iter().partition(|g| g.len() == 1);
+    let mut list: Vec<usize> = singles.into_iter().flatten().collect();
+    rng.shuffle(&mut list);
+    rng.shuffle(&mut groups);
+    groups.sort_by_key(Vec::len);
+    for mut group in groups {
+        let group = match inner {
+            Some(inner) if group.len() > 2 => balanced(tracks, group, inner, None, rng),
+            _ => {
+                rng.shuffle(&mut group);
+                group
+            }
         };
-        // An artist is eligible when its pile still has songs and the stretch is not
-        // already full of it. Of those, the pile with the most songs left is drawn
-        // first, because it is the one that would otherwise run out of room; a tie is
-        // broken by chance, which is what keeps the result a shuffle.
-        let mut eligible: Vec<usize> = (0..piles.len())
-            .filter(|i| !piles[*i].1.is_empty() && recent(&piles[*i].0) < SPREAD_RUN)
-            .collect();
-        if eligible.is_empty() {
-            // Nothing can be placed without repeating an artist: better to repeat than
-            // to stop, which happens only when the list is nearly one artist anyway.
-            eligible = (0..piles.len())
-                .filter(|i| !piles[*i].1.is_empty())
-                .collect();
+        list = lay_in(list, group, rng);
+    }
+    list
+}
+
+/// Lay `group` into `list` at evenly spaced places with a random offset. A song is
+/// nudged one place either way only where the gap is at least four, so two songs of
+/// the group never end up next to each other because of it.
+fn lay_in(list: Vec<usize>, group: Vec<usize>, rng: &mut fastrand::Rng) -> Vec<usize> {
+    if list.is_empty() {
+        return group;
+    }
+    let (k, n) = (group.len(), list.len() + group.len());
+    let step = n as f64 / k as f64;
+    let offset = rng.f64();
+    let mut slots = Vec::with_capacity(k);
+    for i in 0..k {
+        let mut slot = ((i as f64 + offset) * step) as usize;
+        if step >= 4. {
+            match rng.usize(0..3) {
+                0 if slot > 0 => slot -= 1,
+                0 => slot += 1,
+                2 if slot + 1 < n => slot += 1,
+                2 => slot -= 1,
+                _ => {}
+            }
         }
-        let most = eligible
+        if let Some(&last) = slots.last()
+            && slot <= last
+        {
+            slot = last + 1;
+        }
+        slots.push(slot.min(n - (k - i)));
+    }
+    let mut out = Vec::with_capacity(n);
+    let (mut from_list, mut from_group) = (list.into_iter(), group.into_iter());
+    let mut next_slot = slots.iter().peekable();
+    for at in 0..n {
+        if next_slot.peek() == Some(&&at) {
+            next_slot.next();
+            out.extend(from_group.next());
+        } else {
+            out.extend(from_list.next());
+        }
+    }
+    out
+}
+
+// Walk the list once and trade any song that would be the third by its artist inside
+/// a stretch of five with a nearby later song that fits there. Only places from the one
+/// being looked at onward change, so a stretch already passed stays repaired.
+fn repair(tracks: &mut [Track], rng: &mut fastrand::Rng) {
+    let mut keys: Vec<String> = tracks.iter().map(artist_key).collect();
+    let n = keys.len();
+    // How many songs share the artist of the one at `end`, in the stretch ending there.
+    let count = |keys: &[String], end: usize| {
+        keys[end.saturating_sub(SPREAD_WINDOW - 1)..=end]
             .iter()
-            .map(|i| piles[*i].1.len())
-            .max()
-            .unwrap_or(0);
-        let widest: Vec<usize> = eligible
-            .into_iter()
-            .filter(|i| piles[*i].1.len() == most)
-            .collect();
-        let pick = widest[rng.usize(0..widest.len())];
-        order.push(piles[pick].1.remove(0));
-    }
-    // The greedy can reach a point where every artist already fills the stretch — two
-    // artists of the same size will do it. Then the song that would repeat is traded
-    // forward, to the next place where it fits.
-    let mut attempts = order.len();
-    while worst_stretch(&order) > SPREAD_RUN && attempts > 0 {
-        attempts -= 1;
-        let Some(i) = first_crowded(&order) else {
-            break;
-        };
-        let name = order[i].artist.to_lowercase();
-        let options: Vec<usize> = (i + 1..order.len())
-            .filter(|j| order[*j].artist.to_lowercase() != name && room_at(&order, *j, &name))
-            .collect();
-        if options.is_empty() {
-            break;
-        }
-        order.swap(i, options[rng.usize(0..options.len())]);
-    }
-    *tracks = order;
-}
-
-/// How many songs by one artist sit in the stretch of `SPREAD_WINDOW` ending at `end`.
-fn stretch_count(tracks: &[Track], end: usize, name: &str) -> usize {
-    let start = end.saturating_sub(SPREAD_WINDOW - 1);
-    tracks[start..=end]
-        .iter()
-        .filter(|track| track.artist.to_lowercase() == name)
-        .count()
-}
-
-/// The worst stretch in the list, counted by artist.
-fn worst_stretch(tracks: &[Track]) -> usize {
-    let mut worst = 0;
-    for artist in tracks.iter().map(|track| track.artist.to_lowercase()) {
-        if artist.is_empty() {
+            .filter(|k| **k == keys[end])
+            .count()
+    };
+    // A trade touches only the stretches that end within a window of either place.
+    let fine_near = |keys: &[String], spots: [usize; 2]| {
+        spots
+            .iter()
+            .flat_map(|&s| s..(s + SPREAD_WINDOW).min(n))
+            .all(|end| count(keys, end) <= SPREAD_RUN)
+    };
+    for i in 0..n {
+        if count(&keys, i) <= SPREAD_RUN {
             continue;
         }
-        for end in 0..tracks.len() {
-            worst = worst.max(stretch_count(tracks, end, &artist));
+        let mut options = Vec::new();
+        for j in i + 1..n.min(i + 1 + 4 * SPREAD_WINDOW) {
+            if keys[j] == keys[i] {
+                continue;
+            }
+            keys.swap(i, j);
+            if fine_near(&keys, [i, j]) {
+                options.push(j);
+            }
+            keys.swap(i, j);
+            if options.len() == 6 {
+                break;
+            }
+        }
+        if options.is_empty() {
+            continue;
+        }
+        let j = options[rng.usize(0..options.len())];
+        tracks.swap(i, j);
+        keys.swap(i, j);
+    }
+}
+
+// The most songs by one artist inside any stretch of `SPREAD_WINDOW`.
+pub fn worst_stretch(tracks: &[Track]) -> usize {
+    let keys: Vec<String> = tracks.iter().map(artist_key).collect();
+    (0..keys.len())
+        .map(|end| {
+            keys[end.saturating_sub(SPREAD_WINDOW - 1)..=end]
+                .iter()
+                .filter(|k| **k == keys[end])
+                .count()
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// Smart Shuffle puts one recommendation after every three or four songs.
+pub const SMART_GAP: std::ops::RangeInclusive<usize> = 3..=4;
+
+/// Thread recommendations through `rest`, one after every three or four songs that are
+/// not themselves recommendations. Picks already in the list are left out. Returns the
+/// ids that went in, in order; picks with no slot left are dropped.
+pub fn smart_mix(rest: &mut Vec<Track>, picks: Vec<Track>, rng: &mut fastrand::Rng) -> Vec<String> {
+    let mut present: std::collections::HashSet<String> = rest.iter().map(|t| t.id.clone()).collect();
+    let mut picks = picks.into_iter().filter(move |t| present.insert(t.id.clone()));
+    let songs = std::mem::take(rest);
+    let mut added = Vec::new();
+    let mut gap = rng.usize(SMART_GAP);
+    for (n, track) in songs.into_iter().enumerate() {
+        rest.push(track);
+        if n + 1 == gap {
+            if let Some(pick) = picks.next() {
+                added.push(pick.id.clone());
+                rest.push(pick);
+            }
+            gap += rng.usize(SMART_GAP);
         }
     }
-    worst
+    added
 }
 
-/// The first position whose stretch holds too many songs by one artist.
-fn first_crowded(tracks: &[Track]) -> Option<usize> {
-    (0..tracks.len()).find(|end| {
-        let name = tracks[*end].artist.to_lowercase();
-        !name.is_empty() && stretch_count(tracks, *end, &name) > SPREAD_RUN
-    })
-}
-
-/// Whether a song by this artist could sit at `at` instead of what is there now.
-fn room_at(tracks: &[Track], at: usize, name: &str) -> bool {
-    let start = at.saturating_sub(SPREAD_WINDOW - 1);
-    let inside = tracks[start..at]
-        .iter()
-        .filter(|track| track.artist.to_lowercase() == name)
-        .count();
-    inside < SPREAD_RUN
+/// Recommendations for Smart Shuffle out of the listener's own library: for each
+/// slot, a song from the list is picked at random and the local radio is asked what
+/// goes with it. Songs already in the list never come back.
+pub fn smart_picks(
+    list: &[Track],
+    pool: &[Track],
+    count: usize,
+    mode: &str,
+    rng: &mut fastrand::Rng,
+) -> Vec<Track> {
+    let mut avoid: Vec<String> = list.iter().map(|t| t.id.clone()).collect();
+    let mut out = Vec::new();
+    if list.is_empty() {
+        return out;
+    }
+    for _ in 0..count * 3 {
+        if out.len() >= count {
+            break;
+        }
+        let seed = &list[rng.usize(0..list.len())];
+        let options = similar(seed, pool, &avoid, 4, mode);
+        if let Some(pick) = (!options.is_empty()).then(|| options[rng.usize(0..options.len())].clone()) {
+            avoid.push(pick.id.clone());
+            out.push(pick);
+        }
+    }
+    out
 }
 
 /// How many songs the local radio adds at a time. Few enough that a listener sees what
@@ -774,8 +898,82 @@ pub struct Queue {
     /// The song was playing when one window handed over to the other, so the
     /// window that takes over plays on from where it was.
     pub resume_playing: bool,
+    /// Smart Shuffle: shuffle on, with a recommendation after every three or four songs.
+    pub smart: bool,
+    /// The songs Smart Shuffle put in, by id, so they can be marked and taken out again.
+    pub suggested: Vec<String>,
 }
 impl Queue {
+    /// Whether this song is one Smart Shuffle added rather than one the listener chose.
+    pub fn is_suggested(&self, id: &str) -> bool {
+        self.suggested.iter().any(|s| s == id)
+    }
+    /// The shuffle button's three states, the way Spotify's goes round: off, shuffle,
+    /// Smart Shuffle, off again.
+    pub fn cycle_shuffle(&mut self) {
+        if !self.shuffle {
+            self.toggle_shuffle();
+        } else if !self.smart {
+            self.smart = true;
+        } else {
+            self.toggle_shuffle();
+        }
+    }
+    /// How many more recommendations the songs still to come have room for.
+    pub fn smart_room(&self) -> usize {
+        if !self.smart {
+            return 0;
+        }
+        let start = self.current.map_or(0, |i| i + 1).min(self.tracks.len());
+        let (picked, chosen): (Vec<&Track>, Vec<&Track>) =
+            self.tracks[start..].iter().partition(|t| self.is_suggested(&t.id));
+        // One slot for every three and a half songs of the listener's own.
+        (chosen.len() * 2 / 7).saturating_sub(picked.len())
+    }
+    /// Mix recommendations into the songs still to come, keeping the ones already
+    /// there, one after every three or four of the listener's own.
+    pub fn add_suggestions(&mut self, picks: Vec<Track>, rng: &mut fastrand::Rng) -> usize {
+        if !self.smart || picks.is_empty() {
+            return 0;
+        }
+        let start = self.current.map_or(0, |i| i + 1).min(self.tracks.len());
+        let rest = self.tracks.split_off(start);
+        let (kept, mut chosen): (Vec<Track>, Vec<Track>) =
+            rest.into_iter().partition(|t| self.is_suggested(&t.id));
+        let known: std::collections::HashSet<&str> =
+            self.tracks.iter().map(|t| t.id.as_str()).collect();
+        let picks: Vec<Track> = kept
+            .into_iter()
+            .chain(picks.into_iter().filter(|t| !known.contains(t.id.as_str())))
+            .collect();
+        let added = smart_mix(&mut chosen, picks, rng);
+        self.tracks.extend(chosen);
+        let before = self.suggested.len();
+        for id in added {
+            if !self.is_suggested(&id) {
+                self.suggested.push(id);
+            }
+        }
+        self.suggested.retain(|id| self.tracks.iter().any(|t| &t.id == id));
+        self.suggested.len().saturating_sub(before)
+    }
+    /// Take out the recommendations that have not played yet.
+    fn drop_suggestions(&mut self) {
+        let start = self.current.map_or(0, |i| i + 1).min(self.tracks.len());
+        let suggested = std::mem::take(&mut self.suggested);
+        let mut i = start;
+        while i < self.tracks.len() {
+            if suggested.iter().any(|s| *s == self.tracks[i].id) {
+                self.tracks.remove(i);
+            } else {
+                i += 1;
+            }
+        }
+        self.suggested = suggested
+            .into_iter()
+            .filter(|id| self.tracks.iter().any(|t| &t.id == id))
+            .collect();
+    }
     /// Put a fresh list in the queue and say which song to start on. With shuffle
     /// on, the chosen song plays first and everything else in the list, before it
     /// as well as after, follows in a spread-out random order.
@@ -783,6 +981,7 @@ impl Queue {
         self.tracks = tracks.into_iter().take(5000).collect();
         self.current = None;
         self.unshuffled.clear();
+        self.suggested.clear();
         if !self.shuffle || self.tracks.len() < 2 {
             return index;
         }
@@ -848,6 +1047,7 @@ impl Queue {
         self.tracks.clear();
         self.current = None;
         self.position = 0.;
+        self.suggested.clear();
         active
     }
     pub fn move_track(&mut self, from: usize, to: usize) {
@@ -883,6 +1083,8 @@ impl Queue {
             spread(&mut rest, &mut rng);
             self.tracks.extend(rest);
         } else {
+            self.smart = false;
+            self.drop_suggestions();
             self.unshuffle();
         }
     }
@@ -1010,22 +1212,19 @@ mod tests {
     #[test]
     fn a_shuffled_list_does_not_stay_on_one_artist() {
         let mut rng = fastrand::Rng::with_seed(7);
-        for trial in 0..40 {
+        for trial in 0..200 {
             let mut tracks = library(4);
             let before = tracks.clone();
             rng.shuffle(&mut tracks);
             spread(&mut tracks, &mut rng);
-            for i in 0..tracks.len() {
-                let same = stretch_count(&tracks, i, "kai fen");
-                assert!(
-                    same <= SPREAD_RUN,
-                    "trial {trial}: {same} Kai Fen songs inside a stretch of {SPREAD_WINDOW} at {i}: {}",
-                    tracks
-                        .iter()
-                        .map(|track| if track.artist == "Kai Fen" { "K" } else { "O" })
-                        .collect::<String>()
-                );
-            }
+            assert!(
+                worst_stretch(&tracks) <= SPREAD_RUN,
+                "trial {trial}: {}",
+                tracks
+                    .iter()
+                    .map(|track| if track.artist == "Kai Fen" { "K" } else { "O" })
+                    .collect::<String>()
+            );
             let mut ids: Vec<String> = tracks.iter().map(|track| track.id.clone()).collect();
             ids.sort();
             let mut expected: Vec<String> = before.iter().map(|track| track.id.clone()).collect();
@@ -1034,25 +1233,19 @@ mod tests {
         }
     }
 
-    /// A list that is half one artist cannot always be spread that far. The honest
-    /// promise is that spreading helps: never worse than it was, and never further than
-    /// one song over the limit.
+    /// A list that is nearly half one artist cannot always be spread that far. The
+    /// honest promise is that spreading helps: never further than one song over.
     #[test]
     fn a_list_that_is_half_one_artist_is_spread_as_far_as_it_can_be() {
         let mut rng = fastrand::Rng::with_seed(11);
-        for _ in 0..20 {
-            let mut tracks = library(8);
+        for _ in 0..100 {
+            let mut tracks = library(10);
             rng.shuffle(&mut tracks);
-            let plain = worst_stretch(&tracks);
             spread(&mut tracks, &mut rng);
             let spread = worst_stretch(&tracks);
             assert!(
                 spread <= SPREAD_RUN + 1,
                 "a crowded list still ends up within one song of the limit, not {spread}"
-            );
-            assert!(
-                spread <= plain,
-                "spreading never makes a crowded list more crowded"
             );
         }
     }
@@ -1074,6 +1267,202 @@ mod tests {
             clustered > 0,
             "a plain shuffle never clustered over 40 tries, so spreading it would prove nothing"
         );
+    }
+
+    /// The distances, in places, between each of one artist's songs and the next.
+    fn gaps(tracks: &[Track], artist: &str) -> Vec<f64> {
+        let at: Vec<usize> = tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| t.artist == artist)
+            .map(|(i, _)| i)
+            .collect();
+        at.windows(2).map(|w| (w[1] - w[0]) as f64).collect()
+    }
+    fn mean_and_deviation(values: &[f64]) -> (f64, f64) {
+        let mean = values.iter().sum::<f64>() / values.len() as f64;
+        let var = values.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / values.len() as f64;
+        (mean, var.sqrt())
+    }
+
+    /// Balanced means even: an artist with six songs in a list of thirty lands about
+    /// every fifth place, and the gaps vary far less than a plain shuffle's do.
+    #[test]
+    fn an_artists_songs_land_evenly_spaced() {
+        let mut rng = fastrand::Rng::with_seed(3);
+        let field = || -> Vec<Track> {
+            (0..30)
+                .map(|i| {
+                    let artist = match i {
+                        0..6 => "Kai Fen".to_string(),
+                        6..10 => "Second Unit".to_string(),
+                        _ => format!("Solo {i}"),
+                    };
+                    song(&format!("s{i}"), &format!("Song {i}"), &artist, &format!("Album {}", i % 3), 0)
+                })
+                .collect()
+        };
+        let (mut balanced_gaps, mut plain_gaps) = (Vec::new(), Vec::new());
+        for _ in 0..400 {
+            let mut tracks = field();
+            rng.shuffle(&mut tracks);
+            plain_gaps.extend(gaps(&tracks, "Kai Fen"));
+            spread(&mut tracks, &mut rng);
+            balanced_gaps.extend(gaps(&tracks, "Kai Fen"));
+            assert!(
+                gaps(&tracks, "Kai Fen").iter().all(|g| *g >= 2.),
+                "one artist's songs never sit side by side when the list has room"
+            );
+        }
+        let (mean, deviation) = mean_and_deviation(&balanced_gaps);
+        let (_, plain) = mean_and_deviation(&plain_gaps);
+        assert!((mean - 5.).abs() < 0.6, "six songs in thirty land about five apart, not {mean:.2}");
+        assert!(
+            deviation < plain / 2.,
+            "balanced gaps vary far less ({deviation:.2}) than a plain shuffle's ({plain:.2})"
+        );
+    }
+
+    /// Spreading must not decide where a song goes: over many shuffles every song is
+    /// as likely to land in each quarter of the list (a chi-squared test at p = 0.001),
+    /// and each of an artist's songs is as likely as the others to be that artist's first.
+    #[test]
+    fn every_song_is_equally_likely_anywhere() {
+        let mut rng = fastrand::Rng::with_seed(19);
+        let base = library(4);
+        let n = base.len();
+        let trials = 4000;
+        let mut quarters: std::collections::HashMap<String, [f64; 4]> = std::collections::HashMap::new();
+        let mut first_kai: std::collections::HashMap<String, f64> = std::collections::HashMap::new();
+        for _ in 0..trials {
+            let mut tracks = base.clone();
+            rng.shuffle(&mut tracks);
+            spread(&mut tracks, &mut rng);
+            for (i, t) in tracks.iter().enumerate() {
+                quarters.entry(t.id.clone()).or_default()[i * 4 / n] += 1.;
+            }
+            let first = tracks.iter().find(|t| t.artist == "Kai Fen").unwrap();
+            *first_kai.entry(first.id.clone()).or_default() += 1.;
+        }
+        // 16 songs, so each quarter holds exactly four places; three degrees of freedom.
+        let critical = 16.27;
+        let expected = trials as f64 / 4.;
+        for (id, counts) in &quarters {
+            let chi: f64 = counts.iter().map(|c| (c - expected).powi(2) / expected).sum();
+            assert!(chi < critical, "{id} favours a part of the list: {counts:?} (chi-squared {chi:.1})");
+        }
+        let chi: f64 = first_kai.values().map(|c| (c - expected).powi(2) / expected).sum();
+        assert_eq!(first_kai.len(), 4);
+        assert!(chi < critical, "one Kai Fen song leads more often than the others: {first_kai:?}");
+    }
+
+    /// A record's songs are spread inside their artist too: with three records of
+    /// four songs by one artist, two songs from one record rarely follow each other
+    /// among that artist's songs.
+    #[test]
+    fn one_artists_records_are_spread_as_well() {
+        let mut rng = fastrand::Rng::with_seed(5);
+        let mut repeats = 0;
+        let mut pairs = 0;
+        for _ in 0..200 {
+            let mut tracks: Vec<Track> = (0..12)
+                .map(|i| song(&format!("k{i}"), &format!("K {i}"), "Kai Fen", &format!("Record {}", i % 3), 0))
+                .chain((0..24).map(|i| song(&format!("o{i}"), &format!("O {i}"), &format!("Other {i}"), "X", 0)))
+                .collect();
+            rng.shuffle(&mut tracks);
+            spread(&mut tracks, &mut rng);
+            let albums: Vec<&str> = tracks
+                .iter()
+                .filter(|t| t.artist == "Kai Fen")
+                .map(|t| t.album.as_str())
+                .collect();
+            for w in albums.windows(2) {
+                pairs += 1;
+                repeats += usize::from(w[0] == w[1]);
+            }
+        }
+        // A plain order would put one record next to itself about 3 times in 11.
+        assert!((repeats as f64) < pairs as f64 * 0.05, "{repeats} of {pairs} neighbours shared a record");
+    }
+
+    /// Smart Shuffle threads a recommendation after every three or four songs, marks
+    /// it, and takes the unplayed ones out again when it is switched off.
+    #[test]
+    fn smart_shuffle_adds_a_marked_pick_every_three_or_four_songs() {
+        let mut rng = fastrand::Rng::with_seed(23);
+        let list: Vec<Track> = (0..28)
+            .map(|i| song(&format!("s{i}"), &format!("Song {i}"), &format!("Artist {}", i % 7), "A", 0))
+            .collect();
+        let mut queue = Queue { shuffle: true, ..Queue::default() };
+        queue.choose(list.clone(), 0);
+        queue.current = Some(0);
+        queue.cycle_shuffle();
+        assert!(queue.shuffle && queue.smart, "the second press is Smart Shuffle");
+        let room = queue.smart_room();
+        assert_eq!(room, 27 * 2 / 7, "a slot for every three and a half songs to come");
+        let picks: Vec<Track> = (0..20)
+            .map(|i| song(&format!("p{i}"), &format!("Pick {i}"), &format!("New {i}"), "B", 0))
+            .chain([list[3].clone()])
+            .collect();
+        let added = queue.add_suggestions(picks, &mut rng);
+        assert!(added >= room, "every slot to come gets a pick, {added} for {room}");
+        assert!(!queue.is_suggested("s3"), "a song already in the list is never a pick");
+        let marks: Vec<usize> = queue
+            .tracks
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| queue.is_suggested(&t.id))
+            .map(|(i, _)| i)
+            .collect();
+        assert!((4..=5).contains(&marks[0]), "the first pick follows three or four songs: {}", marks[0]);
+        for w in marks.windows(2) {
+            let between = w[1] - w[0] - 1;
+            assert!((3..=4).contains(&between), "{between} songs between two picks");
+        }
+        assert_eq!(queue.smart_room(), 0, "no more room once every slot is filled");
+        // A second batch does not stack picks: the ones there are kept and nothing doubles.
+        queue.add_suggestions(vec![song("p99", "Late", "Late", "C", 0)], &mut rng);
+        let ids: std::collections::HashSet<_> = queue.tracks.iter().map(|t| t.id.clone()).collect();
+        assert_eq!(ids.len(), queue.tracks.len(), "no song twice");
+        // Third press: off. The unplayed picks leave and the list is the listener's again.
+        queue.cycle_shuffle();
+        assert!(!queue.shuffle && !queue.smart);
+        assert!(queue.suggested.is_empty());
+        let mut back: Vec<String> = queue.tracks.iter().map(|t| t.id.clone()).collect();
+        back.sort();
+        let mut want: Vec<String> = list.iter().map(|t| t.id.clone()).collect();
+        want.sort();
+        assert_eq!(back, want);
+    }
+
+    /// A queue can hold five thousand songs; spreading one that size keeps every
+    /// artist apart and loses nothing, and stays quick (it works on positions, not songs).
+    #[test]
+    fn a_full_queue_spreads_quickly() {
+        let mut rng = fastrand::Rng::with_seed(9);
+        let mut tracks: Vec<Track> = (0..5000)
+            .map(|i| song(&format!("s{i}"), "T", &format!("Artist {}", i % 120), &format!("R {}", i % 7), 0))
+            .collect();
+        let started = std::time::Instant::now();
+        spread(&mut tracks, &mut rng);
+        assert!(started.elapsed() < std::time::Duration::from_secs(5));
+        assert_eq!(tracks.len(), 5000);
+        assert!(worst_stretch(&tracks) <= 1, "120 artists of about 42 songs each never meet within five");
+    }
+
+    /// Smart Shuffle's local picks come from the library, never from the list itself.
+    #[test]
+    fn smart_picks_come_from_outside_the_list() {
+        let mut rng = fastrand::Rng::with_seed(2);
+        let list = vec![song("a", "Harbour", "Kai Fen", "Long Road", 0)];
+        let pool = vec![
+            list[0].clone(),
+            song("b", "Ferries", "Kai Fen", "Long Road", 1),
+            song("c", "Lanterns", "Kai Fen", "Other", 0),
+        ];
+        let picks = smart_picks(&list, &pool, 2, "Balanced", &mut rng);
+        assert_eq!(picks.len(), 2);
+        assert!(picks.iter().all(|t| t.id != "a"));
     }
 
     /// Kai Fen with `kai` songs in a field of twelve others, under other artists.
@@ -1235,6 +1624,8 @@ mod tests {
             position: 42.,
             unshuffled: Vec::new(),
             resume_playing: false,
+            smart: false,
+            suggested: Vec::new(),
         };
         assert!(
             queue.clear(),

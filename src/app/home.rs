@@ -43,13 +43,13 @@ impl PlayerApp {
                     .gap(px(6.))
                     .child(
                         div()
-                            .text_size(px(crate::theme::DISPLAY))
+                            .text_size(desktop::fs(crate::theme::DISPLAY))
                             .font_weight(FontWeight::BOLD)
                             .child("Music for your day"),
                     )
                     .child(
                         div()
-                            .text_size(px(crate::theme::META))
+                            .text_size(desktop::fs(crate::theme::META))
                             .text_color(self.muted())
                             .child(if self.recent.is_empty() {
                                 "Find something you love. Your Home learns from what you play."
@@ -58,8 +58,11 @@ impl PlayerApp {
                             }),
                     ),
             );
+        let mut jump: Vec<AnyElement> = Vec::new();
+        let mut made: Vec<AnyElement> = Vec::new();
+        let mut service: Vec<AnyElement> = Vec::new();
         if !history.is_empty() {
-            content = content.child(
+            jump.push(div().flex().flex_col().gap(px(crate::theme::HOME_GAP)).child(
                 self.shelf(
                     "Jump back in",
                     Some(
@@ -70,7 +73,7 @@ impl PlayerApp {
                             .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::History, cx))),
                     ),
                 ),
-            );
+            ).into_any_element());
             let tracks = &history;
             // `.sp-quick` — the jump straight back in row. Riff's grid is three
             // columns and drops to two below 900, so at a narrow width the third
@@ -79,7 +82,7 @@ impl PlayerApp {
             let columns = crate::theme::quick_tile_columns(self.viewport_width);
             let picks: Vec<(usize, Track)> = tracks.iter().cloned().enumerate().collect();
             let chosen = tracks.clone();
-            content = content.child(div().flex().flex_col().gap(px(8.)).children(
+            jump.push(div().flex().flex_col().gap(px(crate::theme::HOME_GAP)).child(div().flex().flex_col().gap(px(8.)).children(
                 picks.chunks(columns).map(|row| {
                     div()
                         .flex()
@@ -121,14 +124,14 @@ impl PlayerApp {
                                         .gap(px(crate::theme::CARD_SUB_GAP))
                                         .child(
                                             div()
-                                                .text_size(px(crate::theme::CARD_TITLE))
+                                                .text_size(desktop::fs(crate::theme::CARD_TITLE))
                                                 .font_weight(FontWeight::SEMIBOLD)
                                                 .truncate()
                                                 .child(track.title.clone()),
                                         )
                                         .child(
                                             div()
-                                                .text_size(px(crate::theme::CARD_SUB))
+                                                .text_size(desktop::fs(crate::theme::CARD_SUB))
                                                 .text_color(self.muted())
                                                 .truncate()
                                                 .child(track.artist.clone()),
@@ -141,12 +144,12 @@ impl PlayerApp {
                             line.child(div().flex_1().min_w_0())
                         })
                 }),
-            ));
+            )).into_any_element());
         }
         if self.home_loading && tracks.is_empty() {
-            content = content
+            made.push(div().flex().flex_col().gap(px(crate::theme::HOME_GAP))
                 .child(self.shelf("Made for you", None))
-                .child(self.loading_cards());
+                .child(self.loading_cards()).into_any_element());
         } else if !tracks.is_empty() {
             let shelf = crate::source::Shelf {
                 title: "Made for you".into(),
@@ -164,18 +167,31 @@ impl PlayerApp {
                     .collect(),
                 more: String::new(),
             };
-            content = content.child(self.shelf_row("home-made", &shelf, cx));
+            made.push(div().flex().flex_col().gap(px(crate::theme::HOME_GAP)).child(self.shelf_row("home-made", &shelf, cx)).into_any_element());
         }
         // The service's own Home: new releases, charts and mixes, each a shelf of
         // records and playlists that open as their own pages.
         for (i, shelf) in self.home_shelves.iter().take(8).enumerate() {
-            content = content.child(self.shelf_row(&format!("home-{i}"), shelf, cx));
+            service.push(div().flex().flex_col().gap(px(crate::theme::HOME_GAP)).child(self.shelf_row(&format!("home-{i}"), shelf, cx)).into_any_element());
+        }
+        // The shelves, in the order and with the ones the listener chose in Settings.
+        for (key, shown) in &self.desktop.home_shelves {
+            if !*shown {
+                continue;
+            }
+            let pieces = match key.as_str() {
+                "jump" => std::mem::take(&mut jump),
+                "made" => std::mem::take(&mut made),
+                "service" => std::mem::take(&mut service),
+                _ => Vec::new(),
+            };
+            content = content.children(pieces);
         }
         if history.is_empty() && tracks.is_empty() && self.home_shelves.is_empty() && !self.home_loading {
             content = content.child(
                 div()
                     .py(px(20.))
-                    .text_size(px(crate::theme::META))
+                    .text_size(desktop::fs(crate::theme::META))
                     .text_color(self.muted())
                     .child("Search for something you love, or add music from your computer. Home learns from what you play."),
             );
@@ -195,7 +211,7 @@ impl PlayerApp {
             .mb(px(10. - crate::theme::HOME_GAP))
             .child(
                 div()
-                    .text_size(px(crate::theme::HOME_SECTION_TITLE))
+                    .text_size(desktop::fs(crate::theme::HOME_SECTION_TITLE))
                     .font_weight(FontWeight::BOLD)
                     .child(title.to_owned()),
             )

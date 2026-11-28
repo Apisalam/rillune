@@ -2,7 +2,7 @@
     Build the Windows installer.
 
     Rillune's version is read from Cargo.toml, the executable is built with Build.ps1 -Dist
-    (full link time optimisation, for a smaller program), and Inno Setup packs it into dist\Rillune Setup <version>.exe. Inno Setup itself is
+    (full link time optimisation, for a smaller program), and Inno Setup packs it into dist\Rillune-Setup-<version>.exe. Inno Setup itself is
     not vendored: if it is not found, the script says how to get it rather than
     failing quietly.
 
@@ -49,7 +49,7 @@ try {
     }
     if (-not (Test-Path -LiteralPath $Iscc -PathType Leaf)) { throw "ISCC.exe is not at $Iscc" }
     # An installer left from an earlier run must not pass for this one.
-    $setup = Join-Path $dist "Rillune Setup $version.exe"
+    $setup = Join-Path $dist "Rillune-Setup-$version.exe"
     Remove-Item -LiteralPath $setup, "$setup.sha256" -ErrorAction SilentlyContinue
     # ISCC, like cargo, is judged by its exit code, not by what it writes to stderr.
     $ErrorActionPreference = 'Continue'

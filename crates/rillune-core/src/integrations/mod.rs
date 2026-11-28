@@ -8,6 +8,8 @@
 //! app through one channel that the app awaits.
 
 pub mod discord;
+// Global hotkeys take keys for the whole desktop; phones have no such thing.
+#[cfg(not(target_os = "android"))]
 pub mod hotkeys;
 pub mod lastfm;
 pub mod sleep;

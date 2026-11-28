@@ -83,9 +83,53 @@ impl Store {
             CREATE INDEX IF NOT EXISTS track_artist ON tracks(artist COLLATE NOCASE);
             CREATE TABLE IF NOT EXISTS state(key TEXT PRIMARY KEY,data TEXT);
             CREATE TABLE IF NOT EXISTS playlists(id INTEGER PRIMARY KEY,name TEXT UNIQUE,tracks TEXT);
-            CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,played INTEGER,count INTEGER DEFAULT 0,skips INTEGER DEFAULT 0);
-            PRAGMA user_version=1;")?;
-        Ok(Self { connection })
+            CREATE TABLE IF NOT EXISTS history(id TEXT PRIMARY KEY,played INTEGER,count INTEGER DEFAULT 0,skips INTEGER DEFAULT 0);")?;
+        let store = Self { connection };
+        let version: i64 = store.connection.query_row("PRAGMA user_version", [], |r| r.get(0))?;
+        if version < 2 {
+            store.migrate_youtube()?;
+        }
+        store.connection.execute_batch("PRAGMA user_version=2;")?;
+        Ok(store)
+    }
+    /// Version 2: plain YouTube is gone. Every song, the saved queue and the search
+    /// shelf that still name it move to YouTube Music, in one transaction.
+    fn migrate_youtube(&self) -> Result<()> {
+        let tx = self.connection.unchecked_transaction()?;
+        let rows: Vec<String> = {
+            let mut st = tx.prepare("SELECT data FROM tracks WHERE json_extract(data,'$.source')=?1")?;
+            st.query_map([crate::provider::LEGACY_YOUTUBE], |r| r.get::<_, String>(0))?
+                .collect::<rusqlite::Result<_>>()?
+        };
+        for data in rows {
+            let Ok(mut track) = serde_json::from_str::<Track>(&data) else { continue };
+            if crate::provider::migrate_track(&mut track) {
+                tx.execute("UPDATE tracks SET data=?2 WHERE id=?1", params![track.id, serde_json::to_string(&track)?])?;
+            }
+        }
+        let read = |key: &str| -> Result<Option<String>> {
+            Ok(tx.query_row("SELECT data FROM state WHERE key=?1", [key], |r| r.get::<_, String>(0)).optional()?)
+        };
+        if let Some(data) = read("queue")?
+            && let Ok(mut queue) = serde_json::from_str::<Queue>(&data)
+        {
+            let mut changed = false;
+            for t in &mut queue.tracks {
+                changed |= crate::provider::migrate_track(t);
+            }
+            if changed {
+                tx.execute("UPDATE state SET data=?1 WHERE key='queue'", [serde_json::to_string(&queue)?])?;
+            }
+        }
+        if let Some(data) = read("settings")?
+            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&data)
+            && value["music_source"] == crate::provider::LEGACY_YOUTUBE
+        {
+            value["music_source"] = crate::provider::MUSIC.into();
+            tx.execute("UPDATE state SET data=?1 WHERE key='settings'", [value.to_string()])?;
+        }
+        tx.commit()?;
+        Ok(())
     }
     pub fn state<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> Result<T> {
         let data: Option<String> = self
@@ -263,6 +307,37 @@ impl Store {
         let mut st=self.connection.prepare("SELECT t.data FROM history h JOIN tracks t ON t.id=h.id ORDER BY h.played DESC LIMIT 80")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
         rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+    }
+    /// The listening history for autoplay, newest first: each song with when it last
+    /// played and how often it was played through and skipped.
+    pub fn listening(&self, limit: usize) -> Result<Vec<crate::recommend::Heard>> {
+        let mut st = self.connection.prepare(
+            "SELECT t.data,h.played,h.count,h.skips FROM history h JOIN tracks t ON t.id=h.id ORDER BY h.played DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, Option<i64>>(1)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(2)?.unwrap_or(0),
+                r.get::<_, Option<i64>>(3)?.unwrap_or(0),
+            ))
+        })?;
+        let mut out = Vec::new();
+        for row in rows {
+            let (data, at, plays, skips) = row?;
+            if let Ok(track) = serde_json::from_str::<Track>(&data) {
+                out.push(crate::recommend::Heard { track, at, plays: plays.max(0) as u32, skips: skips.max(0) as u32 });
+            }
+        }
+        Ok(out)
+    }
+    /// The songs the listener liked, newest first.
+    pub fn liked(&self, limit: usize) -> Result<Vec<Track>> {
+        let mut st = self.connection.prepare(
+            "SELECT data FROM tracks WHERE json_extract(data,'$.liked')=1 AND coalesce(json_extract(data,'$.blocked'),0)=0 ORDER BY modified DESC LIMIT ?1",
+        )?;
+        let rows = st.query_map([limit as i64], |r| r.get::<_, String>(0))?;
+        Ok(rows.filter_map(|r| r.ok()).filter_map(|d| serde_json::from_str(&d).ok()).collect())
     }
     pub fn heard(&self, t: &Track, skipped: bool) -> Result<()> {
         self.upsert(t)?;
@@ -891,6 +966,49 @@ fn the_library_answers_to_every_sort() {
 mod tests {
     use super::*;
     use std::time::Instant;
+
+    /// A catalogue from before plain YouTube was removed opens with every trace of it
+    /// moved to YouTube Music: the songs, the saved queue and the search shelf.
+    #[test]
+    fn an_older_catalogue_moves_plain_youtube_to_music() {
+        let old = Track {
+            id: "youtube:dQw4w9WgXcQ".into(),
+            title: "Song".into(),
+            source: "YouTube".into(),
+            location: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
+            liked: true,
+            ..Track::default()
+        };
+        let sc = Track { id: "soundcloud:1".into(), source: "SoundCloud".into(), ..Track::default() };
+        let connection = Connection::open_in_memory().unwrap();
+        connection
+            .execute_batch(
+                "CREATE TABLE tracks(id TEXT PRIMARY KEY,title TEXT,artist TEXT,album TEXT,local INTEGER,modified INTEGER,data TEXT);
+                 CREATE TABLE state(key TEXT PRIMARY KEY,data TEXT);
+                 PRAGMA user_version=1;",
+            )
+            .unwrap();
+        for t in [&old, &sc] {
+            connection
+                .execute(UPSERT, params![t.id, t.title, t.artist, t.album, false, 0i64, serde_json::to_string(t).unwrap()])
+                .unwrap();
+        }
+        let queue = Queue { tracks: vec![old.clone()], current: Some(0), ..Queue::default() };
+        connection.execute("INSERT INTO state VALUES('queue',?1)", [serde_json::to_string(&queue).unwrap()]).unwrap();
+        connection.execute("INSERT INTO state VALUES('settings',?1)", [r#"{"music_source":"YouTube","volume":0.3}"#]).unwrap();
+        let store = Store::fresh(connection).unwrap();
+        let moved = store.get(&old.id).unwrap().expect("the song keeps its id");
+        assert_eq!(moved.source, crate::provider::MUSIC);
+        assert_eq!(moved.location, "https://music.youtube.com/watch?v=dQw4w9WgXcQ");
+        assert!(moved.liked, "and everything the listener gave it");
+        assert_eq!(store.get(&sc.id).unwrap().unwrap().source, "SoundCloud");
+        let (settings, queue) = store.restore().unwrap();
+        assert_eq!(settings.music_source, crate::provider::MUSIC);
+        assert_eq!(settings.volume, 0.3);
+        assert_eq!(queue.tracks[0].source, crate::provider::MUSIC);
+        let version: i64 = store.connection.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
+        assert_eq!(version, 2);
+    }
 
     #[test]
     #[cfg(target_os = "linux")]

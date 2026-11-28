@@ -30,9 +30,12 @@ impl PlayerApp {
         if matches!(self.page, Page::Remote(_)) {
             return self.remote_view(cx);
         }
+        if self.page == Page::Stats {
+            return self.stats_page(cx);
+        }
         let title = match self.page {
             Page::Search => "Search".into(),
-            Page::Library => "Your library".into(),
+            Page::Library => "Local files".into(),
             Page::Liked => "Liked songs".into(),
             Page::History => "Recently played".into(),
             Page::Queue => "Playback queue".into(),
@@ -52,184 +55,45 @@ impl PlayerApp {
                 .unwrap_or("Playlist".into()),
             _ => "Music".into(),
         };
-        // The page header carries the play controls and, on the search page,
-        // one chip per source. Four chips do not always fit beside the title,
-        // so the row wraps instead of cutting a label in half.
-        let mut actions = div()
-            .flex()
-            .flex_wrap()
-            .gap_2()
-            .items_center()
-            .child(
-                Button::new("play-all")
-                    .primary()
-                    .icon(icon("play"))
-                    .label("Play")
-                    .on_click(cx.listener(|this, _, _, cx| this.play(0, cx))),
-            )
-            .child(
-                Button::new("shuffle-play")
-                    .ghost()
-                    .icon(icon("shuffle"))
-                    .label("Shuffle")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        // Shuffle play turns shuffle on and starts anywhere in the list;
-                        // the queue mixes the rest so no artist bunches up.
-                        let tracks = this.page_songs();
-                        if !tracks.is_empty() {
-                            let start = fastrand::usize(..tracks.len());
-                            if !this.state.queue.shuffle {
-                                Arc::make_mut(&mut this.state.queue).shuffle = true;
-                                this.queue_change(cx);
-                            }
-                            this.command(Command::Choose(tracks, start), cx)
-                        }
-                    })),
-            );
-        // Riff offers a sort menu on the file list and on the favourites list, so the
-        // control belongs on both, and the choice is kept for the next session.
-        if matches!(self.page, Page::Library | Page::Liked | Page::Group { .. }) {
-            actions = actions.child(
-                Button::new("sort")
-                    .ghost()
-                    .label(format!(
-                        "Sort · {}",
-                        crate::theme::sort_label(&self.sort, self.viewport_width >= 1040.)
-                    ))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.sort = crate::theme::next_sort(&this.sort).into();
-                        this.settings.sort = this.sort.clone();
-                        this.save();
-                        this.offset = 0;
-                        this.refresh();
-                        cx.notify();
-                    })),
-            );
-        }
-        if self.page == Page::Library {
-            for (i, label) in ["Songs", "Artists", "Albums"].into_iter().enumerate() {
-                actions = actions.child(
-                    Button::new(("library-filter", i))
-                        .ghost()
-                        .label(label)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.navigate(
-                                match i {
-                                    1 => Page::Artists,
-                                    2 => Page::Albums,
-                                    _ => Page::Library,
-                                },
-                                cx,
-                            );
-                        })),
-                );
+        let queue = self.page == Page::Queue;
+        let mut view = div().flex().flex_col().size_full().p_5().gap(px(20.));
+        if self.has_hero() {
+            // A wash of the accent behind the head, fading out before the songs, the
+            // way Spotify colours the top of a list page.
+            let wash = self.accent();
+            view = view
+                .rounded(px(self.radius(crate::theme::RADIUS_MEDIUM)))
+                .bg(linear_gradient(
+                    180.,
+                    linear_color_stop(wash.opacity(0.2), 0.),
+                    linear_color_stop(wash.opacity(0.), 0.4),
+                ))
+                .child(self.page_hero(&title, cx))
+                .child(self.hero_actions(cx));
+        } else {
+            let mut head = div()
+                .w_full()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(12.))
+                .child(
+                    div()
+                        .min_w_0()
+                        .text_size(desktop::fs(crate::theme::scaled(28.)))
+                        .font_weight(FontWeight::EXTRA_BOLD)
+                        .truncate()
+                        .child(title),
+                )
+                .child(div().flex_1());
+            if matches!(self.page, Page::Artists | Page::Albums) {
+                head = head.child(self.collection_tabs(cx));
+            }
+            view = view.child(head);
+            if self.page == Page::Search {
+                view = view.child(self.source_pill(cx));
             }
         }
-        if self.page == Page::Search {
-            actions = actions.child(self.source_pill(cx));
-        }
-        if self.page == Page::Queue {
-            let autoplay = self.settings.autoplay;
-            actions = actions
-                .child(
-                    // Riff keeps the autoplay switch on the queue itself, where the
-                    // songs it adds turn up.
-                    Button::new("queue-autoplay")
-                        .ghost()
-                        .selected(autoplay)
-                        .icon(icon("plays"))
-                        .label(if autoplay { "Autoplay on" } else { "Autoplay off" })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.settings.autoplay = !this.settings.autoplay;
-                            // Turning it on near the end of the list asks for more
-                            // straight away rather than at the next song.
-                            this.radio_for.clear();
-                            this.save();
-                            this.wake(cx);
-                            cx.notify();
-                        })),
-                )
-                .child(
-                    Button::new("save-queue")
-                        .ghost()
-                        .label("Save playlist")
-                        .on_click(cx.listener(|this, _, window, cx| {
-                            this.open_playlist_modal(None, window, cx)
-                        })),
-                )
-                .child(
-                    // Riff's `.btn-outline-pill`: surface-container-high at
-                    // radius 10, 40 tall, padded 8 by 20, with words at
-                    // 14 × font-scale and weight 500.
-                    div()
-                        .id("clear-queue")
-                        .h(px(crate::theme::OUTLINE_PILL_HEIGHT))
-                        .px(px(crate::theme::OUTLINE_PILL_PADDING_X))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded(px(crate::theme::OUTLINE_PILL_RADIUS))
-                        .cursor_pointer()
-                        .bg(self.raised())
-                        .text_color(self.muted())
-                        .text_size(px(crate::theme::OUTLINE_PILL_TEXT))
-                        .font_weight(FontWeight::MEDIUM)
-                        .when(self.motion(), |pill| {
-                            pill.hover(|state| state.bg(self.highest()))
-                        })
-                        .child("Clear queue")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.command(Command::Stop, cx);
-                            Arc::make_mut(&mut this.state.queue).clear();
-                            this.status = "Queue cleared.".into();
-                            this.queue_change(cx);
-                        })),
-                );
-        }
-        if let Page::Playlist(id) = self.page {
-            actions = actions
-                .child(
-                    button("edit-playlist", "Rename playlist", IconName::Settings2).on_click(
-                        cx.listener(move |this, _, window, cx| {
-                            this.open_playlist_modal(Some(id), window, cx)
-                        }),
-                    ),
-                )
-                .child(
-                    Button::new("export-playlist")
-                        .ghost()
-                        .label("Export")
-                        .on_click(cx.listener(move |this, _, _, cx| this.export_playlist(id, cx))),
-                )
-                .child(
-                    Button::new("delete-playlist")
-                        .ghost()
-                        .label("Delete playlist")
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            if let Err(e) = this.store.delete_playlist(id) {
-                                this.status = e.to_string()
-                            }
-                            this.navigate(Page::Library, cx);
-                        })),
-                );
-        }
-        let queue = self.page == Page::Queue;
-        let mut view = div()
-            .flex()
-            .flex_col()
-            .size_full()
-            .p_5()
-            .gap_4()
-            .child(
-                div()
-                    .w_full()
-                    .min_w_0()
-                    .text_3xl()
-                    .font_weight(FontWeight::BOLD)
-                    .truncate()
-                    .child(title),
-            )
-            .child(actions);
         if self.page == Page::Artists || self.page == Page::Albums {
             // These pages hold groups rather than songs, so emptiness is about the
             // groups: asking whether the songs are empty was always true here and the
@@ -239,82 +103,35 @@ impl PlayerApp {
             }
             let albums = self.page == Page::Albums;
             let kind = if albums { "Album" } else { "Artist" };
-            let list =
-                div()
-                    .id("group-scroll")
-                    .flex()
-                    .flex_col()
-                    .gap_2()
-                    .flex_1()
-                    // Without this the list grew to the height of its own rows and the
-                    // window cut the bottom of it off: an artist page could not be
-                    // scrolled at all.
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .track_scroll(&self.scroll_group)
-                    .children(self.groups.clone().into_iter().enumerate().map(
-                        |(i, (name, count))| {
-                            let title = if name.is_empty() {
-                                "Unknown".into()
-                            } else {
-                                name.clone()
-                            };
-                            let opening = name.clone();
-                            div()
-                                .id(("group", i))
-                                .p_3()
-                                .rounded_lg()
-                                .bg(self.accent().opacity(0.07))
-                                .flex()
-                                .items_center()
-                                .justify_between()
-                                .child(
-                                    Button::new(("group-open", i))
-                                        .ghost()
-                                        .label(title)
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            this.navigate(
-                                                Page::Group {
-                                                    kind,
-                                                    name: opening.clone(),
-                                                },
-                                                cx,
-                                            );
-                                        })),
-                                )
-                                .child(
-                                    Button::new(("group-play", i))
-                                        .ghost()
-                                        .label(format!("Play {count} songs"))
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            // The group page carries names and counts; the
-                                            // songs are read when one is asked for, which is
-                                            // how a whole artist plays rather than the part of
-                                            // it that happened to be on screen.
-                                            match this.store.group_songs(kind, &name) {
-                                                Ok(songs) if !songs.is_empty() => {
-                                                    this.command(Command::Choose(songs, 0), cx);
-                                                }
-                                                Ok(_) => {
-                                                    this.status =
-                                                        "That group has no songs left.".into();
-                                                    cx.notify();
-                                                }
-                                                Err(error) => {
-                                                    this.status = error.to_string();
-                                                    cx.notify();
-                                                }
-                                            }
-                                        })),
-                                )
-                        },
-                    ));
+            let list = div()
+                .id("group-scroll")
+                .flex()
+                .flex_wrap()
+                .content_start()
+                .gap(px(8.))
+                .flex_1()
+                // Without this the list grew to the height of its own rows and the
+                // window cut the bottom of it off: an artist page could not be
+                // scrolled at all.
+                .min_h_0()
+                .overflow_y_scroll()
+                .track_scroll(&self.scroll_group)
+                .children(
+                    self.groups
+                        .clone()
+                        .into_iter()
+                        .enumerate()
+                        .map(|(i, (name, count))| self.group_card(i, kind, name, count, cx)),
+                );
             let naming = format!(
-                "{} {} · showing {}–{}",
+                "{} {}",
                 self.total,
-                if albums { "records" } else { "artists" },
-                self.offset + 1,
-                self.offset + self.groups.len()
+                match (albums, self.total) {
+                    (true, 1) => "record",
+                    (true, _) => "records",
+                    (false, 1) => "artist",
+                    (false, _) => "artists",
+                }
             );
             view = view.child(self.scrolled(list, &self.scroll_group));
             if crate::theme::pager_shown_at(self.total, crate::theme::PAGE_GROUPS) {
@@ -382,7 +199,7 @@ impl PlayerApp {
         } else if let Page::Group { kind, name } = &self.page {
             // A short artist still says how many songs it holds, even though there is
             // nothing to turn.
-            view = view.child(div().text_xs().text_color(self.muted()).child(format!(
+            view = view.child(div().text_size(desktop::fs(12.)).text_color(self.muted()).child(format!(
                 "{} songs {} {}",
                 self.total,
                 if *kind == "Artist" { "by" } else { "on" },
@@ -395,6 +212,136 @@ impl PlayerApp {
         }
         view.into_any_element()
     }
+    /// One artist or record on its page: the cover (round for an artist), the name,
+    /// how many songs, and a Play button that rises over the cover on hover.
+    fn group_card(
+        &self,
+        i: usize,
+        kind: &'static str,
+        name: String,
+        count: usize,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let size = 156.;
+        let round = kind == "Artist";
+        let radius = if round { size / 2. } else { self.radius(6.) };
+        let title = if name.is_empty() { "Unknown".to_string() } else { name.clone() };
+        let cover = self.group_picture(kind, &name);
+        let picture: AnyElement = match cover {
+            Some(path) => div()
+                .size(px(size))
+                .rounded(px(radius))
+                .overflow_hidden()
+                .child(
+                    img(self.cover_file(path, size))
+                        .size_full()
+                        .rounded(px(radius))
+                        .object_fit(ObjectFit::Cover),
+                )
+                .into_any_element(),
+            None => div()
+                .size(px(size))
+                .rounded(px(radius))
+                .bg(self.highest())
+                .flex()
+                .items_center()
+                .justify_center()
+                .child(
+                    icon(if round { "artist" } else { "albums" })
+                        .size(px(48.))
+                        .text_color(self.muted()),
+                )
+                .into_any_element(),
+        };
+        let group = format!("group-card-{i}");
+        let opening = name.clone();
+        let playing = name.clone();
+        let state = self.foreground();
+        div()
+            .id(("group", i))
+            .group(group.clone())
+            .w(px(size + 24.))
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .p(px(12.))
+            .rounded(px(self.radius(8.)))
+            .cursor_pointer()
+            .hover(|style| style.bg(state.opacity(0.06)))
+            .active(|style| style.bg(state.opacity(0.1)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.navigate(
+                    Page::Group {
+                        kind,
+                        name: opening.clone(),
+                    },
+                    cx,
+                );
+            }))
+            .child(
+                div()
+                    .relative()
+                    .mb(px(6.))
+                    .child(picture)
+                    .child(
+                        div()
+                            .id(("group-play", i))
+                            .absolute()
+                            .right(px(8.))
+                            .bottom(px(8.))
+                            .size(px(44.))
+                            .rounded_full()
+                            .flex()
+                            .items_center()
+                            .justify_center()
+                            .bg(self.accent())
+                            .text_color(self.on_accent())
+                            .shadow_md()
+                            .opacity(0.)
+                            .group_hover(group, |style| style.opacity(1.))
+                            .child(icon("play").size(px(20.)))
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                cx.stop_propagation();
+                                // The page carries names and counts; the songs are read
+                                // when one is asked for, so a whole artist plays rather
+                                // than the part that happened to be on screen.
+                                match this.store.group_songs(kind, &playing) {
+                                    Ok(songs) if !songs.is_empty() => {
+                                        this.command(Command::Choose(songs, 0), cx);
+                                    }
+                                    Ok(_) => {
+                                        this.status = "That group has no songs left.".into();
+                                        cx.notify();
+                                    }
+                                    Err(error) => {
+                                        this.status = error.to_string();
+                                        cx.notify();
+                                    }
+                                }
+                            })),
+                    ),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(desktop::fs(15.))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .child(title),
+            )
+            .child(
+                div()
+                    .truncate()
+                    .text_size(desktop::fs(13.))
+                    .text_color(self.muted())
+                    .child(if count == 1 {
+                        "1 song".to_string()
+                    } else {
+                        format!("{count} songs")
+                    }),
+            )
+            .into_any_element()
+    }
     /// The strip under a long list: which part of how many songs are on show, and the
     /// two buttons that turn the page. A list that fits in one page does not get this
     /// strip at all, because buttons that do nothing look broken.
@@ -403,7 +350,7 @@ impl PlayerApp {
             .flex()
             .justify_between()
             .items_center()
-            .child(div().text_xs().text_color(self.muted()).child(format!(
+            .child(div().text_size(desktop::fs(12.)).text_color(self.muted()).child(format!(
                 "{naming} · showing {}–{}",
                 self.offset + 1,
                 shown
@@ -570,7 +517,7 @@ impl PlayerApp {
                                     .flex_1()
                                     .min_w_0()
                                     .text_align(TextAlign::Center)
-                                    .text_size(px(crate::theme::RIGHT_PANEL_TITLE))
+                                    .text_size(desktop::fs(crate::theme::RIGHT_PANEL_TITLE))
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(if track.title.is_empty() {
@@ -594,7 +541,7 @@ impl PlayerApp {
                         div()
                             .w_full()
                             .text_align(TextAlign::Center)
-                            .text_size(px(crate::theme::RIGHT_PANEL_ARTIST))
+                            .text_size(desktop::fs(crate::theme::RIGHT_PANEL_ARTIST))
                             .text_color(self.muted())
                             .truncate()
                             .child(if track.artist.is_empty() {
@@ -613,7 +560,7 @@ impl PlayerApp {
                     .pb(px(8.))
                     .child(
                         div()
-                            .text_size(px(crate::theme::META))
+                            .text_size(desktop::fs(crate::theme::META))
                             .font_weight(FontWeight::BOLD)
                             .child("Lyrics"),
                     )
@@ -663,7 +610,7 @@ impl PlayerApp {
                     .pb(px(8.))
                     .child(
                         div()
-                            .text_size(px(crate::theme::META))
+                            .text_size(desktop::fs(crate::theme::META))
                             .font_weight(FontWeight::BOLD)
                             .child("Up next"),
                     ),
@@ -776,7 +723,7 @@ impl PlayerApp {
             } else {
                 self.muted()
             })
-            .text_size(px(crate::theme::CHIP))
+            .text_size(desktop::fs(crate::theme::CHIP))
             .when(!selected, |chip| {
                 chip.hover(|state| state.bg(self.raised()).text_color(self.foreground()))
             })
@@ -789,10 +736,10 @@ impl PlayerApp {
             return self.lyrics_slot(
                 large,
                 self.foreground(),
-                crate::theme::LYRIC_FLOW,
+                crate::theme::LYRIC_FLOW * self.desktop.lyrics_scale() * desktop::scale(),
                 FontWeight::BOLD,
-                TextAlign::Left,
-                crate::theme::LYRIC_FLOW_GAP,
+                self.desktop.lyrics_text_align(),
+                crate::theme::LYRIC_FLOW_GAP * self.desktop.lyrics_scale(),
                 cx,
             );
         }
@@ -887,22 +834,31 @@ impl PlayerApp {
                             // Riff never recolours the line being sung: it lifts it
                             // from 45% to full `on-surface` and pushes everything
                             // else back. Only the word being spoken turns accent.
+                            let align = if rtl {
+                                TextAlign::Right
+                            } else {
+                                self.desktop.lyrics_text_align()
+                            };
+                            let scale = self.desktop.lyrics_scale();
                             let row = div()
                                 .id(("lyric", i))
-                                .text_size(px(crate::theme::LYRIC_LINE))
-                                .line_height(px(crate::theme::LYRIC_LINE_HEIGHT))
+                                .text_size(desktop::fs(crate::theme::LYRIC_LINE * scale))
+                                .line_height(desktop::fs(crate::theme::LYRIC_LINE_HEIGHT * scale))
+                                .font_family(self.desktop.lyrics_family())
+                                .text_align(align)
                                 .font_weight(FontWeight::SEMIBOLD)
                                 .py(px(crate::theme::LYRIC_LINE_PADDING_Y))
                                 .px(px(crate::theme::LYRIC_LINE_PADDING_X))
                                 .rounded(px(crate::theme::RADIUS_MEDIUM))
-                                .when(rtl, |row| row.text_align(TextAlign::Right))
                                 .text_color(self.foreground().opacity(if sung {
                                     1.
                                 } else {
                                     crate::theme::LYRIC_LINE_MUTED
                                 }))
                                 .cursor_pointer()
-                                .hover(|state| state.text_color(self.foreground()))
+                                // A hover style replaces the text style, so the alignment
+                                // is given again or a hovered line jumps.
+                                .hover(move |state| state.text_color(self.foreground()).text_align(align))
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.command(Command::Seek(at), cx)
                                 }));
@@ -981,7 +937,7 @@ impl PlayerApp {
                 .child(
                     div()
                         .mt_4()
-                        .text_xs()
+                        .text_size(desktop::fs(12.))
                         .text_color(self.muted())
                         .child(match self.translation.as_ref().filter(|_| self.translation_shown) {
                             Some(t) => format!("{} · Translated by {}", self.lyrics.credit, t.by),
@@ -997,8 +953,8 @@ impl PlayerApp {
     fn translated_line(&self, text: String) -> AnyElement {
         div()
             .pt(px(2.))
-            .text_size(px(crate::theme::LYRIC_LINE * 0.72))
-            .line_height(px(crate::theme::LYRIC_LINE_HEIGHT * 0.72))
+            .text_size(desktop::fs(crate::theme::LYRIC_LINE * 0.72))
+            .line_height(desktop::fs(crate::theme::LYRIC_LINE_HEIGHT * 0.72))
             .font_weight(FontWeight::NORMAL)
             .text_color(self.muted())
             .child(if crate::lyrics::is_rtl(&text) {
@@ -1017,9 +973,17 @@ impl PlayerApp {
         let track = self.state.queue.current().cloned().unwrap_or_default();
         let liked = track.clone();
         let classic = self.settings.mode == "Classic";
+        // The compact bar is the same bar with less air: a smaller cover, a smaller
+        // play button, and the controls drawn closer to the seek bar.
+        let compact = self.desktop.compact_playbar() && !classic;
+        let art = if compact { 48. } else { crate::theme::PLAYBAR_ART };
+        let play_size = if compact { 38. } else { crate::theme::PLAY_BUTTON };
+        let play_glyph = if compact { 22. } else { crate::theme::PLAY_GLYPH };
         div()
             .h(px(if classic {
                 crate::theme::CLASSIC_PLAYER_BAR
+            } else if compact {
+                72.
             } else {
                 crate::theme::PLAYER_BAR
             }))
@@ -1042,10 +1006,12 @@ impl PlayerApp {
             .gap(px(crate::theme::PLAYBAR_GAP))
             .pt(px(if classic {
                 crate::theme::CLASSIC_PLAYBAR_PADDING_TOP
+            } else if compact {
+                4.
             } else {
                 8.
             }))
-            .pb(px(10.))
+            .pb(px(if compact { 6. } else { 10. }))
             .when(classic, |bar| {
                 bar.px(px(crate::theme::CLASSIC_PLAYBAR_PADDING_X))
             })
@@ -1060,7 +1026,7 @@ impl PlayerApp {
                     .child(
                         div()
                             .flex_none()
-                            .child(self.cover(&track, crate::theme::PLAYBAR_ART)),
+                            .child(self.cover(&track, art)),
                     )
                     .child(
                         div()
@@ -1072,7 +1038,7 @@ impl PlayerApp {
                             .pr(px(6.))
                             .child(
                                 div()
-                                    .text_size(px(crate::theme::TRACK_TITLE))
+                                    .text_size(desktop::fs(crate::theme::TRACK_TITLE))
                                     .font_weight(FontWeight::MEDIUM)
                                     .truncate()
                                     .child(if track.title.is_empty() {
@@ -1083,7 +1049,7 @@ impl PlayerApp {
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::theme::SUBTITLE))
+                                    .text_size(desktop::fs(crate::theme::SUBTITLE))
                                     .text_color(self.muted())
                                     .truncate()
                                     .child(track.artist.clone()),
@@ -1105,7 +1071,7 @@ impl PlayerApp {
                     .flex()
                     .flex_col()
                     .items_center()
-                    .gap(px(8.))
+                    .gap(px(if compact { 0. } else { 8. }))
                     .child(
                         div()
                             .flex()
@@ -1113,10 +1079,7 @@ impl PlayerApp {
                             .gap(px(crate::theme::CONTROL_GAP))
                             .child(
                                 self.control("shuffle", "shuffle", self.state.queue.shuffle)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        Arc::make_mut(&mut this.state.queue).toggle_shuffle();
-                                        this.queue_change(cx);
-                                    })),
+                                    .on_click(cx.listener(|this, _, _, cx| this.key_shuffle(cx))),
                             )
                             .child(self.control("previous", "previous", false).on_click(
                                 cx.listener(|this, _, _, cx| this.command(Command::Previous, cx)),
@@ -1125,7 +1088,7 @@ impl PlayerApp {
                                 div()
                                     .id("play")
                                     .flex_none()
-                                    .size(px(crate::theme::PLAY_BUTTON))
+                                    .size(px(play_size))
                                     .flex()
                                     .items_center()
                                     .justify_center()
@@ -1153,13 +1116,13 @@ impl PlayerApp {
                                     }))
                                     .child(
                                         icon(if self.state.playing { "pause" } else { "play" })
-                                            .size(px(crate::theme::PLAY_GLYPH)),
+                                            .size(px(play_glyph)),
                                     ),
                             )
                             .child(self.control("next", "next", false).on_click(cx.listener(
                                 |this, _, _, cx| {
-                                    if let Some(t) = this.state.queue.current() {
-                                        let _ = this.store.heard(t, true);
+                                    if let Some(t) = this.state.queue.current().cloned() {
+                                        this.heard(&t, true);
                                     }
                                     this.command(Command::Next, cx);
                                 },
@@ -1180,7 +1143,12 @@ impl PlayerApp {
                             .items_center()
                             .gap(px(8.))
                             .child(self.time_label(self.state.position))
-                            .child(self.progress(0, crate::theme::SCRUBBER_HEIGHT, 0., cx))
+                            .child(self.progress(
+                                0,
+                                if compact { 20. } else { crate::theme::SCRUBBER_HEIGHT },
+                                0.,
+                                cx,
+                            ))
                             .child(self.time_label(self.state.duration)),
                     ),
             )
@@ -1345,7 +1313,7 @@ impl PlayerApp {
             .flex_none()
             .w(px(crate::theme::TIME_LABEL_WIDTH))
             .text_align(TextAlign::Center)
-            .text_size(px(crate::theme::TIME_LABEL))
+            .text_size(desktop::fs(crate::theme::TIME_LABEL))
             .text_color(self.foreground().opacity(crate::theme::TIME_LABEL_ALPHA))
             .child(clock(seconds as f64))
             .into_any_element()
@@ -1365,9 +1333,12 @@ impl PlayerApp {
             .bg(self.panel())
             .p(px(crate::theme::SEGMENT_PADDING))
             .gap(px(crate::theme::SEGMENT_GAP));
-        let mut sources = vec![crate::provider::MUSIC, "YouTube", "SoundCloud"];
+        let mut sources = vec![crate::provider::MUSIC, "SoundCloud"];
         if crate::source::tidal::signed_in() {
             sources.push(crate::source::tidal::SOURCE);
+        }
+        if crate::source::spotify::signed_in() {
+            sources.push(crate::source::spotify::SOURCE);
         }
         sources.push("Local");
         for (i, source) in sources.into_iter().enumerate() {
@@ -1380,7 +1351,7 @@ impl PlayerApp {
                     .rounded_full()
                     .py(px(crate::theme::SEGMENT_BUTTON_PADDING_Y))
                     .px(px(crate::theme::SEGMENT_BUTTON_PADDING_X))
-                    .text_size(px(crate::theme::SEGMENT_TYPE))
+                    .text_size(desktop::fs(crate::theme::SEGMENT_TYPE))
                     .font_weight(if chosen {
                         FontWeight::BOLD
                     } else {
@@ -1435,7 +1406,7 @@ impl PlayerApp {
                     .h(px(crate::theme::SEARCH_CHIP_HEIGHT))
                     .px(px(crate::theme::SEARCH_CHIP_PADDING))
                     .rounded(px(crate::theme::SEARCH_CHIP_RADIUS))
-                    .text_size(px(crate::theme::SEARCH_CHIP_TYPE))
+                    .text_size(desktop::fs(crate::theme::SEARCH_CHIP_TYPE))
                     .font_weight(if chosen {
                         FontWeight::SEMIBOLD
                     } else {
@@ -1482,7 +1453,7 @@ impl PlayerApp {
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(crate::theme::SEARCH_SECTION_TITLE))
+                    .text_size(desktop::fs(crate::theme::SEARCH_SECTION_TITLE))
                     .font_weight(FontWeight::BOLD)
                     .text_color(self.foreground())
                     .mb(px(crate::theme::SEARCH_SECTION_TITLE_GAP))
@@ -1525,12 +1496,12 @@ impl PlayerApp {
                     .justify_center()
                     .child(icon(glyph).size(px(28.)).text_color(self.accent())),
             )
-            .child(div().text_size(px(18.)).font_weight(FontWeight::BOLD).child(title))
+            .child(div().text_size(desktop::fs(18.)).font_weight(FontWeight::BOLD).child(title))
             .child(
                 div()
                     .max_w(px(360.))
                     .text_center()
-                    .text_size(px(crate::theme::EMPTY_HINT_TEXT))
+                    .text_size(desktop::fs(crate::theme::EMPTY_HINT_TEXT))
                     .text_color(self.muted())
                     .child(empty_words(&self.page)),
             )
@@ -1672,7 +1643,7 @@ impl PlayerApp {
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .text_size(px(crate::theme::SEARCH_ARTIST_NAME))
+                                    .text_size(desktop::fs(crate::theme::SEARCH_ARTIST_NAME))
                                     .font_weight(FontWeight::BOLD)
                                     .text_color(self.foreground())
                                     .truncate()
@@ -1682,7 +1653,7 @@ impl PlayerApp {
                                 div()
                                     .w_full()
                                     .min_w_0()
-                                    .text_size(px(crate::theme::SEARCH_ARTIST_LABEL))
+                                    .text_size(desktop::fs(crate::theme::SEARCH_ARTIST_LABEL))
                                     .font_weight(FontWeight::MEDIUM)
                                     .text_color(self.muted())
                                     .truncate()
@@ -1734,7 +1705,7 @@ impl PlayerApp {
                         div()
                             .w(px(crate::theme::SEARCH_CARD))
                             .min_w_0()
-                            .text_size(px(crate::theme::SEARCH_CARD_TITLE))
+                            .text_size(desktop::fs(crate::theme::SEARCH_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.foreground())
                             .truncate()
@@ -1744,7 +1715,7 @@ impl PlayerApp {
                         div()
                             .w(px(crate::theme::SEARCH_CARD))
                             .min_w_0()
-                            .text_size(px(crate::theme::SEARCH_CARD_SUB))
+                            .text_size(desktop::fs(crate::theme::SEARCH_CARD_SUB))
                             .text_color(self.muted())
                             .truncate()
                             .child(card.sub.clone()),
@@ -1802,7 +1773,7 @@ impl PlayerApp {
                         div()
                             .w(px(crate::theme::SEARCH_CARD))
                             .min_w_0()
-                            .text_size(px(crate::theme::SEARCH_CARD_TITLE))
+                            .text_size(desktop::fs(crate::theme::SEARCH_CARD_TITLE))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.foreground())
                             .truncate()
@@ -1812,7 +1783,7 @@ impl PlayerApp {
                         div()
                             .w(px(crate::theme::SEARCH_CARD))
                             .min_w_0()
-                            .text_size(px(crate::theme::SEARCH_CARD_SUB))
+                            .text_size(desktop::fs(crate::theme::SEARCH_CARD_SUB))
                             .text_color(self.muted())
                             .truncate()
                             .child("Playlist"),

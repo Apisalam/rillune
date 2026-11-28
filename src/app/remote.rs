@@ -83,7 +83,7 @@ impl PlayerApp {
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(crate::theme::SEARCH_CARD_TITLE))
+                    .text_size(desktop::fs(crate::theme::SEARCH_CARD_TITLE))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(self.foreground())
                     .when(round, |t| t.text_center())
@@ -94,7 +94,7 @@ impl PlayerApp {
                 div()
                     .w_full()
                     .min_w_0()
-                    .text_size(px(crate::theme::SEARCH_CARD_SUB))
+                    .text_size(desktop::fs(crate::theme::SEARCH_CARD_SUB))
                     .text_color(self.muted())
                     .when(round, |t| t.text_center())
                     .truncate()
@@ -121,7 +121,7 @@ impl PlayerApp {
     /// The width the page column has, worked out from the window and the panels
     /// beside it, so a shelf knows how many cards fit.
     fn page_width(&self) -> f32 {
-        let sidebar = if self.expanded_sidebar() { 296. } else { 84. };
+        let sidebar = self.sidebar_width();
         let panel = if crate::theme::panel_shown(self.viewport_width, self.right_panel, self.settings.mode == "Classic") {
             crate::theme::panel_width(self.settings.right_panel_width, self.viewport_width)
         } else {
@@ -198,7 +198,7 @@ impl PlayerApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(crate::theme::SEARCH_SECTION_TITLE))
+                            .text_size(desktop::fs(crate::theme::SEARCH_SECTION_TITLE))
                             .font_weight(FontWeight::BOLD)
                             .text_color(self.foreground())
                             .truncate()
@@ -285,7 +285,7 @@ impl PlayerApp {
         let Some(page) = self.remote.as_ref() else {
             if !self.remote_error.is_empty() {
                 return view
-                    .child(div().text_xl().font_weight(FontWeight::BOLD).child("This page could not be opened"))
+                    .child(div().text_size(desktop::fs(20.)).font_weight(FontWeight::BOLD).child("This page could not be opened"))
                     .child(div().text_color(self.muted()).child(self.remote_error.clone()))
                     .child(
                         Button::new("remote-retry")
@@ -419,7 +419,7 @@ impl PlayerApp {
                     .gap(px(8.))
                     .child(
                         div()
-                            .text_size(px(12.))
+                            .text_size(desktop::fs(12.))
                             .font_weight(FontWeight::SEMIBOLD)
                             .text_color(self.muted())
                             .child(page.kind.label().to_uppercase()),
@@ -428,7 +428,7 @@ impl PlayerApp {
                         div()
                             .w_full()
                             .min_w_0()
-                            .text_3xl()
+                            .text_size(desktop::fs(30.))
                             .font_weight(FontWeight::BOLD)
                             .truncate()
                             .child(page.title.clone()),
@@ -457,7 +457,7 @@ impl PlayerApp {
                             div()
                                 .w_full()
                                 .min_w_0()
-                                .text_sm()
+                                .text_size(desktop::fs(14.))
                                 .text_color(self.muted())
                                 .truncate()
                                 .child(page.detail.clone()),
@@ -469,7 +469,7 @@ impl PlayerApp {
         if !page.description.is_empty() {
             view = view.child(
                 div()
-                    .text_sm()
+                    .text_size(desktop::fs(14.))
                     .text_color(self.muted())
                     .line_clamp(4)
                     .child(page.description.chars().take(900).collect::<String>()),
@@ -484,7 +484,7 @@ impl PlayerApp {
             if page.kind == Kind::Artist {
                 songs = songs.child(
                     div()
-                        .text_size(px(crate::theme::SEARCH_SECTION_TITLE))
+                        .text_size(desktop::fs(crate::theme::SEARCH_SECTION_TITLE))
                         .font_weight(FontWeight::BOLD)
                         .child("Popular songs"),
                 );

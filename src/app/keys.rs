@@ -17,7 +17,11 @@ actions!(
         ToggleFullscreen,
         ToggleMiniPlayer,
         FocusSearch,
-        Dismiss
+        Dismiss,
+        ToggleLibrary,
+        GoBack,
+        GoForward,
+        OpenSettings
     ]
 );
 
@@ -25,7 +29,7 @@ actions!(
 /// actions: the same keys, the same step sizes, and the same rule that a modal
 /// swallows everything except Escape — all fourteen of them, including P, which
 /// is Riff's mini player.
-pub(super) fn bindings() -> [KeyBinding; 15] {
+pub(super) fn bindings() -> [KeyBinding; 19] {
     [
         KeyBinding::new("escape", Dismiss, None),
         KeyBinding::new("space", PlayPause, None),
@@ -42,11 +46,16 @@ pub(super) fn bindings() -> [KeyBinding; 15] {
         KeyBinding::new("f", ToggleFullscreen, None),
         KeyBinding::new("p", ToggleMiniPlayer, None),
         KeyBinding::new("ctrl-k", FocusSearch, None),
+        // Spotify's own keys for the library and for moving through pages.
+        KeyBinding::new("alt-shift-l", ToggleLibrary, None),
+        KeyBinding::new("alt-left", GoBack, None),
+        KeyBinding::new("alt-right", GoForward, None),
+        KeyBinding::new("ctrl-,", OpenSettings, None),
     ]
 }
 
 /// The shortcuts shown to the person on the Settings page, in the same order.
-pub(super) const SHORTCUTS: [(&str, &str); 15] = [
+pub(super) const SHORTCUTS: [(&str, &str); 19] = [
     ("Space", "Play or pause"),
     ("Ctrl + Right", "Next track"),
     ("Ctrl + Left", "Previous track"),
@@ -61,6 +70,10 @@ pub(super) const SHORTCUTS: [(&str, &str); 15] = [
     ("F", "Fullscreen karaoke"),
     ("P", "Mini player"),
     ("Ctrl + K", "Search"),
+    ("Alt + Shift + L", "Collapse or expand Your Library"),
+    ("Alt + Left", "Go back"),
+    ("Alt + Right", "Go forward"),
+    ("Ctrl + ,", "Settings"),
     ("Escape", "Close the panel in front"),
 ];
 
@@ -81,7 +94,7 @@ pub(super) enum Chip {
 /// Break a shortcut as written in [`SHORTCUTS`] into the pieces the sheet draws,
 /// with arrows shown as arrows and Escape named the way a keycap reads.
 pub(super) fn chips(keys: &str) -> Vec<Chip> {
-    let wide = ["Space", "Ctrl", "Shift", "Esc"];
+    let wide = ["Space", "Ctrl", "Shift", "Esc", "Alt"];
     let faces = [
         ("Right", "→"),
         ("Left", "←"),
@@ -177,6 +190,17 @@ pub(super) fn with_keys(root: Div, entity: &Entity<PlayerApp>, window: &Window) 
         window,
         |this, window, cx| this.key_search(window, cx),
     ))
+    .on_action(guarded::<ToggleLibrary>(entity, window, |this, _, cx| {
+        this.settings.sidebar_expanded = !this.settings.sidebar_expanded;
+        this.save();
+        cx.notify();
+    }))
+    .on_action(guarded::<GoBack>(entity, window, |this, _, cx| this.go_back(cx)))
+    .on_action(guarded::<GoForward>(entity, window, |this, _, cx| this.go_forward(cx)))
+    .on_action(guarded::<OpenSettings>(entity, window, |this, _, cx| {
+        this.toggle_settings();
+        cx.notify();
+    }))
     .on_action(
         window.listener_for(entity, |this, _: &Dismiss, window, cx| {
             this.key_dismiss(window, cx)
@@ -237,8 +261,8 @@ impl PlayerApp {
         );
     }
     pub(super) fn key_next(&mut self, cx: &mut Context<Self>) {
-        if let Some(track) = self.state.queue.current() {
-            let _ = self.store.heard(track, true);
+        if let Some(track) = self.state.queue.current().cloned() {
+            self.heard(&track, true);
         }
         self.command(Command::Next, cx);
     }
@@ -271,10 +295,16 @@ impl PlayerApp {
         cx.notify();
     }
     pub(super) fn key_shuffle(&mut self, cx: &mut Context<Self>) {
+        // Off, shuffle, Smart Shuffle, off: the button goes round like Spotify's.
         let queue = Arc::make_mut(&mut self.state.queue);
-        queue.toggle_shuffle();
-        let on = queue.shuffle;
-        self.status = (if on { "Shuffle on." } else { "Shuffle off." }).into();
+        queue.cycle_shuffle();
+        self.status = (match (queue.shuffle, queue.smart) {
+            (true, true) => "Smart Shuffle on.",
+            (true, false) => "Shuffle on.",
+            _ => "Shuffle off.",
+        })
+        .into();
+        self.fill_smart();
         self.queue_change(cx);
     }
     pub(super) fn key_repeat(&mut self, cx: &mut Context<Self>) {

@@ -42,7 +42,7 @@ your own files, with synced lyrics, a sound lab and three skins.
 
 ### Windows
 
-1. Download **`Rillune Setup <version>.exe`** from the
+1. Download **`Rillune-Setup-<version>.exe`** from the
    [latest release](https://github.com/Apisalam/rillune/releases/latest).
 2. Run it. It installs for your user only, so there is no administrator prompt, and it
    takes a few seconds.
@@ -130,7 +130,7 @@ To build the Windows installer, install [Inno Setup 6](https://jrsoftware.org/is
 then run:
 
 ```powershell
-.\tools\package-windows.ps1    # dist\Rillune Setup <version>.exe
+.\tools\package-windows.ps1    # dist\Rillune-Setup-<version>.exe
 ```
 
 The installer is built from a size-optimised profile (`cargo build --profile dist`).

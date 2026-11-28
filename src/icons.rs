@@ -26,6 +26,97 @@ enum Paint {
 
 /// `(name, paint, stroke width, inner markup)` in Riff's 24×24 viewBox.
 const ICONS: &[(&str, Paint, &str, &str)] = &[
+    // Rillune's own additions, drawn on the same 24 grid with the same stroke.
+    (
+        "pin",
+        Paint::Solid,
+        "2",
+        r#"<path d="M14.5 2.6a1 1 0 0 1 1.4 0l5.5 5.5a1 1 0 0 1 0 1.4l-1.2 1.2a1 1 0 0 1-1.1.2l-1.3-.5-3.4 3.4.4 3.3a1 1 0 0 1-.3.8l-1 1a1 1 0 0 1-1.4 0L8.4 15.2 4.7 19a1 1 0 0 1-1.4-1.4L7 13.8 3.3 10.1a1 1 0 0 1 0-1.4l1-1a1 1 0 0 1 .8-.3l3.3.4 3.4-3.4-.5-1.3a1 1 0 0 1 .2-1.1z"/>"#,
+    ),
+    (
+        "downloaded",
+        Paint::Solid,
+        "2",
+        r#"<path d="M12 1.5a10.5 10.5 0 1 0 0 21 10.5 10.5 0 0 0 0-21zm1 5.5v6.6l2.3-2.3a1 1 0 1 1 1.4 1.4l-4 4a1 1 0 0 1-1.4 0l-4-4a1 1 0 1 1 1.4-1.4l2.3 2.3V7a1 1 0 1 1 2 0z"/>"#,
+    ),
+    (
+        "grid",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="3" width="7" height="7" rx="1.5"/><rect x="14" y="3" width="7" height="7" rx="1.5"/><rect x="3" y="14" width="7" height="7" rx="1.5"/><rect x="14" y="14" width="7" height="7" rx="1.5"/>"#,
+    ),
+    (
+        "artist",
+        Paint::Line,
+        "2",
+        r#"<circle cx="12" cy="8" r="4"/><path d="M4 21a8 8 0 0 1 16 0"/>"#,
+    ),
+    (
+        "stats",
+        Paint::Line,
+        "2",
+        r#"<line x1="5" y1="20" x2="5" y2="13"/><line x1="12" y1="20" x2="12" y2="5"/><line x1="19" y1="20" x2="19" y2="10"/>"#,
+    ),
+    (
+        "columns",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><line x1="9" y1="4" x2="9" y2="20"/><line x1="15" y1="4" x2="15" y2="20"/>"#,
+    ),
+    (
+        "image",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="3" width="18" height="18" rx="2"/><circle cx="8.5" cy="8.5" r="1.5"/><polyline points="21 15 16 10 5 21"/>"#,
+    ),
+    (
+        "filter",
+        Paint::Line,
+        "2",
+        r#"<polygon points="22 3 2 3 10 12.46 10 19 14 21 14 12.46 22 3"/>"#,
+    ),
+    (
+        "info",
+        Paint::Line,
+        "2",
+        r#"<circle cx="12" cy="12" r="10"/><line x1="12" y1="16" x2="12" y2="12"/><line x1="12" y1="8" x2="12.01" y2="8"/>"#,
+    ),
+    (
+        "sun",
+        Paint::Line,
+        "2",
+        r#"<circle cx="12" cy="12" r="4"/><path d="M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4"/>"#,
+    ),
+    (
+        "palette",
+        Paint::Line,
+        "2",
+        r#"<path d="M12 22a10 10 0 1 1 10-10c0 2.8-2.2 4-4 4h-2.2a1.8 1.8 0 0 0-1.3 3.1A1.8 1.8 0 0 1 12 22z"/><circle cx="7.5" cy="11" r="1.2"/><circle cx="10.5" cy="7" r="1.2"/><circle cx="15.5" cy="7.5" r="1.2"/>"#,
+    ),
+    (
+        "keyboard",
+        Paint::Line,
+        "2",
+        r#"<rect x="2" y="5" width="20" height="14" rx="2"/><path d="M6 9h.01M10 9h.01M14 9h.01M18 9h.01M6 13h.01M18 13h.01M8 16h8"/>"#,
+    ),
+    (
+        "layout",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="3" width="18" height="18" rx="2"/><line x1="9" y1="3" x2="9" y2="21"/><line x1="9" y1="15" x2="21" y2="15"/>"#,
+    ),
+    (
+        "link",
+        Paint::Line,
+        "2",
+        r#"<path d="M10 13a5 5 0 0 0 7.5.5l3-3a5 5 0 0 0-7-7l-1.7 1.7"/><path d="M14 11a5 5 0 0 0-7.5-.5l-3 3a5 5 0 0 0 7 7l1.7-1.7"/>"#,
+    ),
+    (
+        "moon",
+        Paint::Line,
+        "2",
+        r#"<path d="M21 12.8A9 9 0 1 1 11.2 3a7 7 0 0 0 9.8 9.8z"/>"#,
+    ),
     // Rail and window chrome. The Home glyph is the solid house Riff uses for
     // its compact bars; Riff's main rail shows its own app logo instead, and
     // Rillune shows its own mark in that slot.
@@ -565,16 +656,17 @@ mod tests {
     /// them is drawn, and no two rows carry the same mark.
     #[test]
     fn the_sidebar_marks_exist_and_are_all_different() {
-        let shell = include_str!("app/shell.rs");
-        let marks: [(&str, &str); 10] = [
+        let sidebar = include_str!("app/sidebar.rs");
+        let marks: [(&str, &str); 11] = [
             ("home", "nav-home"),
-            ("library", "nav-library"),
-            ("liked", "nav-liked"),
-            ("history", "nav-history"),
             ("queue", "nav-queue"),
-            ("playlists", "playlist header"),
-            ("note", "playlist row"),
-            ("play-circle", "playlist row"),
+            ("history", "nav-history"),
+            ("library", "library-toggle"),
+            ("add", "playlist-add"),
+            ("liked", "the liked songs square"),
+            ("artist", "an artist with no picture"),
+            ("albums", "a record with no picture"),
+            ("note", "a playlist with no picture"),
             ("files", "add-folder"),
             ("settings", "the gear"),
         ];
@@ -588,19 +680,20 @@ mod tests {
                 !drawn.contains(&mark),
                 "two places in the sidebar carry the same mark: {mark}"
             );
+            assert!(
+                sidebar.contains(&format!("\"{mark}\"")),
+                "the sidebar no longer asks for {mark}, so the marks checked here are stale"
+            );
             drawn.push(mark);
         }
-        for row in [
-            "\"nav-home\"",
-            "\"nav-library\"",
-            "\"nav-liked\"",
-            "\"nav-history\"",
-            "\"nav-queue\"",
-        ] {
+        for row in ["\"nav-home\"", "\"nav-history\"", "\"nav-queue\"", "\"library-toggle\""] {
             assert!(
-                shell.contains(row),
+                sidebar.contains(row),
                 "the sidebar no longer carries {row}, so the marks checked here are stale"
             );
+        }
+        for extra in ["pin", "downloaded", "grid", "sort", "search", "close"] {
+            assert!(glyph(extra).is_some(), "the sidebar asks for {extra}");
         }
     }
 

@@ -38,6 +38,8 @@ pub struct LyricsFeed {
     pub weight: FontWeight,
     pub align: TextAlign,
     pub gap: f32,
+    /// The family the lines are set in.
+    pub font: SharedString,
     /// Off: words light whole and the column jumps, for Reduced motion.
     pub motion: bool,
     /// Where the column is scrolled to, written by the layer, so a frame drawn by the
@@ -65,6 +67,7 @@ impl Default for LyricsFeed {
             weight: FontWeight::BOLD,
             align: TextAlign::Left,
             gap: 14.,
+            font: crate::fonts::FAMILY.into(),
             motion: true,
             scroll: 0.,
         }
@@ -272,6 +275,7 @@ pub fn column(
             .w_full()
             .text_size(px(feed.size))
             .line_height(px(line_height))
+            .font_family(feed.font.clone())
             .font_weight(feed.weight)
             .text_align(if rtl { TextAlign::Right } else { feed.align })
             .text_color(feed.ink.opacity(distance_opacity(distance, past)))
@@ -543,6 +547,7 @@ impl PlayerApp {
             f.weight = weight;
             f.align = align;
             f.gap = gap;
+            f.font = self.desktop.lyrics_family();
             f.motion = self.motion();
         }
         let feed = self.lyrics_feed.clone();
@@ -584,7 +589,7 @@ impl PlayerApp {
 
     /// How fast the song moves against the wall clock, as the engine plays it.
     pub(super) fn play_rate(&self) -> f32 {
-        (self.settings.speed * 2f32.powf(self.settings.pitch / 12.)).clamp(0.4, 2.5)
+        self.settings.speed.clamp(0.4, 2.5)
     }
 
     /// The engine reported: the lyrics clock starts from the new position, and the

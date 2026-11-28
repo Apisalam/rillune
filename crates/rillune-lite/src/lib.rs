@@ -93,6 +93,10 @@ struct Lite {
     marquee_at: Instant,
     radio_for: String,
     radio: Option<mpsc::Receiver<Vec<Track>>>,
+    /// This session's songs, newest first, each with whether it was skipped, for
+    /// the recommendation engine; and the song last written to the history.
+    session: Vec<(Track, bool)>,
+    played: String,
     saved_queue: u64,
     /// Discord Rich Presence, the same as the full player's.
     discord: rillune_core::integrations::discord::Discord,
@@ -144,6 +148,8 @@ impl Lite {
             marquee_at: Instant::now(),
             radio_for: String::new(),
             radio: None,
+            session: Vec::new(),
+            played: String::new(),
             saved_queue: 0,
             discord,
             next_frame: Instant::now(),
@@ -258,7 +264,7 @@ impl Lite {
             Hit::Play => self.command(Command::Play),
             Hit::Pause => self.command(Command::Toggle),
             Hit::Stop => self.command(Command::Stop),
-            Hit::Next => self.command(Command::Next),
+            Hit::Next => self.skip(),
             Hit::Open | Hit::Add => self.open_files(),
             Hit::Clear => {
                 self.command(Command::Stop);
@@ -318,6 +324,10 @@ impl Lite {
         self.command(Command::Volume(v));
     }
 
+    #[cfg(target_os = "android")]
+    fn open_files(&mut self) {}
+
+    #[cfg(not(target_os = "android"))]
     fn open_files(&mut self) {
         let Some(paths) = rfd::FileDialog::new()
             .add_filter("Music", &["mp3", "flac", "m4a", "aac", "ogg", "opus", "wav", "wma", "aiff"])
@@ -341,8 +351,24 @@ impl Lite {
         }
     }
 
-    /// The music keeps going past the end of the list: the service's radio for the
-    /// song playing, asked for once per song when three or fewer remain.
+    /// The next song, with the one left behind counted as skipped.
+    fn skip(&mut self) {
+        if let Some(track) = self.state.queue.current().cloned() {
+            self.heard(&track, true);
+        }
+        self.command(Command::Next);
+    }
+
+    fn heard(&mut self, track: &Track, skipped: bool) {
+        let _ = self.store.heard(track, skipped);
+        self.played = track.id.clone();
+        self.session.insert(0, (track.clone(), skipped));
+        self.session.truncate(60);
+    }
+
+    /// The music keeps going past the end of the list, through the same
+    /// recommendation engine as the full player: asked once per song when five or
+    /// fewer remain. Online it asks the services; offline the library answers.
     fn autoplay(&mut self) {
         if let Some(rx) = &self.radio
             && let Ok(list) = rx.try_recv()
@@ -356,30 +382,29 @@ impl Lite {
                 self.command(Command::Append(add));
             }
         }
+        let Some(track) = self.state.queue.current().cloned() else { return };
+        if self.state.position >= 1. && self.played != track.id {
+            self.heard(&track, false);
+        }
         let q = &self.state.queue;
-        let Some(track) = q.current() else { return };
+        let left = q.tracks.len().saturating_sub(q.current.unwrap_or(0) + 1);
         if !self.settings.autoplay
-            || self.settings.offline
             || q.repeat != 0
-            || q.current.unwrap_or(0) + 3 < q.tracks.len()
+            || left > rillune_core::recommend::REFILL_AT
             || self.radio_for == track.id
             || self.radio.is_some()
         {
             return;
         }
-        let Some(video) = rillune_core::source::ytm::parse_video(&track.id)
-            .or_else(|| rillune_core::source::ytm::parse_video(&track.source_id))
-        else {
-            return;
-        };
         self.radio_for = track.id.clone();
+        let listening = rillune_core::recommend::Listening::from_store(&self.store, q, &self.session, &self.settings);
+        let pool = self.store.radio_pool(300).unwrap_or_default();
+        let online = !self.settings.offline;
         let (tx, rx) = mpsc::channel();
         self.radio = Some(rx);
         std::thread::spawn(move || {
             let ticket = rillune_core::work::Ticket::detached();
-            if let Ok((list, _)) = rillune_core::source::ytm::radio(&video, &ticket) {
-                let _ = tx.send(list);
-            }
+            let _ = tx.send(rillune_core::recommend::autoplay(&listening, &pool, online, &ticket));
         });
     }
 
@@ -771,7 +796,7 @@ impl ApplicationHandler<()> for Lite {
                         "x" => self.command(Command::Play),
                         "c" => self.command(Command::Toggle),
                         "v" => self.command(Command::Stop),
-                        "b" => self.command(Command::Next),
+                        "b" => self.skip(),
                         "l" => self.open_files(),
                         _ => {}
                     },

@@ -5,6 +5,7 @@
 pub mod audio;
 pub mod download;
 pub mod dsp;
+pub mod exclusive;
 pub mod imports;
 pub mod integrations;
 pub mod library;
@@ -15,6 +16,7 @@ pub mod palette;
 pub mod pcm;
 pub mod process;
 pub mod provider;
+pub mod recommend;
 pub mod source;
 pub mod spectrum;
 pub mod store;

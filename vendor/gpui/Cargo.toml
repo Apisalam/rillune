@@ -498,7 +498,7 @@ version = "0.11"
 
 [target.'cfg(any(target_os = "linux", target_os = "freebsd"))'.dependencies.font-kit]
 version = "0.14.1-zed"
-features = ["source-fontconfig-dlopen"]
+features = ["source-fontconfig"]
 optional = true
 package = "zed-font-kit"
 

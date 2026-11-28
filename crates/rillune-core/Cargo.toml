@@ -23,9 +23,21 @@ async-channel = "2"
 flume = { version = "0.11", default-features = false }
 discord-rich-presence = "1"
 md-5 = "0.10"
+# The PKCE secret for the Spotify sign-in comes from the operating system.
+getrandom = "0.3"
+# Independent pitch. Vendored with hand-written bindings instead of bindgen, so it
+# builds with MSVC and the Android NDK without libclang; see the folder's PATCH.md.
+signalsmith-stretch = { path = "../../vendor/signalsmith-stretch" }
+
+# Desktop only: keys for the whole desktop make no sense on a phone.
+[target.'cfg(not(target_os = "android"))'.dependencies]
 global-hotkey = "0.7"
 
 [target.'cfg(windows)'.dependencies]
+# Exclusive-mode output (exclusive.rs): rodio's mixer straight into a WASAPI
+# exclusive stream. `windows` is the version wasapi itself uses, for its error codes.
+wasapi = "0.27"
+windows = { version = "0.62", features = ["Win32_Media_Audio"] }
 windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Storage_FileSystem", "Win32_System_Threading", "Win32_System_Com", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging", "Win32_Graphics_Gdi"] }
 tray-icon = { version = "0.21", default-features = false }
 

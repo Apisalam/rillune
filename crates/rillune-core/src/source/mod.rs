@@ -7,6 +7,7 @@
 //! needs just to start.
 
 pub mod http;
+pub mod spotify;
 pub mod tidal;
 pub mod ytm;
 

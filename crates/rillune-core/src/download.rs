@@ -267,8 +267,15 @@ pub fn request_for(
     if track.source == "Local" || !track.location.starts_with("http") {
         return None;
     }
+    // Spotify's audio is never fetched: a Spotify song downloads from YouTube Music,
+    // found by name the way an imported song is.
+    let url = if track.source == crate::source::spotify::SOURCE {
+        format!("ytsearch1:{} {}", track.artist, track.title)
+    } else {
+        track.location.clone()
+    };
     Some(Request {
-        url: track.location.clone(),
+        url,
         id: track.id.clone(),
         title: track.title.clone(),
         artist: track.artist.clone(),
@@ -485,7 +492,7 @@ mod tests {
             artist: "A/B".into(),
             format: "flac".into(),
             quality: "5".into(),
-            source: "YouTube".into(),
+            source: crate::provider::MUSIC.into(),
         }
     }
     fn line(request: &Request) -> String {
@@ -647,7 +654,7 @@ mod tests {
             id: "t1".into(),
             title: "Song One".into(),
             artist: "A/B".into(),
-            source: "YouTube".into(),
+            source: crate::provider::MUSIC.into(),
             location: "https://youtu.be/abc".into(),
             ..Default::default()
         };

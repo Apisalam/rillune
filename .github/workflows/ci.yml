@@ -46,12 +46,10 @@ jobs:
           cargo run --locked -- --verify-theme target/verify-theme.json
 
   android:
-    # The phone app is the next phase: the core still pulls in desktop-only pieces
-    # (tray, global hotkeys, file dialogs). This job shows how far the shared crates
-    # are from building for Android; it does not fail the run yet.
-    name: Android compile check (lite)
+    # The player core and the Classic window must keep building for phones: desktop-only
+    # pieces (global hotkeys, file dialogs, tray) are gated off Android.
+    name: Android compile check
     runs-on: ubuntu-24.04
-    continue-on-error: true
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -63,7 +61,7 @@ jobs:
           ndk-version: r27c
       - name: cargo-ndk
         run: cargo install cargo-ndk --locked
-      - name: Build rillune-lite for Android
+      - name: Check rillune-core and rillune-lite for Android
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: cargo ndk -t arm64-v8a build -p rillune-lite --locked
+        run: cargo ndk -t arm64-v8a check -p rillune-core -p rillune-lite --locked

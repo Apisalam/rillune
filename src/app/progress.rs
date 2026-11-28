@@ -86,7 +86,7 @@ impl PlayerApp {
                     .top(px((height - crate::theme::VOLUME_TRACK) / 2.))
                     .h(px(crate::theme::VOLUME_TRACK))
                     .rounded_full()
-                    .bg(self.foreground().opacity(crate::theme::VOLUME_TRACK_ALPHA))
+                    .bg(self.slider_ink().0.opacity(crate::theme::VOLUME_TRACK_ALPHA))
                     .child(
                         div()
                             .absolute()
@@ -95,7 +95,7 @@ impl PlayerApp {
                             .h_full()
                             .w(relative(value))
                             .rounded_full()
-                            .bg(self.accent()),
+                            .bg(self.slider_ink().1),
                     ),
             )
             .when(thumb > 0., |bar| {
@@ -107,7 +107,7 @@ impl PlayerApp {
                         .top(px((height - thumb) / 2.))
                         .size(px(thumb))
                         .rounded_full()
-                        .bg(self.accent()),
+                        .bg(self.slider_ink().1),
                 )
             })
             .child(
@@ -174,6 +174,19 @@ impl PlayerApp {
                 self.save();
                 cx.notify();
             }
+        }
+    }
+}
+
+impl PlayerApp {
+    /// The track and fill of a slider: the column skin wears its own light or dark
+    /// colours, everything else the palette's.
+    fn slider_ink(&self) -> (Hsla, Hsla) {
+        if crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns {
+            let p = self.col_pal();
+            (p.fg, p.accent)
+        } else {
+            (self.foreground(), self.accent())
         }
     }
 }

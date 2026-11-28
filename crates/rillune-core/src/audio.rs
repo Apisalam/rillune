@@ -48,6 +48,8 @@ pub enum Command {
     /// Songs added to the end of whatever the queue is now, for autoplay, so a
     /// copy of the queue taken a moment ago never overwrites a skip.
     Append(Vec<Track>),
+    /// Smart Shuffle's picks, mixed into whatever songs are still to come now.
+    Suggest(Vec<Track>),
     Snapshot(mpsc::SyncSender<State>),
     Shutdown,
 }
@@ -157,12 +159,28 @@ impl Drop for Engine {
     }
 }
 type Prepared = Result<Vec<Ready>, String>;
+/// Where the players are mixed: the shared device rodio opens, or a device Rillune
+/// holds in exclusive mode.
+enum Output {
+    Shared(MixerDeviceSink),
+    Exclusive(crate::exclusive::Exclusive),
+}
+impl Output {
+    fn mixer(&self) -> &rodio::mixer::Mixer {
+        match self {
+            Output::Shared(sink) => sink.mixer(),
+            Output::Exclusive(e) => e.mixer(),
+        }
+    }
+}
 struct Owner {
     state: State,
     settings: Settings,
     effects: Arc<Mutex<Parameters>>,
     levels: Arc<Mutex<Levels>>,
-    output: Option<MixerDeviceSink>,
+    output: Option<Output>,
+    /// Why the device would not open in exclusive mode, said beside its name.
+    exclusive_refused: Option<String>,
     player: Option<Player>,
     outgoing: Option<(Player, f32)>,
     cache: PathBuf,
@@ -237,6 +255,7 @@ impl Owner {
             pending_seek: None,
             pending_pause: false,
             stream_error: None,
+            exclusive_refused: None,
             tools: output_tools,
             current_decode: None,
             outgoing_decode: None,
@@ -252,14 +271,38 @@ impl Owner {
         perceived(self.settings.volume)
     }
     fn speed(&self) -> f32 {
-        (self.settings.speed * 2f32.powf(self.settings.pitch / 12.)).clamp(0.4, 2.5)
+        // Pitch is the shifter's business (dsp::Shifter), so the playback rate is
+        // the speed alone.
+        self.settings.speed.clamp(0.4, 2.5)
     }
     fn source_position(&self) -> f32 {
         self.player.as_ref().map_or(self.state.queue.position, |p| {
             p.get_pos().as_secs_f32() * self.speed()
         })
     }
-    fn output(&mut self) -> Result<()> {
+    /// The output, opened if it is not. In exclusive mode a song at another sample
+    /// rate reopens the device at that rate, so it plays at its own; a crossfade
+    /// across two rates is let go for it.
+    fn output(&mut self, rate: u32) -> Result<()> {
+        if let Some(Output::Exclusive(e)) = &self.output
+            && (e.failed() || (rate > 0 && e.format.rate != rate))
+        {
+            self.outgoing.take();
+            self.outgoing_decode.take();
+            self.output = None;
+        }
+        if self.output.is_none() && self.settings.exclusive {
+            match crate::exclusive::open(&self.settings.device, rate) {
+                Ok(e) => {
+                    let name = if self.settings.device.is_empty() { "System default" } else { &self.settings.device };
+                    self.state.device = format!("{name} ({})", e.format.describe());
+                    self.output = Some(Output::Exclusive(e));
+                    return Ok(());
+                }
+                // A device that will not be held alone still plays, shared, and says why.
+                Err(e) => self.exclusive_refused = Some(e.to_string()),
+            }
+        }
         if self.output.is_none() {
             use rodio::cpal::traits::{DeviceTrait, HostTrait};
             let host = rodio::cpal::default_host();
@@ -276,11 +319,16 @@ impl Owner {
                 .description()
                 .map(|v| v.name().to_string())
                 .unwrap_or_default();
+            if self.settings.exclusive
+                && let Some(why) = self.exclusive_refused.take()
+            {
+                self.state.device = format!("{} (shared: {why})", self.state.device);
+            }
             let mut sink = DeviceSinkBuilder::from_device(device)?.open_sink_or_fallback()?;
             // Quitting should be quiet. rodio warns when the sink it opened is
             // dropped, which is exactly what happens on a normal exit.
             sink.log_on_drop(false);
-            self.output = Some(sink);
+            self.output = Some(Output::Shared(sink));
         }
         Ok(())
     }
@@ -357,7 +405,7 @@ impl Owner {
             .total_duration()
             .map(|d| d.as_secs_f32())
             .unwrap_or(track.duration as f32);
-        self.output()?;
+        self.output(decoder.sample_rate().get())?;
         let sink = self.output.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Audio output is unavailable. Choose an available device in Settings.")
         })?;
@@ -620,7 +668,10 @@ impl Owner {
             Command::Settings(settings) => {
                 let pos = self.source_position();
                 let paused = !self.state.playing;
-                let change_device = settings.device != self.settings.device;
+                // A new device, or exclusive mode turned on or off, reopens the
+                // output and carries on at the same place.
+                let change_device = settings.device != self.settings.device
+                    || settings.exclusive != self.settings.exclusive;
                 let old_speed = self.speed();
                 // Tool paths and the browser sign-in apply to the next song at once,
                 // rather than after a restart.
@@ -673,6 +724,12 @@ impl Owner {
                 let room = 5000usize.saturating_sub(queue.tracks.len());
                 queue.tracks.extend(tracks.into_iter().take(room));
                 self.preload();
+            }
+            Command::Suggest(picks) => {
+                let mut rng = fastrand::Rng::new();
+                if Arc::make_mut(&mut self.state.queue).add_suggestions(picks, &mut rng) > 0 {
+                    self.preload();
+                }
             }
             Command::Snapshot(reply) => {
                 self.state.position = self.source_position();
@@ -846,7 +903,7 @@ mod tests {
             "the operating system's words are not what is shown: {said}"
         );
         // A cached copy that has gone reads differently from a local file.
-        song.source = "YouTube".into();
+        song.source = crate::provider::MUSIC.into();
         let said = Owner::load_message(&song, Path::new(&song.location), &error);
         assert!(said.contains("saved copy"), "the cache is named: {said}");
         // A file that is there but unreadable is described as that. Only checked

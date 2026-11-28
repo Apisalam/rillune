@@ -900,7 +900,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
         let from_shelf = tracks.iter().filter(|track| track.source == shelf).count();
         let from_fallback = tracks
             .iter()
-            .filter(|track| track.source != shelf && track.source == "YouTube")
+            .filter(|track| track.source != shelf && track.source == crate::provider::LEGACY_YOUTUBE)
             .count();
         let music_links = tracks
             .iter()
@@ -1025,16 +1025,294 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
     }
     // Autoplay, proved: a one-song queue, the service's radio for it, and the
     // engine moving on to a song the listener never chose.
+    // Exclusive output, live, on this machine's output device (at volume zero, so
+    // nothing is heard): a 44.1 kHz 16-bit file and a 96 kHz 24-bit one each open the
+    // device at their own rate, and turning exclusive off mid-song carries on from
+    // the same place in shared mode, the way a device change does.
+    if args[0] == "--verify-exclusive" {
+        let tone = |name: &str, rate: u32, bits: u16| -> Result<Track> {
+            let path = root.join(name);
+            let frames = rate as usize * 8;
+            let bytes_per = usize::from(bits / 8);
+            let mut data = Vec::with_capacity(frames * 2 * bytes_per);
+            for i in 0..frames {
+                let s = 0.25 * (2. * std::f64::consts::PI * 440. * i as f64 / f64::from(rate)).sin();
+                let v = (s * f64::from(1u32 << (bits - 1))) as i32;
+                for _ in 0..2 {
+                    data.extend_from_slice(&v.to_le_bytes()[..bytes_per]);
+                }
+            }
+            let block = 2 * bits / 8;
+            let mut wav = Vec::new();
+            wav.extend_from_slice(b"RIFF");
+            wav.extend_from_slice(&(36 + data.len() as u32).to_le_bytes());
+            wav.extend_from_slice(b"WAVEfmt ");
+            wav.extend_from_slice(&16u32.to_le_bytes());
+            wav.extend_from_slice(&1u16.to_le_bytes());
+            wav.extend_from_slice(&2u16.to_le_bytes());
+            wav.extend_from_slice(&rate.to_le_bytes());
+            wav.extend_from_slice(&(rate * u32::from(block)).to_le_bytes());
+            wav.extend_from_slice(&block.to_le_bytes());
+            wav.extend_from_slice(&bits.to_le_bytes());
+            wav.extend_from_slice(b"data");
+            wav.extend_from_slice(&(data.len() as u32).to_le_bytes());
+            wav.extend_from_slice(&data);
+            std::fs::write(&path, wav)?;
+            Track::local(&path)
+        };
+        let cd = tone("cd.wav", 44_100, 16)?;
+        let hires = tone("hires.wav", 96_000, 24)?;
+        // An optional device name; the system default otherwise.
+        let device = args.get(1).filter(|a| !a.ends_with(".json")).cloned().unwrap_or_default();
+        let settings = Settings { volume: 0., crossfade: 0., autoplay: false, exclusive: true, device: device.clone(), ..Settings::default() };
+        let engine = Engine::new(settings.clone(), Default::default(), root.join("cache-exclusive"));
+        engine.send(Command::Choose(vec![cd, hires], 0))?;
+        let first = wait(&engine, |st| st.playing && st.position > 1.0, 30)?;
+        engine.send(Command::Next)?;
+        let second = wait(&engine, |st| st.playing && st.queue.current == Some(1) && st.position > 1.0, 30)?;
+        let at = second.position;
+        engine.send(Command::Settings(Settings { exclusive: false, ..settings }))?;
+        std::thread::sleep(Duration::from_millis(300));
+        let shared = wait(&engine, |st| st.playing && !st.device.contains("exclusive") && st.position > at, 30)?;
+        let _ = engine.send(Command::Stop);
+        let exclusive = first.device.contains("(exclusive,") && second.device.contains("(exclusive,");
+        // A device whose driver keeps one clock rate (many USB interfaces do) still
+        // plays exclusive, resampled into that rate; the song's own rate is the aim.
+        let exclusive_cd = first.device.contains("exclusive, 44.1 kHz");
+        let exclusive_hires = second.device.contains("exclusive, 96 kHz");
+        let resumed = shared.queue.current == Some(1) && (shared.position - at).abs() < 3.;
+        return Ok(serde_json::json!({
+            "status": if exclusive && resumed { "PASS" } else { "FAIL" },
+            "exclusiveOpened": exclusive,
+            "devices": crate::audio::devices(),
+            "cdFile": first.device,
+            "hiResFile": second.device,
+            "afterTurningOff": shared.device,
+            "positionBefore": at,
+            "positionAfter": shared.position,
+            "openedAtEachSongsRate": exclusive_cd && exclusive_hires,
+            "carriedOnAfterSwitch": resumed,
+        }));
+    }
+    // TIDAL lossless, live, for an account signed in under Connections (the data
+    // folder, or RILLUNE_DATA_DIR pointing at a copy). For each lossless quality:
+    // what TIDAL says it sends, the file it really sent (its own FLAC header read
+    // with lofty, and a second of it decoded), and what the engine reports while it
+    // plays. Passes when a FLAC arrives whose header agrees with TIDAL's numbers and
+    // the engine plays it.
+    if args[0] == "--verify-tidal" {
+        use crate::source::tidal;
+        use lofty::file::{AudioFile, TaggedFileExt};
+        use rodio::Source as _;
+        let query = args.get(1).filter(|a| !a.ends_with(".json")).cloned().unwrap_or_else(|| "Daft Punk Get Lucky".into());
+        let data = crate::store::data_dir();
+        tidal::load(&data);
+        let account = tidal::account().with_context(|| {
+            format!("Not signed in to TIDAL in {}. Sign in under Connections first, then run this again.", data.display())
+        })?;
+        let ticket = crate::work::Ticket::detached();
+        let found = tidal::search(&query, &ticket)?;
+        let song = found.tracks.first().cloned().context("TIDAL found nothing for that")?;
+        let tools = Tools::discover("", "");
+        let mut qualities = serde_json::Map::new();
+        let mut lossless_ok = false;
+        for quality in ["LOSSLESS", "HI_RES_LOSSLESS"] {
+            tidal::set_quality(quality);
+            let entry = (|| -> Result<serde_json::Value> {
+                let (delivery, given) = tidal::stream(&song.id, quality, &ticket)?;
+                let promised = match &delivery {
+                    tidal::Delivery::File(s) => serde_json::json!({"delivery": "file", "mime": s.mime, "sampleRate": s.sample_rate}),
+                    tidal::Delivery::Segments { urls, mime, sample_rate, bit_depth } => serde_json::json!({
+                        "delivery": "segments", "segments": urls.len(), "mime": mime, "sampleRate": sample_rate, "bitDepth": bit_depth
+                    }),
+                };
+                // The file, whole, exactly as the player fetches it.
+                let cache = root.join(format!("cache-tidal-{quality}"));
+                let ready = crate::provider::prepare(&tools, &song, &cache, false, crate::source::Quality::Max, || false)?;
+                if let Some(p) = &ready.progress {
+                    p.wait_for(u64::MAX, Duration::from_secs(180), || false)?;
+                }
+                let path = match &ready.progress {
+                    Some(p) if p.done() => p.done_path.clone(),
+                    _ => ready.path.clone(),
+                };
+                let tagged = lofty::probe::Probe::open(&path)?.guess_file_type()?.read()?;
+                let props = tagged.properties();
+                let header = serde_json::json!({
+                    "fileType": format!("{:?}", tagged.file_type()),
+                    "sampleRate": props.sample_rate(),
+                    "bitDepth": props.bit_depth(),
+                    "channels": props.channels(),
+                    "kbps": props.audio_bitrate(),
+                    "bytes": std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0),
+                });
+                let decoder = rodio::Decoder::try_from(std::fs::File::open(&path)?)?;
+                let rate = decoder.sample_rate().get();
+                let channels = decoder.channels().get() as usize;
+                let second: Vec<f32> = decoder.skip(rate as usize * channels * 20).take(rate as usize * channels).collect();
+                let peak = second.iter().fold(0f32, |m, s| m.max(s.abs()));
+                // And through the engine, the way a listener hears it.
+                let engine = Engine::new(
+                    Settings { volume: 0., crossfade: 0., autoplay: false, tidal_quality: quality.into(), ..Settings::default() },
+                    Default::default(),
+                    cache,
+                );
+                engine.send(Command::Choose(vec![song.clone()], 0))?;
+                let played = wait(&engine, |st| st.playing && st.position > 1.0, 90)?;
+                let _ = engine.send(Command::Stop);
+                let shown = played.queue.current().cloned().unwrap_or_default();
+                let flac = tagged.file_type() == lofty::file::FileType::Flac;
+                let agrees = props.sample_rate() == Some(shown.sample_rate) && props.bit_depth() == Some(shown.bit_depth);
+                Ok(serde_json::json!({
+                    "tidalGave": given,
+                    "promised": promised,
+                    "fileHeader": header,
+                    "decoded": {"sampleRate": rate, "channels": channels, "peakOfSecond20": peak, "finite": second.iter().all(|s| s.is_finite())},
+                    "engineShows": {"codec": shown.codec, "sampleRate": shown.sample_rate, "bitDepth": shown.bit_depth, "kbps": shown.bitrate},
+                    "losslessFlac": flac,
+                    "headerAgreesWithEngine": agrees,
+                    "decoderRateMatchesHeader": props.sample_rate() == Some(rate),
+                    "pass": flac && agrees && props.sample_rate() == Some(rate) && peak > 0.,
+                }))
+            })()
+            .unwrap_or_else(|e| serde_json::json!({"pass": false, "error": e.to_string()}));
+            if quality == "LOSSLESS" {
+                lossless_ok = entry["pass"] == true;
+            }
+            qualities.insert(quality.into(), entry);
+        }
+        return Ok(serde_json::json!({
+            "status": if lossless_ok { "PASS" } else { "FAIL" },
+            "account": account.name,
+            "country": account.country,
+            "song": format!("{} - {} [{}] best offered: {}", song.artist, song.title, song.id, song.quality),
+            // Hi-Res needs a plan that includes it; its entry is reported, not required.
+            "qualities": qualities,
+        }));
+    }
+    // Spotify, live. A Spotify song never plays Spotify's audio: it is resolved to
+    // TIDAL (by ISRC, when signed in there) or to YouTube Music and played from
+    // there. That half is proved on any machine: a real recording's ISRC is read
+    // from Deezer's public catalogue, dressed as a Spotify song, resolved and played
+    // through the engine. With a Spotify sign-in in the data folder (RILLUNE_DATA_DIR),
+    // the library is read as well and its first songs resolved.
+    if args[0] == "--verify-spotify" {
+        use crate::source::spotify;
+        let query = args.get(1).filter(|a| !a.ends_with(".json")).cloned().unwrap_or_else(|| "Radiohead Weird Fishes".into());
+        let data = crate::store::data_dir();
+        crate::source::tidal::load(&data);
+        spotify::load(&data);
+        let ticket = crate::work::Ticket::detached();
+        let get = |url: &str| -> Result<serde_json::Value> {
+            let response = crate::source::http::client().get(url).send()?.error_for_status()?;
+            Ok(serde_json::from_slice(&crate::source::http::body(response, 4 * 1024 * 1024)?)?)
+        };
+        let mut search = url::Url::parse("https://api.deezer.com/search")?;
+        search.query_pairs_mut().append_pair("q", &query);
+        let hit = get(search.as_str())?["data"][0]["id"].as_u64().context("Deezer found nothing to take an ISRC from")?;
+        let d = get(&format!("https://api.deezer.com/track/{hit}"))?;
+        let wanted = Track {
+            id: format!("spotify:probe{hit}"),
+            title: d["title"].as_str().unwrap_or_default().into(),
+            artist: d["artist"]["name"].as_str().unwrap_or_default().into(),
+            album: d["album"]["title"].as_str().unwrap_or_default().into(),
+            duration: d["duration"].as_f64().unwrap_or_default(),
+            isrc: d["isrc"].as_str().unwrap_or_default().to_uppercase(),
+            source: spotify::SOURCE.into(),
+            location: format!("https://open.spotify.com/track/probe{hit}"),
+            ..Default::default()
+        };
+        anyhow::ensure!(!wanted.isrc.is_empty(), "Deezer gave no ISRC for {}", wanted.title);
+        let (found, basis) = spotify::resolve(&wanted, &ticket)?;
+        // Through the engine: the queue holds the Spotify song, and what it reports
+        // back says where the audio came from.
+        let engine = Engine::new(
+            Settings { volume: 0., crossfade: 0., autoplay: false, ..Settings::default() },
+            Default::default(),
+            root.join("cache-spotify"),
+        );
+        engine.send(Command::Choose(vec![wanted.clone()], 0))?;
+        let played = wait(&engine, |st| st.playing && st.position > 1.0, 90)?;
+        let _ = engine.send(Command::Stop);
+        let shown = played.queue.current().cloned().unwrap_or_default();
+        anyhow::ensure!(shown.id == wanted.id, "the queue lost the Spotify song's identity");
+        anyhow::ensure!(shown.plays_from == found.source, "the badge says {} but it played from {}", shown.plays_from, found.source);
+        let mut report = serde_json::json!({
+            "status": "PASS",
+            "wanted": format!("{} - {} ({})", wanted.artist, wanted.title, wanted.isrc),
+            "resolvedTo": format!("{} - {} [{}]", found.artist, found.title, found.id),
+            "playsFrom": shown.plays_from,
+            "badge": shown.provenance(),
+            "matchedBy": match basis { spotify::Basis::Isrc => "ISRC".to_string(), spotify::Basis::Score(s) => format!("match score {s:.2}") },
+            "tidalSignedIn": crate::source::tidal::signed_in(),
+            "playedCodec": shown.codec,
+            "sampleRate": shown.sample_rate,
+            "bitDepth": shown.bit_depth,
+        });
+        match spotify::account() {
+            None => {
+                report["spotifyLibrary"] = format!(
+                    "not checked: no Spotify sign-in in {}. Sign in under Connections with your own client ID (redirect URI {}), then run this again.",
+                    data.display(),
+                    spotify::REDIRECT
+                )
+                .into();
+            }
+            Some(account) => {
+                let liked = spotify::liked(&ticket)?;
+                let playlists = spotify::playlists(&ticket)?;
+                let artists = spotify::followed_artists(&ticket)?;
+                let found = spotify::search(&query, &ticket)?;
+                let resolved: Vec<String> = liked
+                    .iter()
+                    .take(3)
+                    .map(|t| match spotify::resolve(t, &ticket) {
+                        Ok((r, b)) => format!("{} - {} -> {} ({:?})", t.artist, t.title, r.source, b),
+                        Err(e) => format!("{} - {} -> not found: {e}", t.artist, t.title),
+                    })
+                    .collect();
+                report["spotifyLibrary"] = serde_json::json!({
+                    "account": account.name,
+                    "likedSongs": liked.len(),
+                    "likedWithIsrc": liked.iter().filter(|t| !t.isrc.is_empty()).count(),
+                    "playlists": playlists.len(),
+                    "followedArtists": artists.len(),
+                    "searchSongs": found.tracks.len(),
+                    "searchCards": found.cards.len(),
+                    "firstLikedResolved": resolved,
+                });
+            }
+        }
+        return Ok(report);
+    }
     if args[0] == "--verify-autoplay" {
+        use crate::recommend::{self, Origin};
         let query = args.get(1).context("Provide a search query")?.to_owned();
         let ticket = crate::work::Ticket::detached();
         let found = crate::source::ytm::search(&query, crate::source::Filter::Songs, &ticket)?;
         let seed = found.tracks.first().cloned().context("YouTube Music found nothing")?;
-        let (radio, _) = crate::source::ytm::radio(&seed.source_id, &ticket)?;
-        let fresh: Vec<Track> = radio.into_iter().filter(|t| t.id != seed.id).collect();
-        anyhow::ensure!(fresh.len() >= 10, "the radio offered only {} songs", fresh.len());
-        let artists: std::collections::HashSet<String> =
-            fresh.iter().map(|t| t.artist.to_lowercase()).collect();
+        // The recommendation engine, live: every source of candidates, then the pick.
+        let listening = recommend::Listening {
+            queue: vec![seed.clone()],
+            current: Some(0),
+            mode: "Balanced".into(),
+            now: recommend::now(),
+            ..Default::default()
+        };
+        let candidates = recommend::gather_online(&listening, &ticket);
+        let count = |o: Origin| candidates.iter().filter(|c| c.origin == o).count();
+        let (radio, related) = (count(Origin::Radio), count(Origin::Related));
+        let picks = recommend::recommend(candidates, &listening, recommend::BATCH, 1);
+        anyhow::ensure!(picks.len() >= 5, "the engine picked only {} songs", picks.len());
+        let artists: Vec<String> = std::iter::once(&seed)
+            .chain(&picks)
+            .map(|t| crate::source::norm(&t.artist))
+            .collect();
+        let gap_held = artists.windows(recommend::ARTIST_GAP).all(|w| {
+            w.iter().collect::<std::collections::HashSet<_>>().len() == w.len()
+        });
+        anyhow::ensure!(gap_held, "an artist came back within five songs: {artists:?}");
+        anyhow::ensure!(picks.iter().all(|t| t.id != seed.id), "the seed came back");
         let engine = Engine::new(
             Settings { volume: 0., crossfade: 0., ..Settings::default() },
             Default::default(),
@@ -1042,8 +1320,8 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
         );
         engine.send(Command::Choose(vec![seed.clone()], 0))?;
         wait(&engine, |st| st.playing && st.position > 0.5, 90)?;
-        engine.send(Command::Append(fresh.iter().take(20).cloned().collect()))?;
-        let grown = wait(&engine, |st| st.queue.tracks.len() == 1 + fresh.len().min(20), 5)?;
+        engine.send(Command::Append(picks.clone()))?;
+        let grown = wait(&engine, |st| st.queue.tracks.len() == 1 + picks.len(), 5)?;
         // The end of the chosen song: the engine moves on by itself.
         let near_end = (grown.duration - 3.).max(1.);
         engine.send(Command::Seek(near_end))?;
@@ -1052,8 +1330,10 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
         return Ok(serde_json::json!({
             "status": "PASS",
             "seed": format!("{} - {}", seed.artist, seed.title),
-            "radioSongs": fresh.len(),
-            "radioArtists": artists.len(),
+            "radioCandidates": radio,
+            "relatedArtistCandidates": related,
+            "picks": picks.iter().map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>(),
+            "artistGapHeld": gap_held,
             "queueAfterAppend": grown.queue.tracks.len(),
             "movedOnTo": moved.queue.current().map(|t| format!("{} - {}", t.artist, t.title)),
         }));
@@ -2040,7 +2320,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
             id: "verify-download".into(),
             title: "Song: One".into(),
             artist: "A/B <artist>".into(),
-            source: "YouTube".into(),
+            source: crate::provider::MUSIC.into(),
             location: "https://www.youtube.com/watch?v=dQw4w9WgXcQ".into(),
             ..Default::default()
         };
@@ -2081,7 +2361,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
             artist: "Nobody".into(),
             format: "mp3".into(),
             quality: "0".into(),
-            source: "YouTube".into(),
+            source: crate::provider::MUSIC.into(),
         };
         let (asked, results) = crate::download::queue();
         asked

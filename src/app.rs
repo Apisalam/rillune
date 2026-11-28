@@ -1,6 +1,14 @@
 mod anim;
+mod catalog;
+mod columns;
+mod desktop;
+mod sidebar;
+mod square;
+mod stats;
+mod stats_view;
 mod imagecache;
 mod lyricslayer;
+mod hero;
 mod home;
 mod karaoke;
 pub(crate) mod keys;
@@ -55,6 +63,9 @@ enum Fetch {
     Home(Option<Track>, String, String),
     /// More songs like this one, for autoplay, in the given recommendation mode.
     Radio(Track, String, String),
+    /// Autoplay's next songs: what the engine knows of the listener, the library
+    /// to fall back on, and the source a plain search would use.
+    Autoplay(Box<crate::recommend::Listening>, Vec<Track>, String),
 }
 
 /// Home's songs: what YouTube Music would play after the listener's last song, or,
@@ -108,38 +119,7 @@ fn radio_songs(
     mode: &str,
     ticket: &crate::work::Ticket,
 ) -> anyhow::Result<Vec<Track>> {
-    use crate::source::ytm;
-    let artist = crate::source::norm(&seed.artist);
-    if mode == "Familiar" && !seed.artist.is_empty() {
-        let found = ytm::search(&seed.artist, crate::source::Filter::Songs, ticket)?;
-        return Ok(found
-            .tracks
-            .into_iter()
-            .filter(|t| t.id != seed.id && crate::source::norm(&t.artist).contains(&artist))
-            .take(25)
-            .collect());
-    }
-    let video = match ytm::parse_video(&seed.id) {
-        Some(v) => v,
-        None => {
-            // A local or imported song has no radio of its own; its closest match does.
-            let query = format!("{} {}", seed.artist, seed.title);
-            let found = ytm::search(&query, crate::source::Filter::Songs, ticket)?;
-            found
-                .tracks
-                .into_iter()
-                .max_by(|a, b| {
-                    provider::match_score(seed, a).total_cmp(&provider::match_score(seed, b))
-                })
-                .map(|t| t.source_id)
-                .ok_or_else(|| anyhow::anyhow!("Nothing like this song was found"))?
-        }
-    };
-    let (list, _) = ytm::radio(&video, ticket)?;
-    Ok(list
-        .into_iter()
-        .filter(|t| mode != "Discovery" || crate::source::norm(&t.artist) != artist)
-        .collect())
+    crate::recommend::service_radio(seed, mode, ticket)
 }
 #[derive(Clone, PartialEq, Debug)]
 enum Page {
@@ -152,6 +132,8 @@ enum Page {
     Playlist(i64),
     Artists,
     Albums,
+    /// What the listener played most.
+    Stats,
     /// The songs of one artist or one record, opened from those pages.
     Group {
         kind: &'static str,
@@ -200,6 +182,8 @@ enum Modal {
     Keys,
     /// TIDAL sign-in: the client fields, then the code to confirm in a browser.
     Tidal,
+    /// Asked before a playlist is deleted: its id and name.
+    ConfirmDelete(i64, String),
 }
 
 /// The TIDAL sign-in runs in two steps: ask for a code, then wait for the listener
@@ -371,6 +355,12 @@ pub struct PlayerApp {
     tidal_code: Option<crate::source::tidal::DeviceCode>,
     tidal_busy: bool,
     tidal_message: String,
+    /// Spotify: the listener's own client ID, and the sign-in waiting on the browser.
+    pub(super) spotify_input: Entity<InputState>,
+    pub(super) spotify_worker: Worker<crate::source::spotify::Login>,
+    spotify_results: mpsc::Receiver<(u64, Result<crate::source::spotify::Account, String>)>,
+    pub(super) spotify_version: u64,
+    pub(super) spotify_busy: bool,
     download_asked: mpsc::Sender<download::Job>,
     download_results: mpsc::Receiver<download::Report>,
     download_keys: HashSet<String>,
@@ -413,6 +403,10 @@ pub struct PlayerApp {
     indexed_track: String,
     played: String,
     radio_for: String,
+    /// This session's songs, newest first, each with whether it was skipped.
+    session: Vec<(Track, bool)>,
+    /// The song Smart Shuffle last topped up its picks for, so one song asks once.
+    smart_for: String,
     // The song the library radio was last stretched for, so one song gets one run of
     // suggestions rather than a new one every frame.
     radio_local_for: Option<String>,
@@ -509,6 +503,18 @@ pub struct PlayerApp {
     cover_cache: std::cell::RefCell<HashMap<String, Option<PathBuf>>>,
     /// Tray, hotkeys, taskbar buttons, Discord, Last.fm and the sleep timer.
     system: system::System,
+    /// What only the desktop window keeps: library, play bar, type and columns.
+    desktop: desktop::Desktop,
+    /// The sidebar's "Your Library".
+    library: sidebar::LibraryPane,
+    /// The settings pane's scroll, kept so a smoke run can look further down it.
+    scroll_settings: ScrollHandle,
+    /// The Columns skin's list, selection, facets and caches.
+    columns: columns::ColumnsState,
+    /// The Stats page's report for the range on show.
+    stats_report: Option<stats::Report>,
+    /// Square copies of covers, cut once so round and rounded frames draw true.
+    squares: square::Squares,
 }
 impl PlayerApp {
     pub fn new(window: &mut Window, cx: &mut Context<Self>, opened: Vec<Track>) -> Self {
@@ -529,6 +535,11 @@ impl PlayerApp {
             })
             .unwrap_or_default();
         let (mut settings, mut queue) = restored.unwrap_or_default();
+        let desktop_prefs = store
+            .state::<desktop::Desktop>(desktop::KEY)
+            .unwrap_or_default()
+            .repaired();
+        desktop::set_scale(desktop_prefs.scale());
         // A measuring run plays with the output silent, so a check of what playback
         // costs does not sound through the speakers.
         if std::env::var_os("RILLUNE_MUTE").is_some() {
@@ -616,11 +627,25 @@ impl PlayerApp {
                 .default_value(settings.deepl_key.clone())
         });
         crate::source::tidal::load(&data);
+        crate::source::spotify::load(&data);
+        let spotify_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder("Spotify client ID")
+                .default_value(settings.spotify_client.clone())
+        });
+        let (spotify_worker, spotify_results) = Worker::new(
+            "rillune-spotify",
+            |login: crate::source::spotify::Login, ticket| {
+                crate::source::spotify::finish(login, ticket).map_err(|e| e.to_string())
+            },
+        );
         let (browse_worker, browse_results) = Worker::new(
             "rillune-browse",
             |id: String, ticket| -> Result<crate::source::Page, String> {
                 if id.starts_with("tidal-") {
                     crate::source::tidal::page(&id, ticket)
+                } else if id.starts_with("spotify-") {
+                    crate::source::spotify::page(&id, ticket)
                 } else {
                     crate::source::ytm::page(&id, ticket)
                 }
@@ -651,6 +676,8 @@ impl PlayerApp {
             |(query, source): (String, String), ticket| -> Result<Vec<crate::source::Card>, String> {
                 if source == crate::source::tidal::SOURCE {
                     crate::source::tidal::search(&query, ticket).map(|f| f.cards)
+                } else if source == crate::source::spotify::SOURCE {
+                    crate::source::spotify::search(&query, ticket).map(|f| f.cards)
                 } else {
                     crate::source::ytm::search(&query, crate::source::Filter::All, ticket)
                         .map(|f| f.cards)
@@ -726,6 +753,7 @@ impl PlayerApp {
                 Fetch::Radio(seed, mode, _) => {
                     radio_songs(&seed, &mode, ticket).map_err(|e| e.to_string())
                 }
+                Fetch::Autoplay(..) => Ok(Vec::new()),
             },
         );
         let (home_worker, home_results) = Worker::new(
@@ -737,28 +765,24 @@ impl PlayerApp {
                 Fetch::Home(seed, mode, source) => {
                     home_songs(&tools, seed, &mode, &source, ticket)
                 }
-                Fetch::Radio(..) | Fetch::Playlist(_) => Ok(Vec::new()),
+                Fetch::Radio(..) | Fetch::Playlist(_) | Fetch::Autoplay(..) => Ok(Vec::new()),
             },
         );
         let (radio_worker, radio_results) = Worker::new(
             "rillune-radio",
             |(tools, request): (Tools, Fetch), ticket| match request {
-                Fetch::Radio(seed, mode, source) => {
-                    // A TIDAL song follows on with TIDAL's own radio for it.
-                    if seed.source == crate::source::tidal::SOURCE
-                        && let Ok(list) = crate::source::tidal::radio(&seed.id, ticket)
-                        && !list.is_empty()
-                    {
-                        return Ok(list.into_iter().filter(|t| t.id != seed.id).collect());
+                Fetch::Autoplay(listening, pool, source) => {
+                    // The recommendation engine: the services' radio for the last
+                    // few songs, related artists, history and likes, scored against
+                    // this session's taste.
+                    let picks = crate::recommend::autoplay(&listening, &pool, true, ticket);
+                    if !picks.is_empty() {
+                        return Ok(picks);
                     }
-                    if source == provider::MUSIC
-                        || crate::source::ytm::parse_video(&seed.id).is_some()
-                    {
-                        match radio_songs(&seed, &mode, ticket) {
-                            Ok(list) if !list.is_empty() => return Ok(list),
-                            _ => {}
-                        }
-                    }
+                    // A source with no radio of its own still keeps the music going.
+                    let Some(seed) = listening.seeds().into_iter().next() else {
+                        return Ok(Vec::new());
+                    };
                     let query = if seed.artist.is_empty() {
                         seed.title.clone()
                     } else {
@@ -983,9 +1007,8 @@ impl PlayerApp {
         // A search starts on the shelf the user chose, or on Riff's Music
         // shelf when the stored value is not one Rillune knows.
         let shelf = {
-            let stored = settings.music_source.clone();
+            let stored = crate::provider::current_source(&settings.music_source).to_owned();
             if stored == crate::provider::MUSIC
-                || stored == "YouTube"
                 || stored == "SoundCloud"
                 || stored == "Local"
             {
@@ -997,7 +1020,16 @@ impl PlayerApp {
         let system = system::System::new(&data, &settings, window, cx);
         let welcome = settings.first_run;
         let classic = settings.mode == "Classic";
+        let library = sidebar::LibraryPane::new(window, cx);
+        let columns_state = columns::ColumnsState::new(window, cx);
+        let squares = square::Squares::new(&data);
         let mut app = Self {
+            squares,
+            stats_report: None,
+            columns: columns_state,
+            scroll_settings: ScrollHandle::new(),
+            desktop: desktop_prefs,
+            library,
             data,
             store,
             settings,
@@ -1106,6 +1138,11 @@ impl PlayerApp {
             tidal_code: None,
             tidal_busy: false,
             tidal_message: String::new(),
+            spotify_input,
+            spotify_worker,
+            spotify_results,
+            spotify_version: 0,
+            spotify_busy: false,
             download_asked,
             download_results,
             download_keys: HashSet::new(),
@@ -1146,6 +1183,8 @@ impl PlayerApp {
             indexed_track: String::new(),
             played: String::new(),
             radio_for: String::new(),
+            session: Vec::new(),
+            smart_for: String::new(),
             radio_local_for: None,
             right_panel: true,
             lyrics_panel: true,
@@ -1214,6 +1253,7 @@ impl PlayerApp {
         app.start_system(window, cx);
         app.status = notice;
         app.refresh();
+        app.wake(cx);
         if std::env::var_os("RILLUNE_OFFLINE").is_some() {
             // A run that keeps to what is on this machine. Home fills itself from the
             // network, and a check that counts a seeded catalogue cannot have the
@@ -1377,7 +1417,7 @@ impl PlayerApp {
                 &["auto", "lrclib", "ytmusic", "tidal", "netease", "kugou", "musixmatch"],
             ),
             ("translateto", &["en", "es", "fr", "de", "pt", "ru", "ja", "ar"]),
-            ("source", &["YouTube", "SoundCloud"]),
+            ("source", &[crate::provider::MUSIC, "SoundCloud"]),
             (
                 "cookies",
                 &["None", "Chrome", "Firefox", "Edge", "Brave", "Safari"],
@@ -1515,6 +1555,33 @@ impl PlayerApp {
             })
             .detach();
         }
+        if let Ok(asked) = std::env::var("RILLUNE_DESKTOP") {
+            // A smoke run can set any of the desktop's own preferences, as JSON, for
+            // the session; nothing it sets is saved unless a control saves it later.
+            if let (Ok(serde_json::Value::Object(over)), Ok(serde_json::Value::Object(mut base))) = (
+                serde_json::from_str::<serde_json::Value>(&asked),
+                serde_json::to_value(&app.desktop),
+            ) {
+                base.extend(over);
+                if let Ok(merged) = serde_json::from_value::<desktop::Desktop>(serde_json::Value::Object(base)) {
+                    app.desktop = merged.repaired();
+                    desktop::set_scale(app.desktop.scale());
+                }
+            }
+        }
+        if let Some(down) = std::env::var("RILLUNE_SETTINGS_SCROLL")
+            .ok()
+            .and_then(|v| v.parse::<f32>().ok())
+        {
+            // A smoke run can look further down the settings page than the first screen.
+            app.scroll_settings.set_offset(point(px(0.), px(-down)));
+        }
+        if let Some(tab) = std::env::var("RILLUNE_SETTINGS_TAB")
+            .ok()
+            .and_then(|v| v.parse::<usize>().ok())
+        {
+            app.settings_tab = tab;
+        }
         if let Ok(name) = std::env::var("RILLUNE_LOOK") {
             // Which of the three looks a smoke run should be drawn in.
             app.settings.theme = name;
@@ -1636,6 +1703,7 @@ impl PlayerApp {
                 "library" => Page::Library,
                 "liked" => Page::Liked,
                 "history" => Page::History,
+                "stats" => Page::Stats,
                 "artists" => Page::Artists,
                 name if name.starts_with("playlist=") => {
                     Page::Playlist(name["playlist=".len()..].parse().unwrap_or(0))
@@ -2343,6 +2411,20 @@ impl PlayerApp {
             }
             changed = true;
         }
+        while let Ok((v, result)) = self.spotify_results.try_recv() {
+            if v != self.spotify_version {
+                continue;
+            }
+            self.spotify_busy = false;
+            match result {
+                Ok(account) => {
+                    let who = if account.name.is_empty() { "your account".to_string() } else { account.name.clone() };
+                    self.say(format!("Signed in to Spotify as {who}."), ToastKind::Success, cx);
+                }
+                Err(error) => self.say(error, ToastKind::Error, cx),
+            }
+            changed = true;
+        }
         while let Ok((v, result)) = self.tidal_results.try_recv() {
             if v != self.tidal_version {
                 continue;
@@ -2509,7 +2591,12 @@ impl PlayerApp {
                 }
                 if self.state.position >= 1. && self.played != track.id {
                     self.played = track.id.clone();
-                    let _ = self.store.heard(&track, false);
+                    self.heard(&track, false);
+                    // The time of each play, for the Stats page's four weeks and six months.
+                    let now = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .map_or(0, |d| d.as_secs() as i64);
+                    stats::log_play(&stats::log_path(&self.data), &track.id, now);
                     self.recent = self.store.history().unwrap_or_default();
                 }
                 if old.as_deref() != Some(&track.id) {
@@ -2536,34 +2623,44 @@ impl PlayerApp {
                         self.refresh();
                     }
                 }
-                // A queue with two songs left is about to end. When the music comes
+                // A queue with five songs left asks for more. When the music comes
                 // from files rather than a service, the library itself decides what
-                // comes next, so a listener who pressed play on one song gets a night
-                // rather than silence.
+                // comes next, through the same engine, so a listener who pressed play
+                // on one song gets a night rather than silence.
+                let left = self
+                    .state
+                    .queue
+                    .tracks
+                    .len()
+                    .saturating_sub(self.state.queue.current.unwrap_or(0) + 1);
                 if self.settings.autoplay
                     && self.state.queue.repeat == 0
                     && (self.settings.offline || self.source == "Local")
-                    && self.state.queue.current.unwrap_or(0) + 2 >= self.state.queue.tracks.len()
+                    && left <= crate::recommend::REFILL_AT
                     && self.radio_local_for.as_deref() != Some(track.id.as_str())
                 {
                     self.radio_local_for = Some(track.id.clone());
                     let pool = self.store.radio_pool(300).unwrap_or_default();
-                    let queued: Vec<String> = self
-                        .state
-                        .queue
-                        .tracks
-                        .iter()
-                        .map(|t| t.id.clone())
-                        .collect();
-                    let extra = crate::model::similar(
-                        &track,
+                    let listening = self.listening();
+                    let extra = crate::recommend::autoplay(
+                        &listening,
                         &pool,
-                        &queued,
-                        crate::model::RADIO_RUN,
-                        &self.settings.recommendation,
+                        false,
+                        &crate::work::Ticket::detached(),
                     );
                     if self.append_radio(extra) > 0 {
                         self.audio_pending = true;
+                    }
+                }
+                // Smart Shuffle keeps a pick coming every few songs as the list plays.
+                if self.state.queue.smart
+                    && self.smart_for != track.id
+                    && self.state.queue.smart_room() > 0
+                {
+                    self.smart_for = track.id.clone();
+                    let picks = self.smart_picks();
+                    if !picks.is_empty() {
+                        let _ = self.engine.send(Command::Suggest(picks));
                     }
                 }
                 // Online, the service's own radio for the song playing keeps the queue
@@ -2573,7 +2670,7 @@ impl PlayerApp {
                     && !self.settings.offline
                     && self.source != "Local"
                     && self.state.queue.repeat == 0
-                    && self.state.queue.current.unwrap_or(0) + 3 >= self.state.queue.tracks.len()
+                    && left <= crate::recommend::REFILL_AT
                     && self.radio_for != track.id
                     && !self.radio_loading
                 {
@@ -2582,13 +2679,19 @@ impl PlayerApp {
             }
             changed |= visible;
         }
+        changed |= self.library_arrived();
+        changed |= self.genres_arrived();
+        changed |= self.squares.arrived();
         if changed && self.window_active {
             cx.notify();
         }
         self.search_deadline.is_some()
+            || self.library.building
+            || self.squares.pending()
             // A suggestions list waiting to close keeps the loop alive until it has.
             || self.suggestions_until.is_some()
             || self.tidal_busy
+            || self.spotify_busy
             || self.remote_loading
             || !self.card_art_pending.is_empty()
             || self.searching
@@ -2795,6 +2898,11 @@ impl PlayerApp {
                 .unwrap_or(self.rows.len()),
             _ => self.rows.len(),
         };
+        self.library_changed();
+        self.request_group_art();
+        if self.page == Page::Stats {
+            self.refresh_stats();
+        }
     }
     fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
         if page != self.page {
@@ -3022,12 +3130,25 @@ impl PlayerApp {
         self.wake(cx);
         cx.notify();
     }
+    /// The accent the palette is built around: the listener's own, or the colour of
+    /// the cover on show when they asked for that.
+    fn accent_source(&self) -> String {
+        if self.desktop.accent_from_cover
+            && let Some(current) = self.state.queue.current()
+            && let Some((id, colour)) = &self.cover_tint
+            && *id == current.id
+        {
+            return format!("#{colour:06X}");
+        }
+        self.settings.accent.clone()
+    }
     fn tint(&self) -> crate::theme::Palette {
         let light = self.light();
+        let accent = self.accent_source();
         let key = format!(
             "{}|{}|{}|{}|{}|{}|{}|{}|{}|{}",
             self.settings.theme,
-            self.settings.accent,
+            accent,
             self.settings.palette_style,
             self.settings.theme_intensity,
             self.settings.theme_brightness,
@@ -3047,7 +3168,7 @@ impl PlayerApp {
         let rillune = crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Rillune;
         let palette = crate::theme::live(
             if rillune && light { "Light" } else { &self.settings.theme },
-            &self.settings.accent,
+            &accent,
             &self.settings.palette_style,
             self.settings.theme_intensity,
             self.settings.theme_brightness,
@@ -3158,7 +3279,8 @@ impl PlayerApp {
     }
     /// The widget kit follows the same mode as the palette.
     pub(super) fn apply_component_theme(&self, window: &mut Window, cx: &mut App) {
-        let light = crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns
+        let light = (crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns
+            && !self.desktop.columns.dark)
             || (crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Rillune && self.light());
         Theme::change(if light { ThemeMode::Light } else { ThemeMode::Dark }, Some(window), cx);
     }
@@ -3220,6 +3342,7 @@ impl PlayerApp {
             Modal::Tools => "tools",
             Modal::Keys => "keys",
             Modal::Tidal => "tidal",
+            Modal::ConfirmDelete(..) => "confirm delete",
         }
     }
     fn toggle_settings(&mut self) {
@@ -3258,12 +3381,25 @@ impl PlayerApp {
             .unwrap_or(usize::MAX);
         (line, word)
     }
-    /// Ask the service for songs like this one, to follow the queue.
+    /// What the recommendation engine needs to know: history, likes, this session
+    /// and the queue as it stands.
+    fn listening(&self) -> crate::recommend::Listening {
+        crate::recommend::Listening::from_store(&self.store, &self.state.queue, &self.session, &self.settings)
+    }
+    /// A song was played through or skipped: the history keeps it, and so does this
+    /// session's taste, which autoplay leans on hardest.
+    pub(super) fn heard(&mut self, track: &Track, skipped: bool) {
+        let _ = self.store.heard(track, skipped);
+        self.session.insert(0, (track.clone(), skipped));
+        self.session.truncate(60);
+    }
+    /// Ask the recommendation engine for the songs that follow `seed`.
     pub(super) fn start_radio(&mut self, seed: Track) {
         self.radio_for = seed.id.clone();
+        let pool = self.store.radio_pool(300).unwrap_or_default();
         self.radio_version = self.radio_worker.submit((
             self.tools(),
-            Fetch::Radio(seed, self.settings.recommendation.clone(), self.source.clone()),
+            Fetch::Autoplay(Box::new(self.listening()), pool, self.source.clone()),
         ));
         self.radio_loading = true;
     }
@@ -3296,6 +3432,31 @@ impl PlayerApp {
             }
         }
         count
+    }
+    /// Smart Shuffle's picks for the songs still to come, from the listener's own
+    /// library: as many as there is room for, none already in the queue, none by an
+    /// artist the listener hid.
+    pub(super) fn smart_picks(&self) -> Vec<Track> {
+        let room = self.state.queue.smart_room();
+        if room == 0 {
+            return Vec::new();
+        }
+        let start = self.state.queue.current.map_or(0, |i| i + 1);
+        let pool = self.store.radio_pool(300).unwrap_or_default();
+        let list: Vec<Track> = self.state.queue.tracks.iter().skip(start).cloned().collect();
+        let mut rng = fastrand::Rng::new();
+        crate::model::smart_picks(&list, &pool, room, &self.settings.recommendation, &mut rng)
+            .into_iter()
+            .filter(|t| !self.state.queue.tracks.iter().any(|q| q.id == t.id))
+            .filter(|t| !self.settings.blocked_artists.iter().any(|a| a.eq_ignore_ascii_case(&t.artist)))
+            .collect()
+    }
+    /// Put Smart Shuffle's picks into the queue here; the caller sends the queue on.
+    pub(super) fn fill_smart(&mut self) {
+        let picks = self.smart_picks();
+        if !picks.is_empty() {
+            Arc::make_mut(&mut self.state.queue).add_suggestions(picks, &mut fastrand::Rng::new());
+        }
     }
     fn queue_change(&mut self, cx: &mut Context<Self>) {
         self.command(Command::Queue(self.state.queue.as_ref().clone()), cx);
@@ -3332,6 +3493,7 @@ impl Render for PlayerApp {
             let mut target = self.viz_target.borrow_mut();
             target.active = false;
             target.mark = None;
+            target.meter = None;
         }
         self.lyrics_feed.borrow_mut().active = false;
         if self.escape_presses > 0 {
@@ -3372,12 +3534,44 @@ impl Render for PlayerApp {
             theme.colors.border = self.hairline();
             theme.colors.secondary = panel;
             theme.colors.input = panel;
+            // The toolkit's ghost buttons, menus and fields take their words and their
+            // hover from these; left at the toolkit's own, a light window drew pale grey
+            // labels on pale grey.
+            theme.colors.secondary_foreground = fg;
+            theme.colors.secondary_hover = self.raised();
+            theme.colors.secondary_active = self.highest();
+            theme.colors.muted_foreground = self.muted();
+            theme.colors.popover = self.raised();
+            theme.colors.popover_foreground = fg;
+            theme.colors.accent = self.highest();
+            theme.colors.accent_foreground = fg;
+            theme.colors.ring = accent;
+            // The column skin wears its own light or dark colours, toolkit and all.
+            if crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns {
+                let p = self.col_pal();
+                theme.colors.primary = p.accent;
+                theme.colors.primary_foreground = p.on_accent;
+                theme.colors.background = p.lowest;
+                theme.colors.foreground = p.fg;
+                theme.colors.border = p.border;
+                theme.colors.secondary = p.panel;
+                theme.colors.input = p.border;
+                theme.colors.secondary_foreground = p.fg;
+                theme.colors.secondary_hover = p.raised;
+                theme.colors.secondary_active = p.border;
+                theme.colors.muted_foreground = p.muted;
+                theme.colors.popover = p.lowest;
+                theme.colors.popover_foreground = p.fg;
+                theme.colors.accent = p.select;
+                theme.colors.accent_foreground = p.select_fg;
+                theme.colors.ring = p.accent;
+            }
             theme.font_family = crate::fonts::FAMILY.into();
             // The toolkit's own widgets — buttons, fields, menus — follow the look as
             // well, so a minimal window is square everywhere and a dense one is dense
             // everywhere rather than only in the list.
             let look = self.look();
-            theme.font_size = px(if look.name == "Rillune" {
+            theme.font_size = desktop::fs(if look.name == "Rillune" {
                 16.
             } else {
                 look.list_text + 1.
@@ -3394,7 +3588,7 @@ impl Render for PlayerApp {
             .bg(self.background())
             .text_color(fg)
             .font_family(crate::fonts::FAMILY)
-            .text_sm()
+            .text_size(desktop::fs(14.))
             .on_drag_move::<PanelEdge>({
                 let dragged = cx.entity().clone();
                 move |event, _, cx| {
@@ -3453,7 +3647,7 @@ impl Render for PlayerApp {
             .gap(px(crate::theme::LAYOUT_GAP))
             .px(px(crate::theme::LAYOUT_PADDING))
             .pb(px(crate::theme::PLAYBAR_INSET))
-            .child(self.sidebar(cx))
+            .when(!self.desktop.sidebar_right(), |body| body.child(self.sidebar(cx)))
             .child(
                 div()
                     .flex_1()
@@ -3490,6 +3684,9 @@ impl Render for PlayerApp {
                     .p_4()
                     .child(section("Inspector", &track.description())),
             );
+        }
+        if self.desktop.sidebar_right() {
+            body = body.child(self.sidebar(cx));
         }
         root = root.child(body);
         }
@@ -3606,7 +3803,7 @@ impl Render for PlayerApp {
                         div()
                             .flex_1()
                             .min_w_0()
-                            .text_size(px(crate::theme::TOAST_TYPE))
+                            .text_size(desktop::fs(crate::theme::TOAST_TYPE))
                             .font_weight(FontWeight(crate::theme::TOAST_TYPE_WEIGHT))
                             .text_color(self.foreground())
                             .child(toast.message.clone()),
@@ -3614,7 +3811,7 @@ impl Render for PlayerApp {
                 if toast.count > 1 {
                     row = row.child(
                         div()
-                            .text_size(px(crate::theme::TOAST_BADGE))
+                            .text_size(desktop::fs(crate::theme::TOAST_BADGE))
                             .font_weight(FontWeight::BOLD)
                             .py(px(1.))
                             .px(px(crate::theme::TOAST_BADGE_PADDING_X))
@@ -3712,6 +3909,7 @@ impl Render for PlayerApp {
                         Page::Queue => "queue",
                         Page::Search => "search",
                         Page::History => "history",
+                        Page::Stats => "stats",
                         Page::Home => "home",
                         Page::Artists => "artists",
                         Page::Albums => "albums",
@@ -3860,6 +4058,10 @@ impl Render for PlayerApp {
                 std::process::exit(0);
             }
         }
+        // Square covers asked for while drawing are picked up by the poll loop.
+        if self.squares.pending() {
+            self.wake(cx);
+        }
         // The shortcuts hang on the window's outermost element, the frame around
         // this view, so a key with nothing focused still reaches them.
         let _ = window;
@@ -3908,11 +4110,11 @@ fn section(title: &str, subtitle: &str) -> AnyElement {
         .gap_2()
         .child(
             div()
-                .text_xl()
+                .text_size(desktop::fs(20.))
                 .font_weight(FontWeight::BOLD)
                 .child(title.to_owned()),
         )
-        .child(div().text_sm().opacity(0.7).child(subtitle.to_owned()))
+        .child(div().text_size(desktop::fs(14.)).opacity(0.7).child(subtitle.to_owned()))
         .into_any_element()
 }
 /// Status words that only repeat what a control already shows.

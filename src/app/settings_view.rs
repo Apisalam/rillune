@@ -23,12 +23,12 @@ const TABS: [&str; 6] = [
 // and the measurement may never drift apart.
 const _: () = assert!(TABS.len() == crate::theme::SETTINGS_TABS);
 const NAV_GLYPHS: [&str; 6] = [
-    "settings",
-    "mini-player",
+    "palette",
+    "layout",
     "headphones",
-    "download",
-    "note",
-    "verified",
+    "link",
+    "keyboard",
+    "info",
 ];
 
 impl PlayerApp {
@@ -150,10 +150,10 @@ impl PlayerApp {
                             div()
                                 .flex()
                                 .flex_col()
-                                .child(div().text_size(px(17.)).font_weight(FontWeight::BOLD).child("Settings"))
+                                .child(div().text_size(desktop::fs(17.)).font_weight(FontWeight::BOLD).child("Settings"))
                                 .child(
                                     div()
-                                        .text_size(px(11.5))
+                                        .text_size(desktop::fs(11.5))
                                         .text_color(self.muted())
                                         .child("Make Rillune yours"),
                                 ),
@@ -207,7 +207,7 @@ impl PlayerApp {
                     .when(stacked, |item| item.rounded_full())
                     .when(!stacked, |item| item.rounded(px(self.radius(14.))))
                     .cursor_pointer()
-                    .text_size(px(crate::theme::SETTINGS_NAV_TYPE))
+                    .text_size(desktop::fs(crate::theme::SETTINGS_NAV_TYPE))
                     .font_weight(FontWeight::MEDIUM)
                     .text_color(self.muted())
                     .when(selected, |item| {
@@ -247,7 +247,7 @@ impl PlayerApp {
                                 .child(
                                     div()
                                         .truncate()
-                                        .text_size(px(11.5))
+                                        .text_size(desktop::fs(11.5))
                                         .font_weight(FontWeight::NORMAL)
                                         .text_color(if selected { self.on_accent_container().opacity(0.75) } else { self.muted().opacity(0.8) })
                                         .child(note),
@@ -264,7 +264,7 @@ impl PlayerApp {
             nav = nav.child(div().flex_1()).child(
                 div()
                     .px(px(10.))
-                    .text_size(px(11.))
+                    .text_size(desktop::fs(11.))
                     .text_color(self.muted().opacity(0.7))
                     .child(format!("Rillune {} · by apisalam", env!("CARGO_PKG_VERSION"))),
             );
@@ -280,6 +280,7 @@ impl PlayerApp {
             .min_w_0()
             .h_full()
             .overflow_y_scroll()
+            .track_scroll(&self.scroll_settings)
             .pt(px(crate::theme::SETTINGS_PANE_PADDING_TOP))
             .pr(px(crate::theme::SETTINGS_PANE_PADDING_RIGHT))
             .pb(px(crate::theme::SETTINGS_PANE_PADDING_BOTTOM))
@@ -295,8 +296,8 @@ impl PlayerApp {
                 .flex_col()
                 .gap(px(4.))
                 .pb(px(4.))
-                .child(div().text_size(px(26.)).font_weight(FontWeight::BOLD).child(TABS[tab]))
-                .child(div().text_size(px(13.5)).text_color(self.muted()).child(TAB_NOTES[tab])),
+                .child(div().text_size(desktop::fs(26.)).font_weight(FontWeight::BOLD).child(TABS[tab]))
+                .child(div().text_size(desktop::fs(13.5)).text_color(self.muted()).child(TAB_NOTES[tab])),
         );
         let body = match self.settings_tab {
             0 => self.appearance(pane, cx),
@@ -324,7 +325,7 @@ impl PlayerApp {
                 .child(
                     div()
                         .pt(px(6.))
-                        .text_size(px(12.))
+                        .text_size(desktop::fs(12.))
                         .font_weight(FontWeight::BOLD)
                         .text_color(self.accent())
                         .child(title.to_uppercase()),
@@ -372,7 +373,7 @@ impl PlayerApp {
                         div()
                             .min_w_0()
                             .truncate()
-                            .text_size(px(crate::theme::SETTING_LABEL))
+                            .text_size(desktop::fs(crate::theme::SETTING_LABEL))
                             .font_weight(FontWeight::MEDIUM)
                             .child(label.to_owned()),
                     )
@@ -382,8 +383,8 @@ impl PlayerApp {
                 item.child(
                     div()
                         .min_w_0()
-                        .text_size(px(crate::theme::SETTING_HINT))
-                        .line_height(px(crate::theme::SETTING_HINT * 1.35))
+                        .text_size(desktop::fs(crate::theme::SETTING_HINT))
+                        .line_height(desktop::fs(crate::theme::SETTING_HINT * 1.35))
                         .text_color(self.outline().opacity(crate::theme::SETTING_HINT_ALPHA))
                         .child(hint),
                 )
@@ -434,7 +435,7 @@ impl PlayerApp {
                     .px(px(crate::theme::SEGMENT_BUTTON_PADDING_X))
                     .rounded_full()
                     .cursor_pointer()
-                    .text_size(px(crate::theme::SEGMENT_TYPE))
+                    .text_size(desktop::fs(crate::theme::SEGMENT_TYPE))
                     .font_weight(if chosen {
                         FontWeight::BOLD
                     } else {
@@ -570,6 +571,31 @@ impl PlayerApp {
                 self.save();
                 self.reload_lyrics();
             }
+            "fontsize" => {
+                self.desktop.font_size = value.into();
+                super::desktop::set_scale(self.desktop.scale());
+                self.save_desktop();
+            }
+            "sidebarside" => {
+                self.desktop.sidebar_side = value.into();
+                self.save_desktop();
+            }
+            "playbar" => {
+                self.desktop.playbar = value.into();
+                self.save_desktop();
+            }
+            "lyricsfont" => {
+                self.desktop.lyrics_font = value.into();
+                self.save_desktop();
+            }
+            "lyricssize" => {
+                self.desktop.lyrics_size = value.into();
+                self.save_desktop();
+            }
+            "lyricsalign" => {
+                self.desktop.lyrics_align = value.into();
+                self.save_desktop();
+            }
             "translateto" => {
                 self.settings.translate_to = value.into();
                 self.save();
@@ -591,6 +617,17 @@ impl PlayerApp {
             "autoplay" => self.settings.autoplay = on,
             "normalize" => {
                 self.settings.normalize = on;
+                self.apply_audio(cx);
+            }
+            // The engine reopens the device and carries on from the same place.
+            "exclusive" => {
+                self.settings.exclusive = on;
+                self.status = (if on {
+                    "Exclusive mode: Rillune holds the device, at each song's own rate."
+                } else {
+                    "Shared mode: other apps can play again."
+                })
+                .into();
                 self.apply_audio(cx);
             }
             "autotranslate" => {
@@ -621,6 +658,13 @@ impl PlayerApp {
                 self.settings.discord_show_artist = on;
                 self.apply_discord();
             }
+            "covaccent" => {
+                self.desktop.accent_from_cover = on;
+                self.save_desktop();
+            }
+            "shelfjump" => self.show_shelf("jump", on),
+            "shelfmade" => self.show_shelf("made", on),
+            "shelfservice" => self.show_shelf("service", on),
             "scrobble" => self.settings.lastfm_scrobble = on,
             "tray" => self.settings.close_to_tray = on,
             "autoupdate" => self.settings.auto_update = on,
@@ -653,7 +697,7 @@ impl PlayerApp {
                 div()
                     .flex()
                     .justify_between()
-                    .text_size(px(crate::theme::scaled(12.)))
+                    .text_size(desktop::fs(crate::theme::scaled(12.)))
                     .text_color(self.muted())
                     .children(hints),
             )
@@ -842,8 +886,153 @@ impl PlayerApp {
         let pane = self.section(pane, "Colour", colour_rows);
         self.visual_sections(pane, cx)
     }
+    /// Type size, the cover's colour, where the sidebar sits and the play bar's size.
+    fn layout_sections(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pane = self.section(
+            pane,
+            "Type and layout",
+            vec![
+                self.item(
+                    "Text size",
+                    Some("Every label, list and heading, from small to larger.".into()),
+                    self.segmented(
+                        "fontsize",
+                        &[
+                            ("Small", "Small"),
+                            ("Default", "Default"),
+                            ("Large", "Large"),
+                            ("Larger", "Larger"),
+                        ],
+                        &self.desktop.font_size,
+                        cx,
+                    ),
+                ),
+                self.item(
+                    "Accent from the cover",
+                    Some("The accent follows the colour of the cover that is playing.".into()),
+                    self.toggle("covaccent", self.desktop.accent_from_cover, cx),
+                ),
+                self.pair(
+                    self.item(
+                        "Sidebar side",
+                        None,
+                        self.segmented(
+                            "sidebarside",
+                            &[("Left", "Left"), ("Right", "Right")],
+                            &self.desktop.sidebar_side,
+                            cx,
+                        ),
+                    ),
+                    self.item(
+                        "Play bar",
+                        None,
+                        self.segmented(
+                            "playbar",
+                            &[("Large", "Large"), ("Compact", "Compact")],
+                            &self.desktop.playbar,
+                            cx,
+                        ),
+                    ),
+                ),
+            ],
+        );
+        let pane = self.section(
+            pane,
+            "Lyrics",
+            vec![
+                self.item(
+                    "Typeface",
+                    Some("The lyrics panel's own type.".into()),
+                    self.segmented(
+                        "lyricsfont",
+                        &[("Sans", "Sans"), ("Serif", "Serif"), ("Mono", "Mono")],
+                        &self.desktop.lyrics_font,
+                        cx,
+                    ),
+                ),
+                self.item(
+                        "Size",
+                        None,
+                        self.segmented(
+                            "lyricssize",
+                            &[("Small", "Small"), ("Medium", "Medium"), ("Large", "Large")],
+                            &self.desktop.lyrics_size,
+                            cx,
+                        ),
+                    ),
+                self.item(
+                        "Alignment",
+                        None,
+                        self.segmented(
+                            "lyricsalign",
+                            &[("Left", "Left"), ("Center", "Center"), ("Right", "Right")],
+                            &self.desktop.lyrics_align,
+                            cx,
+                        ),
+                    ),
+            ],
+        );
+        self.section(pane, "Home shelves", self.shelf_rows(cx))
+    }
+    fn show_shelf(&mut self, key: &str, on: bool) {
+        if let Some(entry) = self.desktop.home_shelves.iter_mut().find(|(k, _)| k == key) {
+            entry.1 = on;
+        }
+        self.save_desktop();
+    }
+    /// One row for each Home shelf: shown or not, and moved up or down.
+    fn shelf_rows(&self, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let count = self.desktop.home_shelves.len();
+        self.desktop
+            .home_shelves
+            .iter()
+            .enumerate()
+            .map(|(at, (key, shown))| {
+                let name = super::desktop::SHELVES
+                    .iter()
+                    .find(|(k, _)| k == key)
+                    .map(|(_, name)| *name)
+                    .unwrap_or("Shelf");
+                // Each switch is written out so the settings check can see its name.
+                let switch = match key.as_str() {
+                    "jump" => self.toggle("shelfjump", *shown, cx),
+                    "made" => self.toggle("shelfmade", *shown, cx),
+                    _ => self.toggle("shelfservice", *shown, cx),
+                };
+                let up_key = key.clone();
+                let down_key = key.clone();
+                let control = div()
+                    .flex()
+                    .items_center()
+                    .gap(px(4.))
+                    .child(
+                        glyph_button(("shelf-up", at), "Move up", "chevron-up", self.muted())
+                            .disabled(at == 0)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.desktop.move_shelf(&up_key, -1);
+                                this.save_desktop();
+                                cx.notify();
+                            })),
+                    )
+                    .child(
+                        glyph_button(("shelf-down", at), "Move down", "chevron-down", self.muted())
+                            .disabled(at + 1 == count)
+                            .on_click(cx.listener(move |this, _, _, cx| {
+                                this.desktop.move_shelf(&down_key, 1);
+                                this.save_desktop();
+                                cx.notify();
+                            })),
+                    )
+                    .child(div().w(px(8.)))
+                    .child(switch)
+                    .into_any_element();
+                self.item(name, None, control)
+            })
+            .collect()
+    }
     /// The visualiser and the rest of Appearance, shared by every skin.
     fn visual_sections(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pane = self.layout_sections(pane, cx);
         let pane = self.section(
             pane,
             "The sound you can see",
@@ -938,7 +1127,7 @@ impl PlayerApp {
             ),
             self.item(
                     "Expanded sidebar",
-                    Some("Names beside the icons. The rail stays narrow without it.".into()),
+                    Some("Your Library as a list with filters, search and sort. Off, it is a narrow rail of covers; the library mark switches it too.".into()),
                     self.toggle("sidebar", self.settings.sidebar_expanded, cx),
                 ),
 ],
@@ -985,7 +1174,7 @@ impl PlayerApp {
                             div()
                                 .w_full()
                                 .truncate()
-                                .text_size(px(crate::theme::TRACK_TITLE))
+                                .text_size(desktop::fs(crate::theme::TRACK_TITLE))
                                 .font_weight(FontWeight::MEDIUM)
                                 .text_color(self.foreground())
                                 .child(chosen),
@@ -993,7 +1182,7 @@ impl PlayerApp {
                         .child(
                             div()
                                 .truncate()
-                                .text_size(px(crate::theme::META))
+                                .text_size(desktop::fs(crate::theme::META))
                                 .text_color(self.muted())
                                 .child(format!(
                                     "{} output{} — press {} to change it",
@@ -1064,13 +1253,32 @@ impl PlayerApp {
         }
         let pane = self.section(
             pane,
-            "Playback",
+            "Output",
             vec![
                 self.item(
                     "Output device",
-                    Some("Where the sound comes out.".into()),
+                    Some(if self.state.device.is_empty() {
+                        "Where the sound comes out.".into()
+                    } else {
+                        format!("Where the sound comes out. Now: {}.", self.state.device)
+                    }),
                     control.into_any_element(),
                 ),
+                self.item(
+                    "Exclusive mode",
+                    Some(if cfg!(windows) {
+                        "Bit-perfect: Rillune holds the device alone, at each song's own sample rate, with nothing mixed in. Other apps are silent on it meanwhile.".into()
+                    } else {
+                        "Windows only. On Linux, choose an ALSA hw: device instead.".into()
+                    }),
+                    self.toggle("exclusive", self.settings.exclusive, cx),
+                ),
+            ],
+        );
+        let pane = self.section(
+            pane,
+            "Playback",
+            vec![
                 self.pair(
                     self.item(
                         "Offline mode",
@@ -1209,6 +1417,87 @@ impl PlayerApp {
         )
     }
 
+    /// Spotify in Services: the listener's own client ID and a sign-in, or, signed
+    /// in, their library and a sign-out. Songs play from TIDAL or YouTube Music.
+    fn spotify_item(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::source::spotify;
+        match spotify::account() {
+            Some(account) => self.item(
+                "Spotify",
+                Some(format!(
+                    "Signed in{}. Your liked songs, playlists and followed artists, and Spotify search; each song plays from {}.",
+                    if account.name.is_empty() { String::new() } else { format!(" as {}", account.name) },
+                    if crate::source::tidal::signed_in() { "TIDAL when it has it, otherwise YouTube Music" } else { "YouTube Music" },
+                )),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(
+                        Button::new("spotify-library")
+                            .ghost()
+                            .small()
+                            .label("Open library")
+                            .on_click(cx.listener(|this, _, _, cx| this.open_remote("spotify-library".into(), cx))),
+                    )
+                    .child(
+                        Button::new("spotify-sign-out")
+                            .ghost()
+                            .small()
+                            .label("Sign out")
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                match spotify::sign_out() {
+                                    Ok(()) => this.status = "Signed out of Spotify.".into(),
+                                    Err(e) => this.status = e.to_string(),
+                                }
+                                if this.source == spotify::SOURCE {
+                                    this.source = crate::provider::MUSIC.into();
+                                    this.settings.music_source = this.source.clone();
+                                    this.save();
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+            None => self.item(
+                "Spotify",
+                Some(format!(
+                    "Your library and search from Spotify. Create an app at developer.spotify.com, add {} as its redirect URI and enter its client ID here; Rillune ships none. Spotify's own audio is never played: songs play from TIDAL or YouTube Music.",
+                    spotify::REDIRECT
+                )),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .child(div().w(px(220.)).child(Input::new(&self.spotify_input)))
+                    .child(
+                        Button::new("spotify-sign-in")
+                            .ghost()
+                            .small()
+                            .label(if self.spotify_busy { "Waiting for the browser" } else { "Sign in" })
+                            .disabled(self.spotify_busy)
+                            .on_click(cx.listener(|this, _, _, cx| {
+                                let id = this.spotify_input.read(cx).value().trim().to_string();
+                                this.settings.spotify_client = id.clone();
+                                this.save();
+                                match spotify::begin(&id) {
+                                    Ok(login) => {
+                                        cx.open_url(&login.url);
+                                        this.spotify_busy = true;
+                                        this.spotify_version = this.spotify_worker.submit(login);
+                                        this.status = "Finish signing in to Spotify in your browser.".into();
+                                        this.wake(cx);
+                                    }
+                                    Err(e) => this.say(e.to_string(), ToastKind::Error, cx),
+                                }
+                                cx.notify();
+                            })),
+                    )
+                    .into_any_element(),
+            ),
+        }
+    }
     fn connections(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let tools = self.tool_status_text();
         let folder = self.download_folder().display().to_string();
@@ -1263,6 +1552,7 @@ impl PlayerApp {
                             .into_any_element()
                     },
                 ),
+                self.spotify_item(cx),
                 self.item(
                     "TIDAL quality",
                     Some("Max streams up to 24-bit FLAC where TIDAL has it, and uses the most data.".into()),
@@ -1297,14 +1587,12 @@ impl PlayerApp {
                 ),
             ],
         );
-        const PLAIN: [(&str, &str); 3] = [
+        const PLAIN: [(&str, &str); 2] = [
             (crate::provider::MUSIC, crate::provider::MUSIC),
-            ("YouTube", "YouTube"),
             ("SoundCloud", "SoundCloud"),
         ];
-        const WITH_TIDAL: [(&str, &str); 4] = [
+        const WITH_TIDAL: [(&str, &str); 3] = [
             (crate::provider::MUSIC, crate::provider::MUSIC),
-            ("YouTube", "YouTube"),
             ("SoundCloud", "SoundCloud"),
             (crate::source::tidal::SOURCE, crate::source::tidal::SOURCE),
         ];
@@ -1403,7 +1691,7 @@ impl PlayerApp {
                         .gap(px(8.))
                         .child(
                             div()
-                                .text_size(px(crate::theme::SETTING_HINT))
+                                .text_size(desktop::fs(crate::theme::SETTING_HINT))
                                 .text_color(self.outline())
                                 .child(self.download_text()),
                         )
@@ -1531,13 +1819,13 @@ impl PlayerApp {
                                     div()
                                         .w(px(120.))
                                         .flex_none()
-                                        .text_size(px(crate::theme::SETTING_LABEL))
+                                        .text_size(desktop::fs(crate::theme::SETTING_LABEL))
                                         .font_weight(FontWeight::MEDIUM)
                                         .child(key.to_owned()),
                                 )
                                 .child(
                                     div()
-                                        .text_size(px(crate::theme::SETTING_HINT))
+                                        .text_size(desktop::fs(crate::theme::SETTING_HINT))
                                         .text_color(self.muted())
                                         .child(what.to_owned()),
                                 )
@@ -1667,7 +1955,7 @@ impl PlayerApp {
             )
             .child(
                 div()
-                    .text_size(px(12.))
+                    .text_size(desktop::fs(12.))
                     .font_weight(FontWeight::SEMIBOLD)
                     .text_color(rgb(p.foreground))
                     .truncate()

@@ -77,3 +77,13 @@ the whole view holding it, on every frame drawn for any reason. With the lyrics 
 drawing 30 frames a second, the player redrew 30 times a second with it (10-18 % of a
 core). The input now notifies only when its bounds, cursor, selection, scroll size or
 scroll offset changed. Remove the `[patch.crates-io]` entry when upstream does the same.
+
+## fontconfig linked, not loaded at runtime (`Cargo.toml`, Linux)
+
+Upstream builds font-kit with `source-fontconfig-dlopen`, which turns on the
+`dlopen` feature of `yeslogic-fontconfig-sys`. Slint's text stack (`fontique`)
+calls fontconfig's functions directly, and Cargo merges the two settings into one,
+so with `dlopen` on, fontique no longer finds the functions and the Linux build
+fails. font-kit uses `source-fontconfig` here instead: fontconfig is linked like
+any other system library (every Linux desktop has it; building needs
+`libfontconfig-dev`).

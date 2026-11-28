@@ -7,10 +7,11 @@ impl PlayerApp {
     pub(super) fn header(&self, cx: &mut Context<Self>) -> AnyElement {
         // The brand block holds the width of the sidebar below it, which is how
         // Riff's `.titlebar .app-logo` lines up with `.sidebar`.
-        let column = if self.expanded_sidebar() {
+        // On the right, the sidebar leaves the brand block a width of its own.
+        let column = if self.desktop.sidebar_right() {
             crate::theme::DRAWER
         } else {
-            crate::theme::RAIL
+            self.sidebar_width()
         };
         // The bar packs its gaps tighter before it would rather push the window buttons
         // off the screen than lose them.
@@ -32,6 +33,7 @@ impl PlayerApp {
                     .min_w_0()
                     .flex()
                     .items_center()
+                    .when(column < 150., |brand| brand.justify_center())
                     .gap_3()
                     // Windows moves a window by its caption, which this marks; Linux needs the
                     // explicit request.
@@ -54,26 +56,27 @@ impl PlayerApp {
                             .justify_center()
                             .child(icon("brand").size(px(22.)).text_color(self.on_accent())),
                     )
-                    .child(
+                    // The collapsed rail leaves room for the mark alone.
+                    .when(column >= 150., |brand| brand.child(
                         div()
                             .flex()
                             .flex_col()
                             .min_w_0()
                             .child(
                                 div()
-                                    .text_size(px(crate::theme::TRACK_TITLE))
+                                    .text_size(desktop::fs(crate::theme::TRACK_TITLE))
                                     .font_weight(FontWeight::SEMIBOLD)
                                     .truncate()
                                     .child("Rillune"),
                             )
                             .child(
                                 div()
-                                    .text_size(px(crate::theme::CHIP))
+                                    .text_size(desktop::fs(crate::theme::CHIP))
                                     .text_color(self.muted())
                                     .truncate()
                                     .child("by apisalam"),
                             ),
-                    ),
+                    )),
             )
             .child(
                 div()
@@ -193,19 +196,8 @@ impl PlayerApp {
                     .flex_shrink_0()
                     .flex()
                     .gap(px(gap))
-                    .child(
-                        // Connections live in one place, the Settings tab of that name;
-                        // this button opens it there and closes it again.
-                        button("connections", "Connections", IconName::Globe).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                let showing = this.settings_open && this.settings_tab == 3;
-                                this.settings_open = !showing;
-                                this.settings_tab = 3;
-                                this.suggestions = false;
-                                cx.notify();
-                            }),
-                        ),
-                    )
+                    // Connections are reached from Settings; the top bar keeps only the
+                    // window's own buttons.
                     .child(
                         button("min", "Minimize", IconName::WindowMinimize).on_click(cx.listener(
                             |this, _, window, _| {
@@ -304,410 +296,6 @@ impl PlayerApp {
     pub(super) fn expanded_sidebar(&self) -> bool {
         self.settings.mode != "Classic" && self.settings.sidebar_expanded
     }
-    pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
-        let drawer = self.expanded_sidebar();
-        let mut side = div()
-            .w(px(if drawer {
-                crate::theme::DRAWER
-            } else {
-                crate::theme::RAIL
-            }))
-            .h_full()
-            .flex()
-            .flex_col()
-            .flex_shrink_0()
-            .rounded(px(crate::theme::RADIUS_EXTRA_LARGE))
-            .bg(self.panel())
-            .when(drawer, |rail| {
-                rail.pt(px(crate::theme::SIDEBAR_PADDING))
-                    .px(px(crate::theme::SIDEBAR_PADDING))
-                    .pb(px(10.))
-                    .gap(px(crate::theme::SIDEBAR_GAP))
-            })
-            .when(!drawer, |rail| {
-                rail.py(px(crate::theme::RAIL_PADDING))
-                    .gap(px(crate::theme::RAIL_GAP))
-                    .items_center()
-            });
-        for (id, label, glyph, page) in [
-            ("nav-home", "Home", "home", Page::Home),
-            ("nav-library", "Library", "library", Page::Library),
-            ("nav-liked", "Liked songs", "liked", Page::Liked),
-            ("nav-history", "Recently played", "history", Page::History),
-            ("nav-queue", "Queue", "queue", Page::Queue),
-        ] {
-            side = side.child(self.nav_row(id, label, glyph, page, drawer, cx));
-        }
-        if drawer {
-            side = side.child(self.playlist_header(cx));
-            side = side.child(
-                self.scrolled(
-                    div()
-                        .id("sidebar-playlists")
-                        .w_full()
-                        .flex_1()
-                        .min_h_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .overflow_y_scroll()
-                        .track_scroll(&self.scroll_sidebar)
-                        .children(
-                            self.playlists
-                                .iter()
-                                .map(|(id, name)| self.playlist_row(*id, name, cx)),
-                        )
-                        .when(self.playlists.is_empty(), |list| {
-                            list.child(
-                                div()
-                                    .px(px(12.))
-                                    .py(px(10.))
-                                    .text_size(px(12.5))
-                                    .line_height(px(18.))
-                                    .text_color(self.muted().opacity(0.8))
-                                    .child("No playlists yet. Press + to start one, or bring one in from Spotify, Deezer, Apple Music, TIDAL or a file."),
-                            )
-                        }),
-                    &self.scroll_sidebar,
-                ),
-            );
-        } else {
-            // `.rail-divider` then the `.rail-action-group` of 44 pixel squares
-            // on `surface-container-high`.
-            side = side
-                .child(
-                    div()
-                        .w(px(crate::theme::RAIL_DIVIDER))
-                        .h(px(1.))
-                        .my(px(4.))
-                        .bg(self.raised()),
-                )
-                .child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .items_center()
-                        .gap(px(8.))
-                        .child(self.square_button(
-                            "add-files",
-                            "Add music",
-                            "import",
-                            crate::theme::RAIL_ACTION,
-                            true,
-                            cx,
-                        ))
-                        .child(self.square_button(
-                            "add-folder",
-                            "Import folder",
-                            "files",
-                            crate::theme::RAIL_ACTION,
-                            true,
-                            cx,
-                        )),
-                );
-        }
-        // `.sidebar-bottom-spacer` then `.sb-bottom-icon-bar`.
-        side = side.child(div().flex_1().flex_shrink_0().min_h(px(8.)));
-        if drawer {
-            // Three labelled buttons share 296 pixels. The icon, the gap and the padding
-            // left the word "Settings" about half the room it needs, and it was cut. The
-            // two import actions become icon squares — which is what they already are in
-            // the collapsed sidebar — and Settings keeps a row of its own, at full width,
-            // with its name spelled out.
-            side = side.child(
-                div()
-                    .w_full()
-                    .flex()
-                    .flex_col()
-                    .gap(px(6.))
-                    .child(
-                        // A 44 pixel row holding 40 pixel buttons, as Riff measures
-                        // `.sb-bottom-icon-bar`.
-                        div()
-                            .w_full()
-                            .h(px(crate::theme::BOTTOM_BAR_H))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .child(self.square_button(
-                                "add-files",
-                                "Add music",
-                                "import",
-                                40.,
-                                true,
-                                cx,
-                            ))
-                            .child(self.square_button(
-                                "add-folder",
-                                "Import folder",
-                                "files",
-                                40.,
-                                true,
-                                cx,
-                            )),
-                    )
-                    .child(self.square_button("settings", "Settings", "settings", 40., false, cx)),
-            );
-        } else {
-            side = side.child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .items_center()
-                    .gap(px(crate::theme::RAIL_GAP))
-                    .child(self.square_button("settings", "Settings", "settings", 40., false, cx))
-                    .child(self.square_button("add-files", "Add music", "import", 40., false, cx))
-                    .child(self.square_button(
-                        "add-folder",
-                        "Import folder",
-                        "files",
-                        40.,
-                        false,
-                        cx,
-                    )),
-            );
-        }
-        side.into_any_element()
-    }
-    /// `.nav-item` is a 48 pixel circle with a 24 pixel glyph in the rail and a
-    /// full width row in the drawer. The active item sits on `primary` in the
-    /// rail and on `primary-container` in the drawer, and every inactive item
-    /// takes the 8% `on-surface` state layer on hover and 12% while pressed.
-    fn nav_row(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        glyph: &'static str,
-        page: Page,
-        drawer: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let selected = self.page == page;
-        let state = self.foreground();
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .when(drawer, |row| {
-                row.w_full()
-                    .h(px(crate::theme::NAV_ITEM))
-                    .gap_3()
-                    .px(px(12.))
-                    .rounded(px(crate::theme::RADIUS_MEDIUM))
-            })
-            .when(!drawer, |row| {
-                row.size(px(crate::theme::NAV_ITEM))
-                    .justify_center()
-                    .rounded_full()
-            })
-            .when(selected, |row| {
-                row.bg(if drawer {
-                    self.accent_container()
-                } else {
-                    self.accent()
-                })
-            })
-            .when(!selected, |row| {
-                row.hover(|style| style.bg(state.opacity(crate::theme::HOVER_STATE)))
-                    .active(|style| style.bg(state.opacity(crate::theme::PRESSED_STATE)))
-            })
-            .child(
-                icon(glyph)
-                    .size(px(crate::theme::NAV_ICON))
-                    .text_color(self.nav_foreground(selected, drawer)),
-            )
-            .when(drawer, |row| {
-                row.child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .text_size(px(crate::theme::TRACK_TITLE))
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .text_color(self.nav_foreground(selected, drawer))
-                        .child(label),
-                )
-            })
-            .on_click(cx.listener(move |this, _, _, cx| this.navigate(page.clone(), cx)))
-            .into_any_element()
-    }
-    /// The glyph and label colour for a nav row: `on-primary` on the rail's
-    /// filled circle, `on-primary-container` on a selected drawer row, and
-    /// `on-surface` or `on-surface-variant` when it is idle.
-    fn nav_foreground(&self, selected: bool, drawer: bool) -> Hsla {
-        match (selected, drawer) {
-            (true, true) => self.on_accent_container(),
-            (true, false) => self.on_accent(),
-            (false, true) => self.foreground(),
-            (false, false) => self.muted(),
-        }
-    }
-    /// The Playlists header in the drawer: label, count and the create action.
-    fn playlist_header(&self, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .w_full()
-            .flex()
-            .items_center()
-            .justify_between()
-            .pt(px(6.))
-            .text_size(px(crate::theme::CHIP))
-            .font_weight(FontWeight::MEDIUM)
-            .text_color(self.muted())
-            .child("Playlists")
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap_2()
-                    .child(
-                        div()
-                            .text_size(px(crate::theme::CHIP))
-                            .text_color(self.muted())
-                            .child(self.playlists.len().to_string()),
-                    )
-                    .child(
-                        button("playlist-add", "New playlist", IconName::Plus).on_click(
-                            cx.listener(|this, _, window, cx| {
-                                this.open_playlist_modal(None, window, cx)
-                            }),
-                        ),
-                    ),
-            )
-            .into_any_element()
-    }
-    fn playlist_row(&self, id: i64, name: &str, cx: &mut Context<Self>) -> AnyElement {
-        let selected = self.page == Page::Playlist(id);
-        let state = self.foreground();
-        let owner = cx.entity().clone();
-        let naming = name.to_string();
-        div()
-            .id(("playlist", id as usize))
-            .w_full()
-            .h(px(40.))
-            .flex()
-            .items_center()
-            .gap_3()
-            .px(px(12.))
-            .rounded(px(crate::theme::RADIUS_MEDIUM))
-            .when(selected, |row| row.bg(self.accent_container()))
-            .when(!selected, |row| {
-                row.hover(|style| style.bg(state.opacity(crate::theme::HOVER_STATE)))
-                    .active(|style| style.bg(state.opacity(crate::theme::PRESSED_STATE)))
-            })
-            .child(
-                icon("playlists")
-                    .size(px(20.))
-                    .text_color(self.nav_foreground(selected, true)),
-            )
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .text_size(px(crate::theme::META))
-                    .truncate()
-                    .text_color(self.nav_foreground(selected, true))
-                    .child(name.to_string()),
-            )
-            .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Playlist(id), cx)))
-            // A playlist a listener made is theirs to rename or take away, and the way
-            // to ask in a list this crowded is to right click it.
-            .context_menu(move |menu: PopupMenu, _, _| {
-                let mut menu = menu.min_w(px(crate::theme::ROW_MENU_WIDTH));
-                let naming = naming.clone();
-                let owner = owner.clone();
-                let rename_owner = owner.clone();
-                menu = menu.item(PopupMenuItem::new(format!("Rename {naming}")).on_click(
-                    move |_, window, cx| {
-                        rename_owner.update(cx, |this, cx| {
-                            this.open_playlist_modal(Some(id), window, cx)
-                        });
-                    },
-                ));
-                menu = menu.item(PopupMenuItem::new("Delete playlist").on_click(
-                    move |_, _, cx| {
-                        owner.update(cx, |this, cx| this.delete_playlist(id, cx));
-                    },
-                ));
-                menu
-            })
-            .into_any_element()
-    }
-    /// `.sb-bottom-icon-btn` is 40 pixels tall at radius 12, turns into a pill
-    /// at radius 20 filled with `primary` when it is selected, and only carries
-    /// The shared shape behind `.rail-icon-btn` (a 44 pixel square on
-    /// `surface-container-high`) and the bottom bar buttons.
-    fn square_button(
-        &self,
-        id: &'static str,
-        label: &'static str,
-        glyph: &'static str,
-        height: f32,
-        filled: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let drawer = self.expanded_sidebar();
-        let selected = id == "settings" && self.settings_open;
-        let state = self.foreground();
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .justify_center()
-            .gap_2()
-            .h(px(height))
-            .w_full()
-            .min_w_0()
-            .when(!drawer, |cell| cell.w(px(height)))
-            .rounded(px(if selected && !filled {
-                crate::theme::BOTTOM_BAR_RADIUS
-            } else {
-                crate::theme::RADIUS_MEDIUM
-            }))
-            .bg(if selected {
-                self.accent()
-            } else if filled {
-                self.raised()
-            } else {
-                self.panel()
-            })
-            .when(!selected, |cell| {
-                cell.hover(|style| style.bg(state.opacity(crate::theme::BOTTOM_BAR_HOVER)))
-                    .active(|style| style.bg(state.opacity(crate::theme::PRESSED_STATE)))
-            })
-            .child(
-                icon(glyph)
-                    .size(px(if filled { 20. } else { 22. }))
-                    .text_color(if selected {
-                        self.on_accent()
-                    } else {
-                        self.muted()
-                    }),
-            )
-            .when(drawer && !filled, |cell| {
-                cell.child(
-                    div()
-                        .text_size(px(crate::theme::META))
-                        .font_weight(FontWeight::MEDIUM)
-                        .truncate()
-                        .text_color(if selected {
-                            self.on_accent()
-                        } else {
-                            self.foreground()
-                        })
-                        .child(label),
-                )
-            })
-            .on_click(cx.listener(move |this, _, _, cx| match id {
-                "settings" => {
-                    this.settings_open = true;
-                    cx.notify();
-                }
-                "add-files" => this.pick_files(cx),
-                "add-folder" => this.pick_folder(cx),
-                _ => {}
-            }))
-            .into_any_element()
-    }
     /// The audio picker behind Add music.
     pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
         if let Some(paths) = rfd::FileDialog::new()
@@ -798,7 +386,7 @@ impl PlayerApp {
                     .flex()
                     .justify_center()
                     .flex_shrink_0()
-                    .text_size(px(crate::theme::ROW_INDEX))
+                    .text_size(desktop::fs(crate::theme::ROW_INDEX))
                     .text_color(if active {
                         self.accent()
                     } else {
@@ -845,7 +433,7 @@ impl PlayerApp {
                     }))
                     .child(
                         div()
-                            .text_size(px(self.look().list_text))
+                            .text_size(desktop::fs(self.look().list_text))
                             .font_weight(FontWeight::MEDIUM)
                             .truncate()
                             .text_color(if active {
@@ -857,13 +445,25 @@ impl PlayerApp {
                     )
                     .child(
                         div()
-                            .text_size(px(self.row_second_line()))
+                            .text_size(desktop::fs(self.row_second_line()))
                             .text_color(self.muted())
                             .truncate()
-                            .child(if track.artist.is_empty() {
-                                track.source.clone()
-                            } else {
-                                track.artist.clone()
+                            .child({
+                                let who = if track.artist.is_empty() {
+                                    track.source.clone()
+                                } else {
+                                    track.artist.clone()
+                                };
+                                // A song found on one service and played from another says
+                                // where it really plays from.
+                                let provenance = track.provenance();
+                                let who = if provenance.is_empty() { who } else { format!("{who} · {provenance}") };
+                                // Smart Shuffle's picks say so, the way Spotify marks them.
+                                if queue && self.state.queue.is_suggested(&track.id) {
+                                    format!("Recommended · {who}")
+                                } else {
+                                    who
+                                }
                             }),
                     ),
             )
@@ -873,7 +473,7 @@ impl PlayerApp {
                     div()
                         .flex_shrink_0()
                         .max_w(px(crate::theme::ROW_TECH_MAX_WIDTH))
-                        .text_size(px(crate::theme::ROW_TECH_TEXT))
+                        .text_size(desktop::fs(crate::theme::ROW_TECH_TEXT))
                         .text_color(self.outline())
                         .truncate()
                         .child(crate::theme::technical(
@@ -887,7 +487,7 @@ impl PlayerApp {
             .child(
                 div()
                     .flex_shrink_0()
-                    .text_size(px(crate::theme::ROW_DURATION))
+                    .text_size(desktop::fs(crate::theme::ROW_DURATION))
                     .text_color(self.outline())
                     // A length the service did not give is left blank rather than
                     // shown as a zero that looks like a broken song.
@@ -1067,13 +667,15 @@ impl PlayerApp {
     /// copy whenever it is sharp enough at this screen's density. A 640 pixel cover
     /// is 1.6 MB once decoded; the small one is about a tenth of that.
     pub(super) fn cover_file(&self, cover: PathBuf, size: f32) -> PathBuf {
+        let mut cover = cover;
         if size * self.scale.max(1.) <= crate::theme::COVER_SMALL as f32 {
             let small = crate::library::small_cover(&cover);
             if small.is_file() {
-                return small;
+                cover = small;
             }
         }
-        cover
+        // Every frame a cover is drawn in is square, so the square copy is drawn.
+        self.squares.get(&cover)
     }
     /// Riff ties a cover's corner to where it sits: 12 pixels in a row, 16 in
     /// the now playing panel. An empty cover is never tinted; it is a flat
@@ -1098,13 +700,15 @@ impl PlayerApp {
         // is the largest thing a library puts in memory, and nobody can see the extra
         // pixels.
         let path = path.map(|cover| self.cover_file(cover, size));
+        let radius = radius.min(size / 2.);
         if let Some(path) = path.filter(|p| p.is_file()) {
             div()
                 .size(px(size))
                 .flex_shrink_0()
                 .rounded(px(radius))
                 .overflow_hidden()
-                .child(img(path).size_full().object_fit(ObjectFit::Cover))
+                // The picture carries the corner itself: a clip is a rectangle.
+                .child(img(path).size_full().rounded(px(radius)).object_fit(ObjectFit::Cover))
                 .into_any_element()
         } else {
             div()
@@ -1144,7 +748,7 @@ impl Render for RowDrag {
             .rounded(px(crate::theme::RADIUS_MEDIUM))
             .bg(black().opacity(0.6))
             .text_color(white())
-            .text_size(px(crate::theme::ROW_INDEX))
+            .text_size(desktop::fs(crate::theme::ROW_INDEX))
             .child((self.index + 1).to_string())
     }
 }

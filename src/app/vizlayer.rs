@@ -40,6 +40,8 @@ pub struct VizTarget {
     /// window redrawing.
     pub mark: Option<Bounds<Pixels>>,
     pub mark_ink: Option<Hsla>,
+    /// Where to draw a peak meter, beside the spectrum.
+    pub meter: Option<Bounds<Pixels>>,
 }
 
 pub type SharedTarget = Rc<RefCell<VizTarget>>;
@@ -52,6 +54,8 @@ pub struct VizLayer {
     windows: u64,
     task: Option<Task<()>>,
     quiet: u32,
+    /// The meter's held peak, which falls slowly after the level drops.
+    held: f32,
 }
 
 impl VizLayer {
@@ -64,6 +68,7 @@ impl VizLayer {
             windows: 0,
             task: None,
             quiet: 0,
+            held: 0.,
         }
     }
 
@@ -290,7 +295,52 @@ impl Render for VizLayer {
                 }
             });
         }
-        div().child(row).children(mark).into_any_element()
+        let meter = target.meter.map(|m| {
+            let peak = self.bars.iter().copied().fold(0., f32::max).clamp(0., 1.);
+            let mean = (self.bars.iter().sum::<f32>() / count).clamp(0., 1.);
+            self.held = if peak >= self.held { peak } else { (self.held - 0.012).max(peak) };
+            let width = f32::from(m.size.width);
+            let line = |level: f32, held: Option<f32>| {
+                let colour = if level > 0.9 {
+                    rgb(0xff3b30)
+                } else if level > 0.7 {
+                    rgb(0xffd60a)
+                } else {
+                    rgb(0x00d82a)
+                };
+                div()
+                    .relative()
+                    .w(px(width))
+                    .h(px(6.))
+                    .rounded(px(1.))
+                    .bg(gpui::white().opacity(0.08))
+                    .child(div().absolute().left_0().top_0().h_full().w(px(width * level)).rounded(px(1.)).bg(colour))
+                    .when_some(held, |bar, held| {
+                        bar.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left(px((width * held - 2.).max(0.)))
+                                .w(px(2.))
+                                .h_full()
+                                .bg(gpui::white().opacity(0.85)),
+                        )
+                    })
+            };
+            div()
+                .absolute()
+                .left(m.origin.x)
+                .top(m.origin.y)
+                .w(m.size.width)
+                .h(m.size.height)
+                .flex()
+                .flex_col()
+                .justify_center()
+                .gap(px(4.))
+                .child(line(peak, Some(self.held)))
+                .child(line(mean, None))
+        });
+        div().child(row).children(mark).children(meter).into_any_element()
     }
 }
 
