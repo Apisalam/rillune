@@ -27,6 +27,8 @@ $root = Split-Path -Parent $PSScriptRoot
 $Private = @('evidence', 'reference/riff-src', 'home_ref.png')
 
 function Invoke-Git {
+    # Git writes progress to stderr; only its exit code says whether it worked.
+    $ErrorActionPreference = 'Continue'
     $output = & git @args
     if ($LASTEXITCODE -ne 0) { throw "git $($args -join ' ') failed" }
     $output

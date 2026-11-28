@@ -35,20 +35,26 @@ try {
     Write-Output "staged Rillune.exe $version from $exe"
 
     if (-not $Iscc) {
-        $candidates = @(
+        # @( ) keeps a single match a list: indexing a lone string gives its first letter.
+        $candidates = @(@(
             (Get-Command iscc.exe -ErrorAction SilentlyContinue).Source,
             "$env:LOCALAPPDATA\Programs\Inno Setup 6\ISCC.exe",
             "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe",
             "$env:ProgramFiles\Inno Setup 6\ISCC.exe"
-        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) }
+        ) | Where-Object { $_ -and (Test-Path -LiteralPath $_) })
         if (-not $candidates) {
             throw 'Inno Setup 6 was not found. Install it (winget install JRSoftware.InnoSetup) and run this again, or pass -Iscc with the path to ISCC.exe.'
         }
         $Iscc = $candidates[0]
     }
+    if (-not (Test-Path -LiteralPath $Iscc -PathType Leaf)) { throw "ISCC.exe is not at $Iscc" }
+    # An installer left from an earlier run must not pass for this one.
+    $setup = Join-Path $dist "Rillune Setup $version.exe"
+    Remove-Item -LiteralPath $setup, "$setup.sha256" -ErrorAction SilentlyContinue
+    # ISCC, like cargo, is judged by its exit code, not by what it writes to stderr.
+    $ErrorActionPreference = 'Continue'
     & $Iscc "/DMyAppVersion=$version" (Join-Path $root 'packaging\Rillune.iss')
     if ($LASTEXITCODE -ne 0) { throw 'the installer did not compile' }
-    $setup = Join-Path $dist "Rillune Setup $version.exe"
     if (-not (Test-Path -LiteralPath $setup)) { throw "Inno Setup reported success but $setup is not there" }
     Write-Output "wrote $setup"
 } finally {
