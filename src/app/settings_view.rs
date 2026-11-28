@@ -2,29 +2,12 @@ use super::*;
 
 /// Riff's settings nav is a fixed column of categories. These are the ones
 /// Rillune can actually fill, in the order they appear.
-/// One line under each tab's name: what lives there.
-const TAB_NOTES: [&str; 6] = [
-    "Skin, colour and the bars",
-    "Layout, motion and the sidebar",
-    "Output, sound, sleep and lyrics",
-    "Services, sign-ins and tools",
-    "Every key the player answers",
-    "Version, licence and tools",
-];
-const TABS: [&str; 6] = [
-    "Appearance",
-    "Interface",
-    "Playback",
-    "Connections",
-    "Keyboard",
-    "About",
-];
+const TABS: [&str; 5] = ["Look", "Sound", "Music and services", "Shortcuts", "About"];
 // The stacked nav row is measured against the number of categories, so the list
 // and the measurement may never drift apart.
 const _: () = assert!(TABS.len() == crate::theme::SETTINGS_TABS);
-const NAV_GLYPHS: [&str; 6] = [
+const NAV_GLYPHS: [&str; 5] = [
     "palette",
-    "layout",
     "headphones",
     "link",
     "keyboard",
@@ -60,10 +43,10 @@ impl PlayerApp {
                 "settings-card",
                 div()
                     .relative()
-                    .w(px(crate::theme::SETTINGS_WIDTH))
+                    .w(px(1240.))
                     .max_w(relative(crate::theme::SETTINGS_WIDTH_VIEWPORT))
-                    .h(px(crate::theme::SETTINGS_HEIGHT))
-                    .max_h(relative(crate::theme::SETTINGS_HEIGHT_VIEWPORT))
+                    .h(px(900.))
+                    .max_h(relative(0.94))
                     .child(self.settings_card(cx)),
                 16.,
             ))
@@ -136,28 +119,7 @@ impl PlayerApp {
                         .gap(px(10.))
                         .px(px(8.))
                         .pb(px(14.))
-                        .child(
-                            div()
-                                .size(px(34.))
-                                .rounded(px(10.))
-                                .flex()
-                                .items_center()
-                                .justify_center()
-                                .bg(self.accent())
-                                .child(icon("settings").size(px(18.)).text_color(self.on_accent())),
-                        )
-                        .child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .child(div().text_size(desktop::fs(17.)).font_weight(FontWeight::BOLD).child("Settings"))
-                                .child(
-                                    div()
-                                        .text_size(desktop::fs(11.5))
-                                        .text_color(self.muted())
-                                        .child("Make Rillune yours"),
-                                ),
-                        ),
+                        .child(div().text_size(desktop::fs(26.)).font_weight(FontWeight::BOLD).child("Settings")),
                 )
             })
             .child(
@@ -189,11 +151,10 @@ impl PlayerApp {
             .map_or(0, |(index, _)| *index);
         for (index, label) in shown {
             let selected = index == tab;
-            let note = TAB_NOTES[index];
             nav = nav.child(
                 div()
                     .id(("settings-tab", index))
-                    .h(px(if stacked { crate::theme::SETTINGS_NAV_ITEM } else { 54. }))
+                    .h(px(crate::theme::SETTINGS_NAV_ITEM))
                     .when(!stacked, |line| {
                         line.w_full().px(px(crate::theme::SETTINGS_NAV_PADDING))
                     })
@@ -220,53 +181,20 @@ impl PlayerApp {
                                 .text_color(self.foreground())
                         })
                     })
-                    .child(
-                        div()
-                            .size(px(30.))
-                            .flex_none()
-                            .rounded(px(9.))
-                            .flex()
-                            .items_center()
-                            .justify_center()
-                            .when(selected, |b| b.bg(self.accent()))
-                            .child(icon(NAV_GLYPHS[index]).size(px(crate::theme::SETTINGS_NAV_ICON)).text_color(
-                                if selected { self.on_accent() } else { self.muted() },
-                            )),
-                    )
+                    .child(icon(NAV_GLYPHS[index]).size(px(crate::theme::SETTINGS_NAV_ICON)).text_color(
+                        if selected { self.on_accent_container() } else { self.muted() },
+                    ))
                     // Riff hides the words in the stacked row and leaves a label
                     // only on the chosen pill: `.settings-nav-btn span { display:
                     // none }` and `.active span { display: inline }`.
                     .when(stacked && selected, |line| line.child(label.to_owned()))
-                    .when(!stacked, |line| {
-                        line.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(div().truncate().font_weight(FontWeight::SEMIBOLD).child(label.to_owned()))
-                                .child(
-                                    div()
-                                        .truncate()
-                                        .text_size(desktop::fs(11.5))
-                                        .font_weight(FontWeight::NORMAL)
-                                        .text_color(if selected { self.on_accent_container().opacity(0.75) } else { self.muted().opacity(0.8) })
-                                        .child(note),
-                                ),
-                        )
-                    })
+                    .when(!stacked, |line| line.child(div().truncate().child(label.to_owned())))
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.settings_tab = index;
+                        this.settings_more = false;
+                        this.scroll_settings.set_offset(point(px(0.), px(0.)));
                         cx.notify();
                     })),
-            );
-        }
-        if !stacked {
-            nav = nav.child(div().flex_1()).child(
-                div()
-                    .px(px(10.))
-                    .text_size(desktop::fs(11.))
-                    .text_color(self.muted().opacity(0.7))
-                    .child(format!("Rillune {} · by apisalam", env!("CARGO_PKG_VERSION"))),
             );
         }
         nav.into_any_element()
@@ -289,22 +217,11 @@ impl PlayerApp {
             .flex_col()
             .gap(px(crate::theme::SETTINGS_SECTIONS_GAP));
         let tab = self.settings_tab.min(TABS.len() - 1);
-        // Each tab opens with its own name and what it holds.
-        let pane = pane.child(
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(4.))
-                .pb(px(4.))
-                .child(div().text_size(desktop::fs(26.)).font_weight(FontWeight::BOLD).child(TABS[tab]))
-                .child(div().text_size(desktop::fs(13.5)).text_color(self.muted()).child(TAB_NOTES[tab])),
-        );
         let body = match self.settings_tab {
             0 => self.appearance(pane, cx),
-            1 => self.interface(pane, cx),
-            2 => self.playback(pane, cx),
-            3 => self.connections(pane, cx),
-            4 => self.keyboard(pane, cx),
+            1 => self.playback(pane, cx),
+            2 => self.connections(pane, cx),
+            3 => self.keyboard(pane, cx),
             _ => self.about(pane, cx),
         };
         // Switching tabs lifts the new page into place, like any other page.
@@ -314,82 +231,177 @@ impl PlayerApp {
             body.into_any_element()
         }
     }
-    /// `.settings-section` is a 12 pixel column under a 13.6 pixel label in
-    /// `on-surface-variant` at 70%.
+    /// A group: its name, when it has one, over one card whose rows are parted by a
+    /// hairline.
     fn section(&self, pane: Stateful<Div>, title: &str, rows: Vec<AnyElement>) -> Stateful<Div> {
+        let line = self.hairline().opacity(0.5);
+        let card = div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .overflow_hidden()
+            .rounded(px(self.radius(crate::theme::SETTING_ITEM_RADIUS)))
+            .bg(self.panel())
+            .children(rows.into_iter().enumerate().map(|(i, row)| {
+                div().w_full().when(i > 0, |r| r.border_t_1().border_color(line)).child(row)
+            }));
+        self.bare_section(pane, title, card.into_any_element())
+    }
+    /// A group whose contents are not rows.
+    fn bare_section(&self, pane: Stateful<Div>, title: &str, body: AnyElement) -> Stateful<Div> {
         pane.child(
             div()
                 .flex()
                 .flex_col()
-                .gap(px(crate::theme::SETTINGS_SECTION_GAP))
-                .child(
-                    div()
-                        .pt(px(6.))
-                        .text_size(desktop::fs(12.))
-                        .font_weight(FontWeight::BOLD)
-                        .text_color(self.accent())
-                        .child(title.to_uppercase()),
-                )
-                .children(rows),
+                .flex_none()
+                .gap(px(12.))
+                .when(!title.is_empty(), |s| {
+                    s.child(div().text_size(desktop::fs(17.)).font_weight(FontWeight::BOLD).child(title.to_owned()))
+                })
+                .child(body),
         )
     }
-    /// `.setting-item` is a `surface-container` card at a 16 pixel corner — 48
-    /// pixels tall padded `10px 16px` on one line, taller with `14px 18px` once
-    /// it carries a hint. Label and control share a row 14 pixels apart; the
-    /// hint is `12 × 1.1875` in `outline` at 78%.
+    /// What a listener seldom needs waits at the end of a page behind one button.
+    fn more_button(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        pane.child(
+            div().flex().flex_none().child(
+                Button::new("settings-more")
+                    .ghost()
+                    .icon(icon(if self.settings_more { "chevron-up" } else { "chevron-down" }))
+                    .label(if self.settings_more { "Fewer options" } else { "More options" })
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.settings_more = !this.settings_more;
+                        cx.notify();
+                    })),
+            ),
+        )
+    }
+    /// One setting: its name, a line about it when the name is not enough, and the
+    /// control at the row's end, under them when the row is too narrow for both.
     fn item(&self, label: &str, hint: Option<String>, control: AnyElement) -> AnyElement {
-        let tall = hint.is_some();
         div()
             .w_full()
+            .min_h(px(60.))
+            .py(px(10.))
+            .px(px(20.))
             .flex()
-            .flex_col()
-            .gap(px(crate::theme::SETTING_ITEM_GAP))
-            .rounded(px(self.radius(crate::theme::SETTING_ITEM_RADIUS)))
-            .bg(self.panel())
-            .border_1()
-            .border_color(self.hairline().opacity(0.35))
-            .hover(|item| item.bg(self.raised()).border_color(self.hairline().opacity(0.7)))
-            .when(!tall, |item| {
-                item.min_h(px(crate::theme::SETTING_ITEM_MIN))
-                    .py(px(crate::theme::SETTING_ITEM_PADDING_Y))
-                    .px(px(crate::theme::SETTING_ITEM_PADDING_X))
-            })
-            .when(tall, |item| {
-                item.py(px(crate::theme::SETTING_ITEM_TALL_PADDING_Y))
-                    .px(px(crate::theme::SETTING_ITEM_TALL_PADDING_X))
-            })
+            .flex_wrap()
+            .items_center()
+            .justify_between()
+            .gap(px(14.))
             .child(
                 div()
-                    .w_full()
+                    .flex_1()
+                    .min_w(px(220.))
                     .flex()
-                    .flex_wrap()
-                    .items_center()
-                    .justify_between()
-                    .gap(px(14.))
+                    .flex_col()
+                    .gap(px(1.))
                     .child(
-                        // A short row has a fixed height, so a label that decided to
-                        // wrap would have its second line cut off. It gets one line and
-                        // an ellipsis instead.
                         div()
-                            .min_w_0()
                             .truncate()
-                            .text_size(desktop::fs(crate::theme::SETTING_LABEL))
+                            .text_size(desktop::fs(15.))
                             .font_weight(FontWeight::MEDIUM)
                             .child(label.to_owned()),
                     )
-                    .child(control),
+                    .when_some(hint, |item, hint| {
+                        item.child(div().text_size(desktop::fs(13.)).text_color(self.muted().opacity(0.85)).child(hint))
+                    }),
             )
-            .when_some(hint, |item, hint| {
-                item.child(
-                    div()
-                        .min_w_0()
-                        .text_size(desktop::fs(crate::theme::SETTING_HINT))
-                        .line_height(desktop::fs(crate::theme::SETTING_HINT * 1.35))
-                        .text_color(self.outline().opacity(crate::theme::SETTING_HINT_ALPHA))
-                        .child(hint),
-                )
-            })
+            .child(div().max_w_full().min_w_0().child(control))
             .into_any_element()
+    }
+    /// The three designs, each drawn small.
+    fn design_cards(&self, cx: &mut Context<Self>) -> AnyElement {
+        let (dark, raised, accent) = (self.lowest(), self.raised(), self.accent());
+        let block = |c: Hsla| div().bg(c).rounded(px(5.));
+        let modern = div()
+            .size_full()
+            .flex()
+            .flex_col()
+            .gap(px(5.))
+            .child(
+                div()
+                    .flex_1()
+                    .flex()
+                    .gap(px(5.))
+                    .child(block(raised).w(px(44.)))
+                    .child(block(self.accent_container()).flex_1())
+                    .child(block(self.highest()).w(px(50.))),
+            )
+            .child(block(raised).h(px(16.)).flex().items_center().justify_center().child(div().size(px(9.)).rounded_full().bg(accent)));
+        let rows = |picked: usize| {
+            div().flex().flex_col().gap(px(4.)).p(px(6.)).children((0..8).map(move |i| {
+                div().h(px(5.)).rounded(px(1.)).bg(if i == picked { accent } else { raised })
+            }))
+        };
+        let columns = div()
+            .size_full()
+            .flex()
+            .gap(px(3.))
+            .child(rows(3).w(px(56.)))
+            .child(rows(3).flex_1())
+            .child(block(self.accent_container()).w(px(42.)).rounded_none());
+        let bars = [40., 70., 90., 62., 80., 50., 34., 58., 44., 22.];
+        let classic = div()
+            .size_full()
+            .px(px(28.))
+            .flex()
+            .flex_col()
+            .gap(px(4.))
+            .child(
+                block(hsla(0., 0., 0.03, 1.))
+                    .flex_1()
+                    .p(px(6.))
+                    .flex()
+                    .items_end()
+                    .gap(px(2.))
+                    .children(bars.into_iter().map(|h: f32| div().flex_1().h(relative(h / 100.)).bg(rgb(0x6DD58C)))),
+            )
+            .child(block(raised).h(px(15.)))
+            .child(block(raised).h(px(20.)));
+        let chosen = crate::theme::look(&self.settings.theme).name;
+        let mut row = div().flex().flex_wrap().gap(px(20.));
+        for (i, (name, label, note, art)) in [
+            ("Rillune", "Modern", "The full app", modern),
+            ("Columns", "Columns", "Your own layout", columns),
+            ("Amp", "Classic", "A small window", classic),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let on = chosen == name;
+            row = row.child(
+                div()
+                    .id(("design", i))
+                    .flex_1()
+                    .min_w(px(180.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(10.))
+                    .cursor_pointer()
+                    .child(
+                        div()
+                            .h(px(138.))
+                            .p(px(10.))
+                            .rounded(px(self.radius(16.)))
+                            .bg(dark)
+                            .border_2()
+                            .border_color(if on { accent } else { dark })
+                            .hover(|c| c.border_color(if on { accent } else { self.hairline() }))
+                            .child(art),
+                    )
+                    .child(
+                        div()
+                            .flex()
+                            .items_baseline()
+                            .gap(px(8.))
+                            .child(div().text_size(desktop::fs(15.)).font_weight(FontWeight::BOLD).child(label))
+                            .child(div().text_size(desktop::fs(13.)).text_color(self.muted()).child(note)),
+                    )
+                    .on_click(cx.listener(move |this, _, window, cx| this.choose_setting("theme", name, window, cx))),
+            );
+        }
+        row.into_any_element()
     }
     /// `.theme-mode-toggle` is a full radius pill padded 4 with a 4 pixel gap,
     /// its buttons `6px 16px` in `12 × 1.1875`; the chosen one is
@@ -705,9 +717,6 @@ impl PlayerApp {
     }
 
     fn appearance(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let accent_name = crate::theme::accent_name(&self.settings.accent)
-            .unwrap_or("Custom")
-            .to_owned();
         let mut swatches = div().flex().items_center().flex_wrap().gap(px(6.));
         for (index, (name, value)) in crate::theme::ACCENTS.into_iter().enumerate() {
             let hex = format!("#{value:06X}");
@@ -736,28 +745,10 @@ impl PlayerApp {
             });
         }
         let mut colour_rows = vec![
-                self.item(
-                    "Theme",
-                    Some(
-                        "Three designs, each with its own layout: Rillune, a compact classic \
-                         player with an LCD and a playlist editor, and a dense catalogue of columns."
-                            .into(),
-                    ),
-                    self.segmented(
-                        "theme",
-                        &[
-                            ("Rillune", "Rillune"),
-                            ("Classic", "Amp"),
-                            ("Columns", "Columns"),
-                        ],
-                        crate::theme::look(&self.settings.theme).name,
-                        cx,
-                    ),
-                ),
-                self.item("Accent", Some(accent_name), swatches.into_any_element()),
+                self.item("Accent", None, swatches.into_any_element()),
                 self.item(
                     "Custom accent",
-                    Some("Any hex colour, and the whole palette is rebuilt around it.".into()),
+                    None,
                     div()
                         .flex()
                         .items_center()
@@ -812,101 +803,90 @@ impl PlayerApp {
                     self.range(&self.brightness_slider, ["Dark", "Default", "Bright"], cx),
                 ),
             ];
-        // The classic and column skins wear their own fixed colours, so the controls
-        // that build a palette would change nothing there; they are not shown.
-        if crate::theme::skin(&self.settings.theme) != crate::theme::Skin::Rillune {
-            colour_rows.truncate(1);
-            colour_rows.push(self.item(
-                "Colours",
-                Some(
-                    "This skin keeps its own colours. Accent, palette, intensity and brightness shape the Rillune skin."
-                        .into(),
-                ),
-                div().into_any_element(),
-            ));
-        }
+        // The other two designs wear their own colours, so what builds a palette would
+        // change nothing there and is not shown.
         let rillune = crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Rillune;
-        if rillune {
-            colour_rows.insert(
-                1,
-                self.item(
-                    "Mode",
-                    Some("Dark, light, or whatever the desktop is using.".into()),
-                    self.segmented(
-                        "colormode",
-                        &[("Dark", "Dark"), ("Light", "Light"), ("System", "System")],
-                        match self.settings.color_mode.as_str() {
-                            "Light" | "System" => self.settings.color_mode.as_str(),
-                            _ => "Dark",
-                        },
-                        cx,
-                    ),
-                ),
-            );
-            // Six rows to a group: the generated-palette knobs move to their own.
-            let palette_rows = colour_rows.split_off(4);
-            let pane = self.section(pane, "Colour", colour_rows);
-            let pane = self.section(pane, "Palette", palette_rows);
-            let pane = self.section(pane, "Themes", vec![self.theme_gallery(cx), self.saved_theme_row(cx)]);
-            let pane = self.section(pane, "Your own colours", self.custom_colour_rows(cx));
-            let pane = self.section(
-                pane,
-                "Shape",
-                vec![
-                    self.item(
-                        "Corners",
-                        Some("How round cards, covers and buttons are.".into()),
-                        self.segmented(
-                            "corners",
-                            &[("Sharp", "Sharp"), ("Soft", "Soft"), ("Round", "Round")],
-                            match self.settings.corner_style.as_str() {
-                                "Sharp" | "Round" => self.settings.corner_style.as_str(),
-                                _ => "Soft",
-                            },
-                            cx,
-                        ),
-                    ),
-                    self.item(
-                        "Density",
-                        Some("How much room each song in a list gets.".into()),
-                        self.segmented(
-                            "density",
-                            &[("Compact", "Compact"), ("Comfortable", "Comfortable"), ("Spacious", "Spacious")],
-                            match self.settings.density.as_str() {
-                                "Compact" | "Spacious" => self.settings.density.as_str(),
-                                _ => "Comfortable",
-                            },
-                            cx,
-                        ),
-                    ),
-                ],
-            );
-            return self.visual_sections(pane, cx);
+        let pane = self.bare_section(pane, "Design", self.design_cards(cx));
+        if !rillune {
+            return self.look_more(pane, Vec::new(), cx);
         }
-        let pane = self.section(pane, "Colour", colour_rows);
-        self.visual_sections(pane, cx)
+        let palette_rows = colour_rows.split_off(1);
+        let pane = self.bare_section(pane, "Theme", self.theme_gallery(cx));
+        let mut rows = vec![self.item(
+            "Colour mode",
+            None,
+            self.segmented(
+                "colormode",
+                &[("Light", "Light"), ("Dark", "Dark"), ("System", "System")],
+                match self.settings.color_mode.as_str() {
+                    "Light" | "System" => self.settings.color_mode.as_str(),
+                    _ => "Dark",
+                },
+                cx,
+            ),
+        )];
+        rows.append(&mut colour_rows);
+        rows.push(self.item(
+            "Corners",
+            None,
+            self.segmented(
+                "corners",
+                &[("Sharp", "Sharp"), ("Soft", "Soft"), ("Round", "Round")],
+                match self.settings.corner_style.as_str() {
+                    "Sharp" | "Round" => self.settings.corner_style.as_str(),
+                    _ => "Soft",
+                },
+                cx,
+            ),
+        ));
+        rows.push(self.item(
+            "Text size",
+            None,
+            self.segmented(
+                "fontsize",
+                &[("Small", "Small"), ("Default", "Default"), ("Large", "Large"), ("Larger", "Larger")],
+                &self.desktop.font_size,
+                cx,
+            ),
+        ));
+        rows.push(self.item(
+            "Rows",
+            None,
+            self.segmented(
+                "density",
+                &[("Compact", "Compact"), ("Comfortable", "Comfortable"), ("Spacious", "Spacious")],
+                match self.settings.density.as_str() {
+                    "Compact" | "Spacious" => self.settings.density.as_str(),
+                    _ => "Comfortable",
+                },
+                cx,
+            ),
+        ));
+        let pane = self.section(pane, "", rows);
+        self.look_more(pane, palette_rows, cx)
+    }
+    /// The rest of Look: closed until asked for.
+    fn look_more(&self, pane: Stateful<Div>, palette: Vec<AnyElement>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let pane = self.section(pane, "On Home", self.shelf_rows(cx));
+        let pane = self.more_button(pane, cx);
+        if !self.settings_more {
+            return pane;
+        }
+        let pane = if palette.is_empty() {
+            pane
+        } else {
+            let pane = self.section(pane, "Palette", palette);
+            let pane = self.section(pane, "Your themes", vec![self.saved_theme_row(cx)]);
+            self.section(pane, "Your own colours", self.custom_colour_rows(cx))
+        };
+        self.visual_sections(self.interface(pane, cx), cx)
     }
     /// Type size, the cover's colour, where the sidebar sits and the play bar's size.
     fn layout_sections(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let pane = self.section(
             pane,
-            "Type and layout",
+            "Layout",
             vec![
-                self.item(
-                    "Text size",
-                    Some("Every label, list and heading, from small to larger.".into()),
-                    self.segmented(
-                        "fontsize",
-                        &[
-                            ("Small", "Small"),
-                            ("Default", "Default"),
-                            ("Large", "Large"),
-                            ("Larger", "Larger"),
-                        ],
-                        &self.desktop.font_size,
-                        cx,
-                    ),
-                ),
                 self.item(
                     "Accent from the cover",
                     Some("The accent follows the colour of the cover that is playing.".into()),
@@ -936,7 +916,7 @@ impl PlayerApp {
                 ),
             ],
         );
-        let pane = self.section(
+        self.section(
             pane,
             "Lyrics",
             vec![
@@ -971,8 +951,7 @@ impl PlayerApp {
                         ),
                     ),
             ],
-        );
-        self.section(pane, "Home shelves", self.shelf_rows(cx))
+        )
     }
     fn show_shelf(&mut self, key: &str, on: bool) {
         if let Some(entry) = self.desktop.home_shelves.iter_mut().find(|(k, _)| k == key) {
@@ -1035,14 +1014,11 @@ impl PlayerApp {
         let pane = self.layout_sections(pane, cx);
         let pane = self.section(
             pane,
-            "The sound you can see",
+            "Visualizer",
             vec![
                 self.item(
-                    "Visualizer",
-                    Some(
-                        "Bars stand apart, the way Riff starts. Wave runs them together into one shape."
-                            .into(),
-                    ),
+                    "Shape",
+                    None,
                     self.segmented(
                         "vizstyle",
                         &[("Bars", "bars"), ("Wave", "wave")],
@@ -1053,7 +1029,7 @@ impl PlayerApp {
                 // Riff's three panel-visualizer sliders, with its own labels,
                 // ranges and starting values.
                 self.item(
-                    "Playbar visualizer opacity",
+                    "Opacity",
                     Some(self.percent(self.settings.panel_viz_opacity)),
                     self.range(
                         &self.viz_opacity_slider,
@@ -1062,12 +1038,12 @@ impl PlayerApp {
                     ),
                 ),
                 self.item(
-                    "Playbar visualizer sensitivity",
+                    "Sensitivity",
                     Some(self.percent(self.settings.panel_viz_sens)),
                     self.range(&self.viz_sens_slider, ["Calm", "Default", "Jumpy"], cx),
                 ),
                 self.item(
-                    "Playbar visualizer smoothness",
+                    "Smoothness",
                     Some(self.percent(self.settings.panel_viz_smooth)),
                     self.range(&self.viz_smooth_slider, ["Lively", "Default", "Glassy"], cx),
                 ),
@@ -1096,10 +1072,10 @@ impl PlayerApp {
     fn interface(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let pane = self.section(
             pane,
-            "Layout",
+            "Window",
             vec![self.item(
-                "Window",
-                Some("Studio keeps the now playing panel open beside the library.".into()),
+                "Arrangement",
+                None,
                 self.segmented(
                     "mode",
                     &[
@@ -1113,7 +1089,7 @@ impl PlayerApp {
             ),
             self.item(
                 "Now playing panel",
-                Some("Riff clamps this column between 260 and 720 pixels and never lets the rest of the page keep less than 300.".into()),
+                None,
                 self.segmented(
                     "panel",
                     &[
@@ -1127,20 +1103,12 @@ impl PlayerApp {
             ),
             self.item(
                     "Expanded sidebar",
-                    Some("Your Library as a list with filters, search and sort. Off, it is a narrow rail of covers; the library mark switches it too.".into()),
+                    None,
                     self.toggle("sidebar", self.settings.sidebar_expanded, cx),
                 ),
 ],
         );
-        self.section(
-            pane,
-            "System",
-            vec![self.item(
-                "Minimize to tray on close",
-                Some(self.tray_hint()),
-                self.toggle("tray", self.settings.keep_in_tray, cx),
-            )],
-        )
+        pane
     }
     fn playback(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         // The card used to carry every output as a chip of its own, which on a machine with
@@ -1253,7 +1221,7 @@ impl PlayerApp {
         }
         let pane = self.section(
             pane,
-            "Output",
+            "Playing",
             vec![
                 self.item(
                     "Output device",
@@ -1267,7 +1235,7 @@ impl PlayerApp {
                 self.item(
                     "Exclusive mode",
                     Some(if cfg!(windows) {
-                        "Bit-perfect: Rillune holds the device alone, at each song's own sample rate, with nothing mixed in. Other apps are silent on it meanwhile.".into()
+                        "Bit-perfect. Other apps go quiet meanwhile.".into()
                     } else {
                         "Windows only. On Linux, choose an ALSA hw: device instead.".into()
                     }),
@@ -1277,28 +1245,26 @@ impl PlayerApp {
         );
         let pane = self.section(
             pane,
-            "Playback",
+            "What comes next",
             vec![
-                self.pair(
                     self.item(
-                        "Offline mode",
-                        Some("Nothing is fetched.".into()),
+                        "Work offline",
+                        None,
                         self.toggle("offline", self.settings.offline, cx),
                     ),
                     self.item(
-                        "Keep playing",
-                        Some("Carries on past the queue.".into()),
+                        "Keep playing similar songs",
+                        None,
                         self.toggle("autoplay", self.settings.autoplay, cx),
                     ),
-                ),
                 self.item(
-                    "Normalize volume",
-                    Some("Quiet and loud songs play at an even level, within 9 dB.".into()),
+                    "Even loudness",
+                    None,
                     self.toggle("normalize", self.settings.normalize, cx),
                 ),
                 self.item(
                     "Recommendations",
-                    Some("How far it reaches: Familiar stays close, Discovery looks wider.".into()),
+                    None,
                     self.segmented(
                         "recommendation",
                         &[
@@ -1309,42 +1275,6 @@ impl PlayerApp {
                         &self.settings.recommendation,
                         cx,
                     ),
-                ),
-            ],
-        );
-        let pane = self.section(
-            pane,
-            "Sleep timer",
-            vec![
-                self.item(
-                    "Stop playing after",
-                    Some(format!(
-                        "{}. The sound fades over the last ten seconds, then pauses.",
-                        self.sleep_label()
-                    )),
-                    self.segmented(
-                        "sleep",
-                        &[
-                            ("Off", "off"),
-                            ("15", "15"),
-                            ("30", "30"),
-                            ("45", "45"),
-                            ("60", "60"),
-                            ("End of track", "end"),
-                        ],
-                        &self.sleep_choice(),
-                        cx,
-                    ),
-                ),
-                self.item(
-                    "A little longer",
-                    Some("Five more minutes, or a five minute timer when none is set.".into()),
-                    Button::new("sleep-plus")
-                        .ghost()
-                        .small()
-                        .label("+5 minutes")
-                        .on_click(cx.listener(|this, _, _, cx| this.set_sleep("plus", cx)))
-                        .into_any_element(),
                 ),
             ],
         );
@@ -1361,18 +1291,12 @@ impl PlayerApp {
             vec![
                 self.item(
                     "Lyrics source",
-                    Some(
-                        "Auto asks LRCLIB, the service the song plays from, NetEase, Kugou and Musixmatch in turn, and stops at the first with timed lines."
-                            .into(),
-                    ),
+                    None,
                     self.segmented("lyricssource", &crate::lyrics::SOURCES, source, cx),
                 ),
                 self.item(
                     "Translate automatically",
-                    Some(
-                        "Every song's lyrics are translated as they arrive. The Translate button in the lyrics panel does one song."
-                            .into(),
-                    ),
+                    None,
                     self.toggle("autotranslate", self.settings.auto_translate, cx),
                 ),
                 self.item(
@@ -1425,7 +1349,7 @@ impl PlayerApp {
             Some(account) => self.item(
                 "Spotify",
                 Some(format!(
-                    "Signed in{}. Your liked songs, playlists and followed artists, and Spotify search; each song plays from {}.",
+                    "Signed in{}. Each song plays from {}.",
                     if account.name.is_empty() { String::new() } else { format!(" as {}", account.name) },
                     if crate::source::tidal::signed_in() { "TIDAL when it has it, otherwise YouTube Music" } else { "YouTube Music" },
                 )),
@@ -1463,7 +1387,7 @@ impl PlayerApp {
             None => self.item(
                 "Spotify",
                 Some(format!(
-                    "Your library and search from Spotify. Create an app at developer.spotify.com, add {} as its redirect URI and enter its client ID here; Rillune ships none. Spotify's own audio is never played: songs play from TIDAL or YouTube Music.",
+                    "Your playlists and liked songs. Needs a client ID from developer.spotify.com, with {} as its redirect.",
                     spotify::REDIRECT
                 )),
                 div()
@@ -1509,16 +1433,108 @@ impl PlayerApp {
         let tidal = crate::source::tidal::account();
         let tidal_hint = match &tidal {
             Some(a) => format!(
-                "Signed in{}{}. Search, your favourites and lossless streams come from your account.",
+                "Signed in{}{}. Your playlists and favourites can be imported.",
                 if a.name.is_empty() { String::new() } else { format!(" as {}", a.name) },
                 if a.country.is_empty() { String::new() } else { format!(" ({})", a.country) },
             ),
-            None => "Not signed in. Lossless and Hi-Res streams with your own subscription.".into(),
+            None => "Not signed in. Brings over your playlists and favourites.".into(),
+        };
+        const M: (&str, &str) = (crate::provider::MUSIC, crate::provider::MUSIC);
+        const S: (&str, &str) = (crate::source::subsonic::SOURCE, crate::source::subsonic::SOURCE);
+        const A: (&str, &str) = (crate::source::archive::SOURCE, crate::source::archive::SOURCE);
+        const C: (&str, &str) = ("SoundCloud", "SoundCloud");
+        const T: (&str, &str) = (crate::source::tidal::SOURCE, crate::source::tidal::SOURCE);
+        let sources: &'static [(&'static str, &'static str)] =
+            match (crate::source::subsonic::signed_in(), tidal.is_some()) {
+                (false, false) => &[M, A, C],
+                (true, false) => &[M, S, A, C],
+                (false, true) => &[M, A, C, T],
+                (true, true) => &[M, S, A, C, T],
+            };
+        let field = |input: &Entity<InputState>| {
+            div()
+                .w(px(240.))
+                .child(Input::new(input))
+                .into_any_element()
+        };
+        let account = if self.system.lastfm_user.is_some() {
+            Button::new("lastfm-disconnect")
+                .ghost()
+                .small()
+                .label("Disconnect")
+                .on_click(cx.listener(|this, _, _, cx| this.lastfm_disconnect(cx)))
+        } else if self.system.lastfm_waiting {
+            Button::new("lastfm-cancel")
+                .ghost()
+                .small()
+                .label("Cancel")
+                .on_click(cx.listener(|this, _, _, cx| this.lastfm_cancel(cx)))
+        } else {
+            Button::new("lastfm-connect")
+                .ghost()
+                .small()
+                .label("Connect")
+                .on_click(cx.listener(|this, _, _, cx| this.lastfm_connect(cx)))
         };
         let pane = self.section(
             pane,
-            "Services",
+            "Where your music is",
             vec![
+                self.item(
+                    "This computer",
+                    Some("Songs and folders, in any format.".into()),
+                    div()
+                        .flex()
+                        .gap(px(8.))
+                        .child(Button::new("settings-add-folder").ghost().small().label("Add a folder").on_click(
+                            cx.listener(|this, _, _, cx| this.ask_folder(cx, |this, p, cx| this.import_paths(vec![p], cx))),
+                        ))
+                        .into_any_element(),
+                ),
+                self.server_item(cx),
+                self.item(
+                    "Search first on",
+                    None,
+                    self.segmented("source", sources, &self.settings.music_source, cx),
+                ),
+                self.item(
+                    "Streaming quality",
+                    Some("For YouTube Music. Lossless sources are always played whole.".into()),
+                    self.segmented(
+                        "quality",
+                        &[
+                            ("Low", "Low"),
+                            ("Medium", "Medium"),
+                            ("High", "High"),
+                            ("Max", "Max"),
+                        ],
+                        match self.settings.quality.as_str() {
+                            "Low" | "High" | "Max" => self.settings.quality.as_str(),
+                            _ => "Medium",
+                        },
+                        cx,
+                    ),
+                ),
+            ],
+        );
+        let pane = self.section(
+            pane,
+            "Bring things over",
+            vec![
+                self.item(
+                    "Import a playlist",
+                    Some("A link, a file, or another app.".into()),
+                    Button::new("settings-import")
+                        .primary()
+                        .small()
+                        .label("Import")
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.modal = Modal::Import;
+                            cx.notify();
+                        }))
+                        .into_any_element(),
+                ),
+                self.spotify_item(cx),
                 self.item(
                     "TIDAL",
                     Some(tidal_hint),
@@ -1552,67 +1568,31 @@ impl PlayerApp {
                             .into_any_element()
                     },
                 ),
-                self.spotify_item(cx),
-                self.item(
-                    "TIDAL quality",
-                    Some("Max streams up to 24-bit FLAC where TIDAL has it, and uses the most data.".into()),
-                    self.segmented(
-                        "tidalquality",
-                        &[
-                            ("High", "HIGH"),
-                            ("Lossless", "LOSSLESS"),
-                            ("Max", "HI_RES_LOSSLESS"),
-                        ],
-                        &crate::source::tidal::quality(),
-                        cx,
-                    ),
-                ),
-                self.item(
-                    "Streaming quality",
-                    Some("YouTube Music. Medium is AAC, the lightest to play; High and Max are Opus and need FFmpeg.".into()),
-                    self.segmented(
-                        "quality",
-                        &[
-                            ("Low", "Low"),
-                            ("Medium", "Medium"),
-                            ("High", "High"),
-                            ("Max", "Max"),
-                        ],
-                        match self.settings.quality.as_str() {
-                            "Low" | "High" | "Max" => self.settings.quality.as_str(),
-                            _ => "Medium",
-                        },
-                        cx,
-                    ),
-                ),
             ],
         );
-        const PLAIN: [(&str, &str); 2] = [
-            (crate::provider::MUSIC, crate::provider::MUSIC),
-            ("SoundCloud", "SoundCloud"),
-        ];
-        const WITH_TIDAL: [(&str, &str); 3] = [
-            (crate::provider::MUSIC, crate::provider::MUSIC),
-            ("SoundCloud", "SoundCloud"),
-            (crate::source::tidal::SOURCE, crate::source::tidal::SOURCE),
-        ];
-        let sources: &'static [(&'static str, &'static str)] =
-            if tidal.is_some() { &WITH_TIDAL } else { &PLAIN };
         let pane = self.section(
             pane,
-            "Connections",
+            "Share what plays",
             vec![
                 self.item(
-                    "Music source",
-                    Some("Where a search looks first. Plain YouTube waits behind it.".into()),
-                    self.segmented("source", sources, &self.settings.music_source, cx),
+                    "Discord",
+                    Some(self.discord_hint()),
+                    self.toggle("discord", self.settings.discord_presence, cx),
                 ),
+                self.item("Last.fm", Some(self.lastfm_hint()), account.into_any_element()),
+            ],
+        );
+        let pane = self.more_button(pane, cx);
+        if !self.settings_more {
+            return pane;
+        }
+        let pane = self.section(
+            pane,
+            "Downloads and tools",
+            vec![
                 self.item(
                     "Browser sign-in",
-                    Some(
-                        "Some services refuse a listener they cannot see signed in. Rillune can borrow the sign-in a browser already has."
-                            .into(),
-                    ),
+                    Some("For songs a service only plays to someone signed in.".into()),
                     self.segmented(
                         "cookies",
                         &[
@@ -1727,123 +1707,165 @@ impl PlayerApp {
                         cx,
                     ),
                 ),
+                self.item(
+                    "TIDAL quality",
+                    None,
+                    self.segmented(
+                        "tidalquality",
+                        &[
+                            ("High", "HIGH"),
+                            ("Lossless", "LOSSLESS"),
+                            ("Max", "HI_RES_LOSSLESS"),
+                        ],
+                        &crate::source::tidal::quality(),
+                        cx,
+                    ),
+                ),
             ],
         );
-        let field = |input: &Entity<InputState>| {
-            div()
-                .w(px(240.))
-                .child(Input::new(input))
-                .into_any_element()
-        };
-        let pane = self.section(
+        self.section(
             pane,
-            "Discord",
+            "Accounts",
             vec![
                 self.item(
-                    "Rich Presence",
-                    Some("Shows what is playing on your Discord profile, with a Listen button.".into()),
-                    self.toggle("discord", self.settings.discord_presence, cx),
-                ),
-                self.item(
-                    "Application ID",
-                    Some(self.discord_hint()),
+                    "Discord application ID",
+                    None,
                     field(&self.system.discord_id),
                 ),
                 self.item(
-                    "Show artist in status",
-                    Some("Listening to the artist, rather than Listening to Rillune.".into()),
+                    "Show the artist on Discord",
+                    None,
                     self.toggle("discordartist", self.settings.discord_show_artist, cx),
                 ),
-            ],
-        );
-        let account = if self.system.lastfm_user.is_some() {
-            Button::new("lastfm-disconnect")
-                .ghost()
-                .small()
-                .label("Disconnect")
-                .on_click(cx.listener(|this, _, _, cx| this.lastfm_disconnect(cx)))
-        } else if self.system.lastfm_waiting {
-            Button::new("lastfm-cancel")
-                .ghost()
-                .small()
-                .label("Cancel")
-                .on_click(cx.listener(|this, _, _, cx| this.lastfm_cancel(cx)))
-        } else {
-            Button::new("lastfm-connect")
-                .ghost()
-                .small()
-                .label("Connect")
-                .on_click(cx.listener(|this, _, _, cx| this.lastfm_connect(cx)))
-        };
-        self.section(
-            pane,
-            "Last.fm",
-            vec![
                 self.item(
-                    "API key",
-                    Some("From last.fm/api/account/create. Rillune ships no key of its own.".into()),
+                    "Last.fm API key",
+                    Some("From last.fm/api/account/create.".into()),
                     field(&self.system.lastfm_key),
                 ),
-                self.item("Shared secret", None, field(&self.system.lastfm_secret)),
-                self.item("Account", Some(self.lastfm_hint()), account.into_any_element()),
+                self.item("Last.fm shared secret", None, field(&self.system.lastfm_secret)),
                 self.item(
-                    "Scrobble",
-                    Some("Half the song or four minutes, whichever is sooner. Songs under 25 seconds are left out.".into()),
+                    "Scrobble to Last.fm",
+                    None,
                     self.toggle("scrobble", self.settings.lastfm_scrobble, cx),
                 ),
             ],
         )
     }
-    fn keyboard(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
-        let pane = self.section(
-            pane,
-            "Shortcuts",
-            vec![
-                self.item(
-                    "Keys",
-                    Some("Riff's own map, so the player answers without the mouse.".into()),
-                    div()
-                        .w_full()
-                        .flex()
-                        .flex_col()
-                        .gap(px(6.))
-                        .children(keys::SHORTCUTS.into_iter().map(|(key, what)| {
-                            div()
-                                .flex()
-                                .items_center()
-                                .gap(px(14.))
-                                .child(
-                                    div()
-                                        .w(px(120.))
-                                        .flex_none()
-                                        .text_size(desktop::fs(crate::theme::SETTING_LABEL))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child(key.to_owned()),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(desktop::fs(crate::theme::SETTING_HINT))
-                                        .text_color(self.muted())
-                                        .child(what.to_owned()),
-                                )
-                        }))
-                        .into_any_element(),
-                ),
-                self.item(
-                    "Keyboard shortcuts",
-                    Some("The same map, drawn on keycaps.".into()),
-                    Button::new("open-shortcuts")
-                        .ghost()
-                        .small()
-                        .label("Keyboard shortcuts")
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.modal = Modal::Keys;
+    /// The listener's own music server: where it is and who they are there.
+    fn server_item(&self, cx: &mut Context<Self>) -> AnyElement {
+        use crate::source::subsonic;
+        if let Some(account) = subsonic::account() {
+            return self.item(
+                "Your music server",
+                Some(format!("{} on {}", account.user, account.server)),
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .child(Button::new("server-sign-out").ghost().small().label("Disconnect").on_click(cx.listener(
+                        |this, _, _, cx| {
+                            subsonic::sign_out();
+                            if this.source == subsonic::SOURCE {
+                                this.source = crate::provider::MUSIC.into();
+                                this.settings.music_source = this.source.clone();
+                                this.save();
+                            }
                             cx.notify();
-                        }))
-                        .into_any_element(),
-                ),
-            ],
+                        },
+                    )))
+                    .into_any_element(),
+            );
+        }
+        let field = |input: &Entity<InputState>, wide: f32| div().w(px(wide)).child(Input::new(input));
+        self.item(
+            "Your music server",
+            Some(if self.system.server_note.is_empty() {
+                "Lossless from Navidrome, Jellyfin or any Subsonic server.".into()
+            } else {
+                self.system.server_note.clone()
+            }),
+            div()
+                .flex()
+                .flex_wrap()
+                .items_center()
+                .gap(px(8.))
+                .child(field(&self.system.server_url, 190.))
+                .child(field(&self.system.server_user, 110.))
+                .child(field(&self.system.server_password, 120.))
+                .child(
+                    Button::new("server-connect")
+                        .primary()
+                        .small()
+                        .label(if self.system.server_busy { "Connecting" } else { "Connect" })
+                        .disabled(self.system.server_busy)
+                        .on_click(cx.listener(|this, _, window, cx| this.server_connect(window, cx))),
+                )
+                .into_any_element(),
+        )
+    }
+    fn server_connect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let read = |input: &Entity<InputState>, cx: &Context<Self>| input.read(cx).value().to_string();
+        let (url, user, password) = (
+            read(&self.system.server_url, cx),
+            read(&self.system.server_user, cx),
+            read(&self.system.server_password, cx),
         );
+        self.system.server_busy = true;
+        self.system.server_note.clear();
+        let asked = cx
+            .background_executor()
+            .spawn(async move { crate::source::subsonic::sign_in(&url, &user, &password).map_err(|e| e.to_string()) });
+        cx.spawn_in(window, async move |this, cx| {
+            let answer = asked.await;
+            let _ = this.update_in(cx, |this, window, cx| {
+                this.system.server_busy = false;
+                match answer {
+                    Ok(_) => {
+                        // The password has done its work and is not kept, here either.
+                        this.system.server_password.update(cx, |i, cx| i.set_value("", window, cx));
+                        this.status = "Your music server is connected.".into();
+                    }
+                    Err(e) => this.system.server_note = e,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+    fn keyboard(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        let caps = keys::SHORTCUTS.into_iter().map(|(key, what)| {
+            div()
+                .w(relative(0.5))
+                .min_w(px(260.))
+                .h(px(48.))
+                .px(px(20.))
+                .flex()
+                .items_center()
+                .gap(px(10.))
+                .child(div().flex_1().min_w_0().truncate().text_size(desktop::fs(15.)).child(what.to_owned()))
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(28.))
+                        .px(px(10.))
+                        .flex()
+                        .items_center()
+                        .rounded(px(self.radius(8.)))
+                        .bg(self.highest())
+                        .text_size(desktop::fs(13.))
+                        .font_weight(FontWeight::SEMIBOLD)
+                        .child(key.to_owned()),
+                )
+        });
+        let list = div()
+            .w_full()
+            .py(px(8.))
+            .flex()
+            .flex_wrap()
+            .rounded(px(self.radius(crate::theme::SETTING_ITEM_RADIUS)))
+            .bg(self.panel())
+            .children(caps)
+            .into_any_element();
         // Wayland has no global hotkeys, so the switch is shown off and cannot be moved.
         let switch = if crate::integrations::hotkeys::wayland() {
             Switch::new("hotkeys-wayland")
@@ -1853,16 +1875,13 @@ impl PlayerApp {
         } else {
             self.toggle("hotkeys", self.settings.global_shortcuts, cx)
         };
-        self.section(
-            pane,
-            "Global shortcuts",
-            vec![self.item("Media keys everywhere", Some(self.hotkey_hint()), switch)],
-        )
+        let pane = self.section(pane, "", vec![self.item("From any app", Some(self.hotkey_hint()), switch)]);
+        self.bare_section(pane, "In Rillune", list)
     }
     fn about(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         self.section(
             pane,
-            "About",
+            "",
             vec![
                 self.item(
                     &format!("Rillune {}", env!("CARGO_PKG_VERSION")),
@@ -1879,9 +1898,14 @@ impl PlayerApp {
                 ),
                 self.item("Updates", Some(self.update_hint()), self.update_controls(cx)),
                 self.item(
-                    "Look for updates automatically",
-                    Some("Asks GitHub for the latest release, and nothing else.".into()),
+                    "Update by itself",
+                    None,
                     self.toggle("autoupdate", self.settings.auto_update, cx),
+                ),
+                self.item(
+                    "Keep playing in the tray",
+                    Some(self.tray_hint()),
+                    self.toggle("tray", self.settings.keep_in_tray, cx),
                 ),
             ],
         )
@@ -1970,11 +1994,7 @@ impl PlayerApp {
                     .on_click(cx.listener(move |this, _, window, cx| this.use_theme(&theme, window, cx))),
             );
         }
-        self.item(
-            "Gallery",
-            Some("Ready-made looks, dark and light. Press one to wear it.".into()),
-            row.into_any_element(),
-        )
+        row.into_any_element()
     }
 
     pub(super) fn saved_theme_row(&self, cx: &mut Context<Self>) -> AnyElement {

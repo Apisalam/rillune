@@ -89,8 +89,10 @@ impl Progress {
             if let Some(e) = &inner.error {
                 anyhow::bail!(e.clone());
             }
-            let want = inner.total.map_or(bytes, |t| bytes.min(t));
-            if inner.written >= want || inner.done {
+            // The whole song means the finished file: the last byte is written a moment
+            // before the file has its name, and opening it then finds nothing.
+            let whole = inner.total.is_some_and(|t| bytes >= t);
+            if inner.done || (!whole && inner.written >= bytes) {
                 return Ok(inner.written);
             }
             anyhow::ensure!(!canceled(), "Canceled");

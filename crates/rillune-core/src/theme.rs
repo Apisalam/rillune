@@ -429,7 +429,7 @@ pub const SETTINGS_NAV_PADDING_X: f32 = 12.;
 pub const SETTINGS_NAV_GAP: f32 = 4.;
 /// How many categories the settings card carries, so the stacked nav row can be
 /// held to size. The view asserts its own list against this.
-pub const SETTINGS_TABS: usize = 6;
+pub const SETTINGS_TABS: usize = 5;
 /// Two short settings share a row with this much air between them.
 pub const SETTING_PAIR_GAP: f32 = 12.;
 /// A setting has to be findable without reading a page of it, so no group on the settings

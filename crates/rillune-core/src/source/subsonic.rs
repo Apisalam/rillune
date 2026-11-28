@@ -244,4 +244,31 @@ mod tests {
         assert!(refused.unwrap_err().to_string().contains("name and password"));
         assert!(check(serde_json::json!({"hello": 1})).is_err());
     }
+
+    /// Run by hand against a server on this computer: its address, name and password
+    /// come from the environment.
+    #[test]
+    #[ignore = "needs a music server"]
+    fn a_server_takes_the_sign_in_and_its_song_decodes() {
+        use rodio::Source;
+        let env = |k: &str| std::env::var(k).unwrap();
+        let dir = std::env::temp_dir().join(format!("rillune-subsonic-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        load(&dir);
+        let (url, user, password) = (env("RILLUNE_SERVER"), env("RILLUNE_SERVER_USER"), env("RILLUNE_SERVER_PASSWORD"));
+        assert!(sign_in(&url, &user, "wrong").err().unwrap().to_string().contains("name and password"));
+        assert!(!signed_in());
+        sign_in(&url, &user, &password).unwrap();
+        let t = search("tone", &Ticket::detached()).unwrap().remove(0);
+        let tools = crate::provider::Tools::discover("", "");
+        let ready = crate::provider::prepare(&tools, &t, &dir, false, super::super::Quality::Max, || false).unwrap();
+        let song = rodio::Decoder::try_from(std::fs::File::open(&ready.path).unwrap()).unwrap();
+        let (rate, channels) = (song.sample_rate().get(), song.channels().get());
+        let heard = song.count();
+        println!("{} - {}: {rate} Hz, {channels} channels, {heard} samples", t.artist, t.title);
+        assert_eq!(heard as u32, rate * u32::from(channels) * t.duration as u32);
+        sign_out();
+        assert!(!dir.join("music-server.json").exists());
+        std::fs::remove_dir_all(&dir).ok();
+    }
 }

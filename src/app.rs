@@ -232,6 +232,8 @@ pub struct PlayerApp {
     /// kept out of the page stack so the library stays behind it.
     settings_open: bool,
     settings_tab: usize,
+    /// Whether the page's seldom needed options are open.
+    settings_more: bool,
     /// Riff's search chips: All, Songs, Artists, Albums, Playlists.
     search_filter: String,
     /// Kept up to date so the now playing panel can clamp itself the way Riff
@@ -1036,6 +1038,8 @@ impl PlayerApp {
             if stored == crate::provider::MUSIC
                 || stored == "SoundCloud"
                 || stored == "Local"
+                || stored == crate::source::archive::SOURCE
+                || (stored == crate::source::subsonic::SOURCE && crate::source::subsonic::signed_in())
             {
                 stored
             } else {
@@ -1073,6 +1077,7 @@ impl PlayerApp {
             system_light,
             settings_open: false,
             settings_tab: 0,
+            settings_more: false,
             search_filter: "All".into(),
             viewport_width: 1440.,
             window_seen: [0., 0., 0., 0.],
