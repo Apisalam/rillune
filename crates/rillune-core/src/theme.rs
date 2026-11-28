@@ -699,7 +699,8 @@ pub fn thumb(viewport: f32, content: f32, offset: f32) -> Option<(f32, f32)> {
     }
     let height = (viewport * viewport / content).max(SCROLLBAR_MIN);
     let travel = content - viewport;
-    let track = viewport - height;
+    // A strip shorter than the smallest thumb has no room to move it in.
+    let track = (viewport - height).max(0.);
     let top = if travel <= 0. {
         0.
     } else {
@@ -1156,11 +1157,28 @@ pub const QUICK_TILES_TWO_BELOW: f32 = 900.;
 pub const SETTINGS_STACK_BELOW: f32 = 760.;
 pub const SETTINGS_NAV_STACK_PADDING: f32 = scaled(14.);
 
-/// Whether the now playing panel belongs on screen. Riff's rule is a media query
-/// at a maximum width, so it takes effect at 1020 and every pixel in; Rillune
-/// also keeps the panel out of Classic mode, where the bar runs full-bleed.
-pub fn panel_shown(width: f32, enabled: bool, classic: bool) -> bool {
-    enabled && !classic && width > PANEL_HIDE_BELOW
+/// Whether the now playing panel is on screen: whenever it is open and the window is
+/// at least its working size. Riff drops it at 1020 and in Classic mode, but its
+/// button stayed there and did nothing; here the sidebar makes room instead.
+pub fn panel_shown(width: f32, enabled: bool, _classic: bool) -> bool {
+    enabled && width >= WINDOW_MIN_WIDTH - 1.
+}
+/// Whether an open panel leaves the sidebar only its rail.
+pub fn panel_crowds_sidebar(width: f32, panel: bool) -> bool {
+    panel && width <= PANEL_HIDE_BELOW
+}
+/// How far the sidebar can be pulled, and the width under which it lets go and
+/// becomes the rail.
+pub const DRAWER_MIN: f32 = 220.;
+pub const DRAWER_MAX: f32 = 480.;
+pub const DRAWER_LETS_GO: f32 = 160.;
+/// The narrowest the page between the two panes may get: a song's cover, some of its
+/// title, its buttons and its length.
+pub const PAGE_MIN: f32 = 440.;
+/// How wide the sidebar may be with the panel beside it.
+pub fn drawer_room(viewport: f32, panel: bool, panel_wide: f32) -> f32 {
+    let panel = if panel { panel_width(panel_wide, viewport) + LAYOUT_GAP } else { 0. };
+    (viewport - 2. * LAYOUT_PADDING - LAYOUT_GAP - panel - PAGE_MIN).max(DRAWER_MIN)
 }
 
 /// How many quick tiles fit across Home. Riff's grid is three columns and drops
@@ -2551,19 +2569,15 @@ mod tests {
             ),
             (1020., 900., 760.)
         );
+        assert!(panel_shown(1021., true, false));
         assert!(
-            panel_shown(1021., true, false),
-            "the panel returns one pixel past Riff's query"
+            panel_shown(WINDOW_MIN_WIDTH, true, false),
+            "an open panel is seen at every size the window can have"
         );
-        assert!(
-            !panel_shown(1020., true, false),
-            "max-width: 1020px takes effect at 1020"
-        );
+        assert!(panel_crowds_sidebar(1020., true) && !panel_crowds_sidebar(1021., true));
+        assert!(!panel_crowds_sidebar(900., false));
         assert!(!panel_shown(2000., false, false), "the person can close it");
-        assert!(
-            !panel_shown(2000., true, true),
-            "Classic runs the bar full-bleed"
-        );
+        assert!(panel_shown(2000., true, true), "in Classic as well");
         assert_eq!(quick_tile_columns(1400.), 3, "Riff's grid is three across");
         assert_eq!(
             quick_tile_columns(900.),

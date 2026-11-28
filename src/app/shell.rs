@@ -294,27 +294,30 @@ impl PlayerApp {
     /// `body.sidebar-expanded .sidebar` is a 296 pixel drawer. Rillune opens in
     /// the drawer, which is the state the design shows.
     pub(super) fn expanded_sidebar(&self) -> bool {
-        self.settings.mode != "Classic" && self.settings.sidebar_expanded
+        self.settings.sidebar_expanded
+            && !crate::theme::panel_crowds_sidebar(self.viewport_width, self.right_panel)
     }
     /// The audio picker behind Add music.
     pub(super) fn pick_files(&mut self, cx: &mut Context<Self>) {
-        if let Some(paths) = rfd::FileDialog::new()
+        let dialog = rfd::AsyncFileDialog::new()
             .add_filter(
                 "Audio",
                 &[
                     "flac", "mp3", "wav", "m4a", "aac", "ogg", "opus", "aiff", "wma",
                 ],
-            )
-            .pick_files()
-        {
-            self.import_paths(paths, cx);
-        }
+            );
+        self.ask(
+            async move { dialog.pick_files().await },
+            cx,
+            |app, files, cx| {
+                let paths = files.iter().map(|f| f.path().to_path_buf()).collect();
+                app.import_paths(paths, cx);
+            },
+        );
     }
     /// The folder picker behind Import folder.
     pub(super) fn pick_folder(&mut self, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new().pick_folder() {
-            self.import_paths(vec![path], cx);
-        }
+        self.ask_folder(cx, |app, path, cx| app.import_paths(vec![path], cx));
     }
     /// `.track-row` is a 16 pixel gap, `10px 18px` of padding and a 10 pixel
     /// corner; the thumb is 44 pixels at the medium corner on

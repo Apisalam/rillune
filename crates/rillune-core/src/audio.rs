@@ -1,5 +1,5 @@
 use crate::{
-    dsp::{Effects, Parameters},
+    dsp::{Clock, Effects, Parameters},
     model::{Queue, Settings, Track},
     provider::{self, Ready, Tools},
     spectrum::Levels,
@@ -177,6 +177,8 @@ struct Owner {
     state: State,
     settings: Settings,
     effects: Arc<Mutex<Parameters>>,
+    /// Where the current song is, kept by its effects.
+    clock: Clock,
     levels: Arc<Mutex<Levels>>,
     output: Option<Output>,
     /// Why the device would not open in exclusive mode, said beside its name.
@@ -240,6 +242,7 @@ impl Owner {
                 ..State::default()
             },
             effects: Arc::new(Mutex::new(Parameters::from(&settings))),
+            clock: Clock::default(),
             levels: Arc::clone(&levels),
             settings,
             output: None,
@@ -276,8 +279,8 @@ impl Owner {
         self.settings.speed.clamp(0.4, 2.5)
     }
     fn source_position(&self) -> f32 {
-        self.player.as_ref().map_or(self.state.queue.position, |p| {
-            p.get_pos().as_secs_f32() * self.speed()
+        self.player.as_ref().map_or(self.state.queue.position, |_| {
+            self.clock.seconds()
         })
     }
     /// The output, opened if it is not. In exclusive mode a song at another sample
@@ -411,19 +414,18 @@ impl Owner {
         })?;
         let player = Player::connect_new(sink.mixer());
         player.set_volume(gain);
-        player.set_speed(self.speed());
-        player.append(Effects::new(
-            decoder,
-            self.effects.clone(),
-            self.levels.clone(),
-        ));
+        // Each song keeps its own clock: in a crossfade the old one is still running.
+        self.clock = Clock::default();
+        player.append(
+            Effects::new(decoder, self.effects.clone(), self.levels.clone()).with_clock(self.clock.clone()),
+        );
         let seek = self
             .pending_seek
             .take()
             .unwrap_or_default()
             .clamp(0., duration);
         if seek > 0. {
-            player.try_seek(Duration::from_secs_f32(seek / self.speed()))?;
+            player.try_seek(Duration::from_secs_f32(seek))?;
         }
         let paused = std::mem::take(&mut self.pending_pause);
         if paused {
@@ -649,7 +651,7 @@ impl Owner {
                 {
                     p.set_volume(self.gain());
                     if let Err(e) = p.try_seek(Duration::from_secs_f32(
-                        pos.clamp(0., self.state.duration) / self.speed(),
+                        pos.clamp(0., self.state.duration),
                     )) {
                         self.state.status = e.to_string();
                     }
@@ -672,7 +674,6 @@ impl Owner {
                 // output and carries on at the same place.
                 let change_device = settings.device != self.settings.device
                     || settings.exclusive != self.settings.exclusive;
-                let old_speed = self.speed();
                 // Tool paths and the browser sign-in apply to the next song at once,
                 // rather than after a restart.
                 if settings.yt_dlp != self.settings.yt_dlp
@@ -704,12 +705,6 @@ impl Owner {
                         }
                     }
                 } else if let Some(p) = &self.player {
-                    if (old_speed - self.speed()).abs() > 0.0001 {
-                        p.set_speed(self.speed());
-                        let _ = p.try_seek(Duration::from_secs_f32(pos / self.speed()));
-                        self.outgoing.take();
-                        self.outgoing_decode.take();
-                    }
                     if self.outgoing.is_none() {
                         p.set_volume(self.gain());
                     }
@@ -722,7 +717,13 @@ impl Owner {
             Command::Append(tracks) => {
                 let queue = Arc::make_mut(&mut self.state.queue);
                 let room = 5000usize.saturating_sub(queue.tracks.len());
-                queue.tracks.extend(tracks.into_iter().take(room));
+                // Another upload of a song already in the queue is the same song again.
+                let held: std::collections::HashSet<String> =
+                    queue.tracks.iter().map(crate::recommend::song_key).collect();
+                let fresh = crate::recommend::unique(tracks)
+                    .into_iter()
+                    .filter(|t| t.is_local() || !held.contains(&crate::recommend::song_key(t)));
+                queue.tracks.extend(fresh.take(room));
                 self.preload();
             }
             Command::Suggest(picks) => {
@@ -1011,5 +1012,136 @@ mod curve_tests {
         let half = 20. * perceived(0.5).log10();
         assert!((-19. ..-17.).contains(&half), "{half}");
         assert!(perceived(0.1) <= 0.001 + f32::EPSILON);
+    }
+}
+
+/// What the listener hears when the speed moves, measured at the far end of the same
+/// chain a song plays through: decoder, effects, player, mixer.
+#[cfg(test)]
+mod speed_tests {
+    use crate::dsp::{Effects, Parameters};
+    use rodio::{Player, Source};
+    use std::sync::{Arc, Mutex};
+    use std::time::Duration;
+
+    const RATE: u32 = 48000;
+
+    /// A synthetic song: a 440 Hz tone, or a click every half second. Decoders report
+    /// their spans differently, so both kinds are played.
+    struct Song {
+        at: usize,
+        clicks: bool,
+        rate: u32,
+        span: Option<usize>,
+    }
+    impl Iterator for Song {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            let frame = self.at / 2;
+            self.at += 1;
+            let rate = self.rate as usize;
+            if frame >= rate * 30 {
+                return None;
+            }
+            Some(if self.clicks {
+                let into = frame % (rate / 2);
+                if into < 240 { 0.8 * (into as f32 * 0.3).sin() } else { 0. }
+            } else {
+                (frame as f32 * 440. * std::f32::consts::TAU / rate as f32).sin() * 0.5
+            })
+        }
+    }
+    impl Source for Song {
+        fn current_span_len(&self) -> Option<usize> {
+            self.span
+        }
+        fn channels(&self) -> rodio::ChannelCount {
+            rodio::ChannelCount::new(2).unwrap()
+        }
+        fn sample_rate(&self) -> rodio::SampleRate {
+            rodio::SampleRate::new(self.rate).unwrap()
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            Some(Duration::from_secs(30))
+        }
+        fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+            self.at = (pos.as_secs_f64() * f64::from(self.rate)) as usize * 2;
+            Ok(())
+        }
+    }
+
+    /// Four seconds of what comes out, left channel, with the speed set beforehand or
+    /// moved while it plays, and the player's own clock at the end.
+    fn hear(clicks: bool, span: Option<usize>, rate: u32, speed: f32, live: bool) -> (Vec<f32>, f32) {
+        let (mixer, mut out) = rodio::mixer::mixer(
+            rodio::ChannelCount::new(2).unwrap(),
+            rodio::SampleRate::new(RATE).unwrap(),
+        );
+        let player = Player::connect_new(&mixer);
+        let control = Arc::new(Mutex::new(Parameters {
+            speed: if live { 1. } else { speed },
+            ..Parameters::default()
+        }));
+        let clock = crate::dsp::Clock::default();
+        player.append(
+            Effects::new(Song { at: 0, clicks, rate, span }, control.clone(), Arc::default()).with_clock(clock.clone()),
+        );
+        if live {
+            for _ in 0..RATE * 2 {
+                out.next();
+            }
+            control.lock().unwrap().speed = speed;
+        }
+        // Settle past the shifter's delay, then four seconds.
+        for _ in 0..RATE * 2 {
+            out.next();
+        }
+        let heard: Vec<f32> = (0..RATE as usize * 4 * 2).map(|_| out.next().unwrap_or(0.)).step_by(2).collect();
+        (heard, clock.seconds())
+    }
+
+    fn clicks_per_second(heard: &[f32]) -> f32 {
+        let (mut count, mut quiet) = (0, 0usize);
+        for s in heard {
+            if s.abs() > 0.15 {
+                if quiet > RATE as usize / 10 {
+                    count += 1;
+                }
+                quiet = 0;
+            } else {
+                quiet += 1;
+            }
+        }
+        count as f32 / 4.
+    }
+
+    fn pitch(heard: &[f32]) -> f32 {
+        let rises = heard.windows(2).filter(|w| w[0] <= 0. && w[1] > 0.).count();
+        rises as f32 / 4.
+    }
+
+    #[test]
+    fn a_higher_speed_is_faster_and_keeps_its_pitch() {
+        let mut wrong = Vec::new();
+        for (kind, span) in [("no spans", None), ("spans", Some(2304))] {
+            for rate in [44100, 48000] {
+                for live in [false, true] {
+                    for speed in [0.75, 1., 1.5] {
+                        let what = format!("{kind} {rate} Hz live={live} speed={speed}");
+                        let (sound, clock) = hear(true, span, rate, speed, live);
+                        let tempo = clicks_per_second(&sound);
+                        // A second at the old speed first when it moves while playing,
+                        // then one to settle and four heard.
+                        let want = if live { 1. } else { 0. } + 5. * speed;
+                        let tone = pitch(&hear(false, span, rate, speed, live).0);
+                        eprintln!("{what}: {tempo:.2} clicks/s (want {:.2}), {tone:.0} Hz (want 440), clock {clock:.2} (want {want:.2})", 2. * speed);
+                        if (clock - want).abs() > 0.3 || (tempo - 2. * speed).abs() > 0.3 || (tone - 440.).abs() > 15. {
+                            wrong.push(what);
+                        }
+                    }
+                }
+            }
+        }
+        assert!(wrong.is_empty(), "wrong: {wrong:#?}");
     }
 }

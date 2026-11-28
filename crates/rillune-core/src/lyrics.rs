@@ -135,9 +135,10 @@ impl Lyrics {
         if synchronized {
             let mut paired: Vec<_> = lines.into_iter().zip(word_lines).collect();
             for ((at, _), words) in &mut paired {
-                *at = (*at + offset).max(0.);
+                // The format's own rule: a positive offset brings the words sooner.
+                *at = (*at - offset).max(0.);
                 for (at, _) in words {
-                    *at = (*at + offset).max(0.);
+                    *at = (*at - offset).max(0.);
                 }
             }
             paired.sort_by(|a, b| a.0.0.total_cmp(&b.0.0));
@@ -546,7 +547,7 @@ pub fn fetch(track: &Track, cache: &Path, source: &str, ticket: &Ticket) -> Resu
     // The source is part of the name, so changing it in Settings asks again rather
     // than showing what the old source found.
     let file = cache.join(format!(
-        "{}.{source}.json",
+        "{}.{source}.2.json",
         crate::model::digest(track.id.as_bytes())
     ));
     if let Ok(bytes) = std::fs::read(&file)
@@ -612,7 +613,7 @@ mod tests {
     }
     #[test]
     fn timestamps_offsets_and_repeat_lines() {
-        let l = Lyrics::parse("[offset:-500]\n[00:01.00][00:03.00]A\n[00:02.00]B");
+        let l = Lyrics::parse("[offset:500]\n[00:01.00][00:03.00]A\n[00:02.00]B");
         assert_eq!(l.active(0.4), None);
         assert_eq!(l.active(0.6), Some(0));
         assert_eq!(l.active(2.6), Some(2));

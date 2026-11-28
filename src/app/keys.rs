@@ -25,6 +25,10 @@ actions!(
     ]
 );
 
+/// Anywhere but in a text field. A shortcut that matches is taken before the key is
+/// ever typed, so without this an "m" in a search muted the song instead.
+const AWAY_FROM_TYPING: Option<&str> = Some("!Input");
+
 /// Riff's keyboard map (`defaultShortcuts` in its renderer) carried over to GPUI
 /// actions: the same keys, the same step sizes, and the same rule that a modal
 /// swallows everything except Escape — all fourteen of them, including P, which
@@ -32,24 +36,24 @@ actions!(
 pub(super) fn bindings() -> [KeyBinding; 19] {
     [
         KeyBinding::new("escape", Dismiss, None),
-        KeyBinding::new("space", PlayPause, None),
-        KeyBinding::new("ctrl-right", SkipNext, None),
-        KeyBinding::new("ctrl-left", SkipPrevious, None),
-        KeyBinding::new("shift-right", SeekForward, None),
-        KeyBinding::new("shift-left", SeekBack, None),
-        KeyBinding::new("ctrl-up", VolumeUp, None),
-        KeyBinding::new("ctrl-down", VolumeDown, None),
-        KeyBinding::new("m", ToggleMute, None),
-        KeyBinding::new("h", ToggleShuffle, None),
-        KeyBinding::new("r", CycleRepeat, None),
-        KeyBinding::new("l", ToggleLyrics, None),
-        KeyBinding::new("f", ToggleFullscreen, None),
-        KeyBinding::new("p", ToggleMiniPlayer, None),
+        KeyBinding::new("space", PlayPause, AWAY_FROM_TYPING),
+        KeyBinding::new("ctrl-right", SkipNext, AWAY_FROM_TYPING),
+        KeyBinding::new("ctrl-left", SkipPrevious, AWAY_FROM_TYPING),
+        KeyBinding::new("shift-right", SeekForward, AWAY_FROM_TYPING),
+        KeyBinding::new("shift-left", SeekBack, AWAY_FROM_TYPING),
+        KeyBinding::new("ctrl-up", VolumeUp, AWAY_FROM_TYPING),
+        KeyBinding::new("ctrl-down", VolumeDown, AWAY_FROM_TYPING),
+        KeyBinding::new("m", ToggleMute, AWAY_FROM_TYPING),
+        KeyBinding::new("h", ToggleShuffle, AWAY_FROM_TYPING),
+        KeyBinding::new("r", CycleRepeat, AWAY_FROM_TYPING),
+        KeyBinding::new("l", ToggleLyrics, AWAY_FROM_TYPING),
+        KeyBinding::new("f", ToggleFullscreen, AWAY_FROM_TYPING),
+        KeyBinding::new("p", ToggleMiniPlayer, AWAY_FROM_TYPING),
         KeyBinding::new("ctrl-k", FocusSearch, None),
         // Spotify's own keys for the library and for moving through pages.
-        KeyBinding::new("alt-shift-l", ToggleLibrary, None),
-        KeyBinding::new("alt-left", GoBack, None),
-        KeyBinding::new("alt-right", GoForward, None),
+        KeyBinding::new("alt-shift-l", ToggleLibrary, AWAY_FROM_TYPING),
+        KeyBinding::new("alt-left", GoBack, AWAY_FROM_TYPING),
+        KeyBinding::new("alt-right", GoForward, AWAY_FROM_TYPING),
         KeyBinding::new("ctrl-,", OpenSettings, None),
     ]
 }
@@ -142,7 +146,16 @@ fn guarded<A: Action>(
 /// already handled the keystroke, which is what keeps typing in the search box
 /// from triggering the letter keys.
 pub(super) fn with_keys(root: Div, entity: &Entity<PlayerApp>, window: &Window) -> Div {
-    root.on_action(guarded::<PlayPause>(entity, window, |this, _, cx| {
+    // The side buttons of a mouse go back and forward through the pages.
+    root.on_mouse_down(
+        MouseButton::Navigate(gpui::NavigationDirection::Back),
+        window.listener_for(entity, |this, _: &gpui::MouseDownEvent, _, cx| this.go_back(cx)),
+    )
+    .on_mouse_down(
+        MouseButton::Navigate(gpui::NavigationDirection::Forward),
+        window.listener_for(entity, |this, _: &gpui::MouseDownEvent, _, cx| this.go_forward(cx)),
+    )
+    .on_action(guarded::<PlayPause>(entity, window, |this, _, cx| {
         this.key_play_pause(cx)
     }))
     .on_action(guarded::<SkipNext>(entity, window, |this, _, cx| {
@@ -191,9 +204,7 @@ pub(super) fn with_keys(root: Div, entity: &Entity<PlayerApp>, window: &Window) 
         |this, window, cx| this.key_search(window, cx),
     ))
     .on_action(guarded::<ToggleLibrary>(entity, window, |this, _, cx| {
-        this.settings.sidebar_expanded = !this.settings.sidebar_expanded;
-        this.save();
-        cx.notify();
+        this.toggle_sidebar(cx);
     }))
     .on_action(guarded::<GoBack>(entity, window, |this, _, cx| this.go_back(cx)))
     .on_action(guarded::<GoForward>(entity, window, |this, _, cx| this.go_forward(cx)))
@@ -340,9 +351,17 @@ impl PlayerApp {
                 self.pre_mini = Some((f32::from(size.size.width), f32::from(size.size.height)));
             }
             let (width, height) = self.mini_size();
+            window.set_min_size(size(
+                px(crate::theme::WINDOW_CREATE_MIN_WIDTH),
+                px(crate::theme::WINDOW_CREATE_MIN_HEIGHT),
+            ));
             window.resize(size(px(width), px(height)));
             self.status = "Mini player. P puts the window back.".into();
         } else {
+            window.set_min_size(size(
+                px(crate::theme::WINDOW_MIN_WIDTH),
+                px(crate::theme::WINDOW_MIN_HEIGHT),
+            ));
             if let Some((width, height)) = self.pre_mini.take() {
                 window.resize(size(px(width), px(height)));
             }

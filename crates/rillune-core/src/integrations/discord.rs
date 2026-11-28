@@ -35,6 +35,8 @@ pub const RECONNECT: Duration = Duration::from_secs(15);
 /// Discord moves the clock when the start it was given drifts by more than this,
 /// which is a seek rather than the ordinary wobble between two looks.
 const DRIFT: i64 = 2;
+/// The Rich Presence art asset key of the logo, shown when a song has no cover.
+pub const LOGO_ASSET: &str = "rillune";
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Config {
@@ -335,6 +337,11 @@ fn show_as(
             assets = assets.large_text(album.as_str());
         }
         activity = activity.assets(assets);
+    } else if rich {
+        // A song with no picture of its own (a local file, most often) shows the
+        // Rillune logo, uploaded to the application's Rich Presence art assets under
+        // this key. An application without the asset just shows no picture.
+        activity = activity.assets(Assets::new().large_image(LOGO_ASSET).large_text("Rillune"));
     }
     if show_artist {
         // "Listening to <artist>" in the member list, the way Riff asks for it.

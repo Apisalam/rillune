@@ -5,6 +5,8 @@ impl PlayerApp {
     pub(super) fn search_popup(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut popup = div()
             .absolute()
+            // Nothing behind the list hears the mouse while it is over it.
+            .occlude()
             .top(px(46.))
             .left_0()
             .w_full()
@@ -43,7 +45,18 @@ impl PlayerApp {
                     .gap_3()
                     .cursor_pointer()
                     .hover(|s| s.bg(self.accent().opacity(0.10)))
-                    .on_click(cx.listener(move |this, _, _, cx| this.play_search(i, cx)))
+                    // On the press, anywhere on the row: the press also takes the caret
+                    // out of the field, which closes the list before a click is done.
+                    .on_mouse_down(
+                        MouseButton::Left,
+                        cx.listener(move |this, _, _, cx| {
+                            cx.stop_propagation();
+                            this.play_search(i, cx);
+                            this.suggestions = false;
+                            this.suggestions_until = None;
+                            cx.notify();
+                        }),
+                    )
                     .child(self.cover(track, 42.))
                     .child(
                         div()
@@ -62,10 +75,18 @@ impl PlayerApp {
             );
         }
         let popup = popup.child(
-            Button::new("all-search")
-                .ghost()
-                .label("View all results")
-                .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Search, cx))),
+            div()
+                .on_mouse_down(
+                    MouseButton::Left,
+                    cx.listener(|this, _, _, cx| {
+                        cx.stop_propagation();
+                        this.navigate(Page::Search, cx);
+                        this.suggestions = false;
+                        this.suggestions_until = None;
+                        cx.notify();
+                    }),
+                )
+                .child(Button::new("all-search").ghost().label("View all results").w_full()),
         );
         // The list drops into place under the field rather than appearing at once.
         if self.motion() {
@@ -471,6 +492,44 @@ impl PlayerApp {
                     columns = columns.child(stack);
                 }
                 content = content.child(columns);
+                // Riff's own way: speed and pitch as one control, like a turntable's.
+                content = content.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .justify_between()
+                        .gap_3()
+                        .px(px(crate::theme::EQ_ROW_PADDING_X))
+                        .child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(desktop::fs(crate::theme::EQ_NAME))
+                                        .font_weight(FontWeight::MEDIUM)
+                                        .child("Link speed and pitch"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(desktop::fs(crate::theme::EQ_BAND_LABEL))
+                                        .text_color(self.outline())
+                                        .child("Faster is higher and slower is lower, as on a turntable."),
+                                ),
+                        )
+                        .child(
+                            gpui_component::switch::Switch::new("link-pitch")
+                                .checked(self.settings.link_pitch)
+                                .on_click(cx.listener(|this, on: &bool, window, cx| {
+                                    this.settings.link_pitch = *on;
+                                    this.settings.pitch = if *on { 12. * this.settings.speed.log2() } else { 0. };
+                                    let pitch = this.settings.pitch;
+                                    this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
+                                    this.apply_audio(cx);
+                                })),
+                        ),
+                );
                 // `.eq-section-10band` sits lower down behind a hairline, with
                 // its heading and reset on one row above the ten bands.
                 content = content.child(
@@ -503,6 +562,7 @@ impl PlayerApp {
                                         .on_click(cx.listener(|this, _, w, cx| {
                                             this.settings.speed = 1.;
                                             this.settings.pitch = 0.;
+                                            this.settings.link_pitch = false;
                                             this.settings.reverb = 0.;
                                             this.settings.echo = 0.;
                                             this.settings.distortion = 0.;
@@ -554,7 +614,11 @@ impl PlayerApp {
                             div()
                                 .text_size(desktop::fs(crate::theme::EQ_BAND_LABEL))
                                 .text_color(self.outline())
-                                .child("Speed keeps the pitch; pitch moves without changing the speed."),
+                                .child(if self.settings.link_pitch {
+                                    "Speed and pitch move together."
+                                } else {
+                                    "Speed keeps the pitch; pitch moves without changing the speed."
+                                }),
                         ),
                 );
             }

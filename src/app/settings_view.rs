@@ -666,7 +666,7 @@ impl PlayerApp {
             "shelfmade" => self.show_shelf("made", on),
             "shelfservice" => self.show_shelf("service", on),
             "scrobble" => self.settings.lastfm_scrobble = on,
-            "tray" => self.settings.close_to_tray = on,
+            "tray" => self.settings.keep_in_tray = on,
             "autoupdate" => self.settings.auto_update = on,
             "hotkeys" => {
                 self.settings.global_shortcuts = on;
@@ -1138,7 +1138,7 @@ impl PlayerApp {
             vec![self.item(
                 "Minimize to tray on close",
                 Some(self.tray_hint()),
-                self.toggle("tray", self.settings.close_to_tray, cx),
+                self.toggle("tray", self.settings.keep_in_tray, cx),
             )],
         )
     }
@@ -1658,12 +1658,11 @@ impl PlayerApp {
                                 .small()
                                 .label("Choose yt-dlp")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                    this.ask_file(rfd::AsyncFileDialog::new(), cx, |this, p, cx| {
                                         this.settings.yt_dlp = p.to_string_lossy().into_owned();
                                         this.apply_audio(cx);
                                         this.status = "yt-dlp location saved.".into();
-                                    }
-                                    cx.notify();
+                                    });
                                 })),
                         )
                         .child(
@@ -1672,12 +1671,11 @@ impl PlayerApp {
                                 .small()
                                 .label("Choose FFmpeg")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(p) = rfd::FileDialog::new().pick_file() {
+                                    this.ask_file(rfd::AsyncFileDialog::new(), cx, |this, p, cx| {
                                         this.settings.ffmpeg = p.to_string_lossy().into_owned();
                                         this.apply_audio(cx);
                                         this.status = "FFmpeg location saved.".into();
-                                    }
-                                    cx.notify();
+                                    });
                                 })),
                         )
                         .into_any_element(),
@@ -1701,7 +1699,7 @@ impl PlayerApp {
                                 .small()
                                 .label("Choose folder")
                                 .on_click(cx.listener(|this, _, _, cx| {
-                                    if let Some(chosen) = rfd::FileDialog::new().pick_folder() {
+                                    this.ask_folder(cx, |this, chosen, _| {
                                         this.settings.downloads =
                                             chosen.to_string_lossy().into_owned();
                                         this.save();
@@ -1709,8 +1707,7 @@ impl PlayerApp {
                                             "Downloads now go to {}.",
                                             this.download_folder().display()
                                         );
-                                    }
-                                    cx.notify();
+                                    });
                                 })),
                         )
                         .into_any_element(),
@@ -2042,22 +2039,30 @@ impl PlayerApp {
                     .small()
                     .label("Import…")
                     .on_click(cx.listener(|this, _, window, cx| {
-                        let Some(path) = rfd::FileDialog::new().add_filter("Rillune theme", &["json"]).pick_file() else {
-                            return;
-                        };
-                        match std::fs::read(&path)
-                            .map_err(|e| e.to_string())
-                            .and_then(|b| serde_json::from_slice::<crate::model::SavedTheme>(&b).map_err(|e| e.to_string()))
-                        {
-                            Ok(theme) => {
-                                this.settings.saved_themes.push(theme.clone());
-                                this.use_theme(&theme, window, cx);
-                            }
-                            Err(e) => {
-                                this.status = format!("That file is not a Rillune theme: {e}");
-                                cx.notify();
-                            }
-                        }
+                        let _ = this;
+                        let dialog = rfd::AsyncFileDialog::new().add_filter("Rillune theme", &["json"]);
+                        // The theme's colours go into fields of the window, so this one
+                        // comes back with the window in hand.
+                        cx.spawn_in(window, async move |this, cx| {
+                            let Some(file) = dialog.pick_file().await else { return };
+                            let path = file.path().to_path_buf();
+                            let _ = this.update_in(cx, |this, window, cx| {
+                                match std::fs::read(&path)
+                                    .map_err(|e| e.to_string())
+                                    .and_then(|b| serde_json::from_slice::<crate::model::SavedTheme>(&b).map_err(|e| e.to_string()))
+                                {
+                                    Ok(theme) => {
+                                        this.settings.saved_themes.push(theme.clone());
+                                        this.use_theme(&theme, window, cx);
+                                    }
+                                    Err(e) => {
+                                        this.status = format!("That file is not a Rillune theme: {e}");
+                                        cx.notify();
+                                    }
+                                }
+                            });
+                        })
+                        .detach();
                     })),
             )
             .child(
@@ -2067,11 +2072,11 @@ impl PlayerApp {
                     .label("Export…")
                     .on_click(cx.listener(|this, _, _, cx| {
                         let theme = crate::model::SavedTheme::from_settings("My Rillune theme", &this.settings);
-                        if let Some(path) = rfd::FileDialog::new()
+                        let dialog = rfd::AsyncFileDialog::new()
                             .add_filter("Rillune theme", &["json"])
-                            .set_file_name("rillune-theme.json")
-                            .save_file()
-                        {
+                            .set_file_name("rillune-theme.json");
+                        this.ask(async move { dialog.save_file().await }, cx, move |this, file, _| {
+                            let path = file.path().to_path_buf();
                             this.status = match serde_json::to_vec_pretty(&theme)
                                 .map_err(|e| e.to_string())
                                 .and_then(|b| std::fs::write(&path, b).map_err(|e| e.to_string()))
@@ -2079,8 +2084,7 @@ impl PlayerApp {
                                 Ok(()) => "Theme exported.".into(),
                                 Err(e) => format!("The theme could not be saved: {e}"),
                             };
-                            cx.notify();
-                        }
+                        });
                     })),
             );
         self.item(

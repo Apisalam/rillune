@@ -6,8 +6,8 @@
 
 **A fast, native music player for Windows and Linux, written in Rust.**
 
-YouTube Music by default, TIDAL in lossless with your own subscription, SoundCloud and
-your own files, with synced lyrics, a sound lab and three skins.
+YouTube Music by default, SoundCloud and your own files (lossless included), with
+synced lyrics, a sound lab and three skins.
 
 [Download for Windows](https://github.com/Apisalam/rillune/releases/latest) ·
 [Install on Linux](#linux) ·
@@ -23,9 +23,9 @@ your own files, with synced lyrics, a sound lab and three skins.
   with [GPUI](https://www.gpui.rs/). A performance mode built with [Slint](https://slint.dev)
   stays at about 40 MB while playing, and the Classic window at about 20 MB.
 - **Plays from where the music is.** YouTube Music is the default source, with search,
-  Home shelves, artist, album and playlist pages, and radio for autoplay. TIDAL plays
-  High, Lossless and Max (FLAC up to 24-bit) with your own account. SoundCloud and
-  local files work too.
+  Home shelves, artist, album and playlist pages, and radio for autoplay. SoundCloud
+  works too, and your own FLAC files play losslessly, bit-perfect in exclusive mode
+  on Windows.
 - **Lyrics that follow the song.** Synced lyrics from LRCLIB and the services, with a
   word-by-word sweep, a full-screen lyrics view, and karaoke.
 - **A sound lab.** A 10-band equaliser, speed, pitch, echo, reverb, distortion,
@@ -80,7 +80,7 @@ checksums. You can point it at your own copies in Settings → Connections inste
 | Source | What works | Sign-in |
 |---|---|---|
 | **YouTube Music** | Search, Home, artists, albums, playlists, radio, lyrics; Low to Max quality | None |
-| **TIDAL** | Search, pages, radio, favourites, lyrics; High, Lossless and Max (FLAC) | Your own subscription and client ID. Rillune ships no TIDAL credentials |
+| **TIDAL** | Experimental and unverified. TIDAL lets outside apps play full songs only through its own player, so a TIDAL developer app does not give Rillune lossless | A client ID you are allowed to use; Rillune ships none |
 | **SoundCloud** | Search and playback | None |
 | **Local files** | MP3, FLAC, WAV, M4A/AAC, OGG and Opus, with embedded covers | None |
 | **Playlist import** | Spotify, Deezer, Apple Music, YouTube Music and SoundCloud links, M3U and JSON | None for public playlists |

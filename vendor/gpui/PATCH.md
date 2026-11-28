@@ -87,3 +87,10 @@ so with `dlopen` on, fontique no longer finds the functions and the Linux build
 fails. font-kit uses `source-fontconfig` here instead: fontconfig is linked like
 any other system library (every Linux desktop has it; building needs
 `libfontconfig-dev`).
+
+## A window floor that can change (Windows)
+
+`Window::set_min_size` changes the smallest size a window may be dragged to. Upstream
+fixes it when the window is created, so a window with a mini player had to be created
+at the mini player's floor and could be shrunk until nothing fitted. Elsewhere the
+call does nothing.

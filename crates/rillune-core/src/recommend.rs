@@ -125,7 +125,7 @@ fn artist_key(name: &str) -> String {
     source::norm(name)
 }
 /// Two uploads of one recording share a title and an artist, not an id.
-fn song_key(track: &Track) -> String {
+pub(crate) fn song_key(track: &Track) -> String {
     format!("{}\u{1}{}", source::norm(&track.title), source::norm(&track.artist))
 }
 
@@ -678,5 +678,38 @@ mod tests {
         assert!(picks.iter().all(|t| t.id != "seed"));
         assert_ne!(picks[0].artist, "Kai Fen", "the artist just played waits its five songs");
         assert!(picks.iter().any(|t| t.artist == "Kai Fen"), "and comes back after them: {picks:?}");
+    }
+}
+
+/// The first of each recording, in the order given. A service keeps several uploads
+/// of one song, and the catalogue ends up holding some of them twice.
+pub fn unique(tracks: Vec<Track>) -> Vec<Track> {
+    let mut seen = std::collections::HashSet::new();
+    tracks.into_iter().filter(|t| t.is_local() || seen.insert(song_key(t))).collect()
+}
+
+#[cfg(test)]
+mod unique_tests {
+    use super::*;
+
+    #[test]
+    fn a_recording_is_listed_once_and_files_are_all_kept() {
+        let song = |id: &str, title: &str, source: &str| Track {
+            id: id.into(),
+            title: title.into(),
+            artist: "The Neighbourhood".into(),
+            source: source.into(),
+            ..Track::default()
+        };
+        let ids: Vec<String> = unique(vec![
+            song("youtube:a", "Sweater Weather", "YouTube Music"),
+            song("ytmusic:a", "Sweater Weather", "YouTube Music"),
+            song("b", "Fallen Star", "YouTube Music"),
+            song("c", "Sweater Weather", "Local"),
+        ])
+        .into_iter()
+        .map(|t| t.id)
+        .collect();
+        assert_eq!(ids, ["youtube:a", "b", "c"]);
     }
 }

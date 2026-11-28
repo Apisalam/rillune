@@ -765,10 +765,8 @@ impl PlayerApp {
                         .ghost()
                         .label("Import lyrics")
                         .on_click(cx.listener(|this, _, _, cx| {
-                            if let Some(path) = rfd::FileDialog::new()
-                                .add_filter("Lyrics", &["lrc", "txt"])
-                                .pick_file()
-                            {
+                            let dialog = rfd::AsyncFileDialog::new().add_filter("Lyrics", &["lrc", "txt"]);
+                            this.ask_file(dialog, cx, |this, path, _| {
                                 match Lyrics::local(&path) {
                                     Ok(l) => {
                                         if let Some(track) = this.state.queue.current()
@@ -784,8 +782,7 @@ impl PlayerApp {
                                     }
                                     Err(e) => this.status = e.to_string(),
                                 }
-                                cx.notify();
-                            }
+                            });
                         })),
                 )
                 .into_any_element();
@@ -1266,14 +1263,83 @@ impl PlayerApp {
             .justify_center()
             .rounded_full()
             .cursor_pointer()
+            .relative()
+            // On is the accent with a dot under it, so it reads without comparing two
+            // greys; the mute button says it with its glyph.
             .text_color(if selected {
-                self.foreground()
+                self.accent()
             } else {
                 self.foreground().opacity(crate::theme::CONTROL_MUTED)
             })
             .hover(|state| state.bg(self.foreground().opacity(crate::theme::HOVER_STATE)))
             .active(|state| state.bg(self.foreground().opacity(crate::theme::PRESSED_STATE)))
             .child(icon(glyph).size(px(crate::theme::CONTROL_GLYPH)))
+            .when(selected && id != "mute", |button| {
+                button.child(
+                    div()
+                        .absolute()
+                        .bottom(px(1.))
+                        .left(px(crate::theme::CONTROL_BUTTON / 2. - 2.))
+                        .size(px(4.))
+                        .rounded_full()
+                        .bg(self.accent()),
+                )
+            })
+            // Repeat one and Smart Shuffle are more than on, and say so.
+            .when_some(self.control_mark(id), |button, mark| {
+                button.child(
+                    div()
+                        .absolute()
+                        .top(px(0.))
+                        .right(px(0.))
+                        .size(px(13.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(self.accent())
+                        .text_color(self.on_accent())
+                        .text_size(px(9.))
+                        .font_weight(FontWeight::BOLD)
+                        .child(mark),
+                )
+            })
+            .tooltip({
+                let hint = SharedString::from(self.control_hint(id));
+                move |window, cx| gpui_component::tooltip::Tooltip::new(hint.clone()).build(window, cx)
+            })
+    }
+    fn control_mark(&self, id: &str) -> Option<&'static str> {
+        match id {
+            "repeat" if self.state.queue.repeat == 2 => Some("1"),
+            "shuffle" if self.state.queue.shuffle && self.state.queue.smart => Some("+"),
+            _ => None,
+        }
+    }
+    /// What a button of the play bar does, and where it stands now.
+    fn control_hint(&self, id: &str) -> &'static str {
+        let queue = &self.state.queue;
+        match id {
+            "shuffle" => match (queue.shuffle, queue.smart) {
+                (true, true) => "Smart Shuffle is on: suggestions are mixed in (H)",
+                (true, false) => "Shuffle is on (H)",
+                _ => "Shuffle is off (H)",
+            },
+            "repeat" => match queue.repeat {
+                1 => "Repeat is on: the whole queue (R)",
+                2 => "Repeat is on: this song (R)",
+                _ => "Repeat is off (R)",
+            },
+            "previous" => "Previous (Ctrl + Left)",
+            "next" => "Next (Ctrl + Right)",
+            "queue" => "Queue",
+            "lyrics" if self.right_panel && self.lyrics_panel => "Hide the now playing panel (L)",
+            "lyrics" => "Now playing and lyrics (L)",
+            "sound" => "Sound Lab: equalizer, speed, pitch, reverb",
+            "mute" if self.settings.volume == 0. => "Unmute (M)",
+            "mute" => "Mute (M)",
+            _ => "",
+        }
     }
     /// `.btn-icon-pill` is the same 36 pixel circle but on `surface-container`
     /// with an `on-surface-variant` glyph, used for the like and fullscreen
@@ -1298,7 +1364,10 @@ impl PlayerApp {
             } else {
                 self.raised()
             })
-            .text_color(if selected {
+            // A liked song's heart is filled and in the accent.
+            .text_color(if selected && glyph == "liked" {
+                self.accent()
+            } else if selected {
                 self.on_accent_container()
             } else {
                 self.muted()
@@ -1306,6 +1375,16 @@ impl PlayerApp {
             .hover(|state| state.bg(self.foreground().opacity(crate::theme::HOVER_STATE)))
             .active(|state| state.bg(self.foreground().opacity(crate::theme::PRESSED_STATE)))
             .child(icon(glyph).size(px(crate::theme::PILL_GLYPH)))
+            .when_some(
+                match glyph {
+                    "liked" => Some("Remove from Liked Songs"),
+                    "like" => Some("Save to Liked Songs"),
+                    _ => None,
+                },
+                |pill, hint| {
+                    pill.tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(hint).build(window, cx))
+                },
+            )
     }
     /// `.time-label` is 36 pixels of centred 12 pixel type at 65% `on-surface`.
     pub(super) fn time_label(&self, seconds: f32) -> AnyElement {

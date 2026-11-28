@@ -15,13 +15,16 @@ pub struct Parameters {
     pub normalize: bool,
     /// Semitones up or down, on its own: the tempo does not move.
     pub pitch: f32,
-    /// The playback speed the engine resamples at. The shifter takes back the pitch
-    /// change resampling brings, so a faster song is not a higher one.
+    /// The playback speed. The song is resampled at it here, and the shifter takes
+    /// back the pitch change that brings, so a faster song is not a higher one.
     pub speed: f32,
+    /// Speed and pitch move together, as on a turntable: the shifter stays out of it
+    /// and the pitch is whatever the speed makes it.
+    pub linked: bool,
 }
 impl Default for Parameters {
     fn default() -> Self {
-        Self { eq: [0.; 10], reverb: 0., echo: 0., distortion: 0., normalize: false, pitch: 0., speed: 1. }
+        Self { eq: [0.; 10], reverb: 0., echo: 0., distortion: 0., normalize: false, pitch: 0., speed: 1., linked: false }
     }
 }
 impl From<&Settings> for Parameters {
@@ -34,6 +37,7 @@ impl From<&Settings> for Parameters {
             normalize: s.normalize,
             pitch: s.pitch,
             speed: s.speed,
+            linked: s.link_pitch,
         }
     }
 }
@@ -41,8 +45,137 @@ impl Parameters {
     /// How far the shifter moves the sound: the pitch asked for, less what the
     /// speed's resampling adds.
     pub fn transpose(&self) -> f32 {
+        if self.linked {
+            return 0.;
+        }
         let speed = self.speed.clamp(0.4, 2.5);
         self.pitch.clamp(-12., 12.) - 12. * speed.log2()
+    }
+}
+
+/// Where a song is, in seconds of the song itself: written by the effects as they
+/// take the song in, read by the engine. rodio's own clock counts what comes out, and
+/// only learns of a new speed at the decoder's next span, which a stream never has.
+#[derive(Clone, Default)]
+pub struct Clock(Arc<std::sync::atomic::AtomicU64>);
+impl Clock {
+    pub fn seconds(&self) -> f32 {
+        f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed)) as f32
+    }
+    fn set(&self, seconds: f64) {
+        self.0.store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+/// Playback speed: the song read at a moving point between its frames, along a cubic
+/// through the four around it. It runs here rather than in rodio, which re-reads a
+/// source's rate only at span boundaries: a streamed song has none, so a new speed
+/// was never heard and only its pitch correction was. At a speed of one the song
+/// passes through untouched.
+struct Varispeed {
+    channels: usize,
+    speed: f64,
+    /// How far between the middle two frames the next one is read.
+    at: f64,
+    /// Four frames, oldest first, interleaved. Empty while the song passes through.
+    window: Vec<f32>,
+    out: Vec<f32>,
+    read: usize,
+    /// Frames taken from the song.
+    taken: u64,
+    /// Samples of the current frame handed on so far, while passing through.
+    part: usize,
+    /// Frames of silence fed after the end.
+    ended: usize,
+}
+impl Varispeed {
+    fn new(channels: usize) -> Self {
+        Self {
+            channels,
+            speed: 1.,
+            at: 0.,
+            window: Vec::with_capacity(channels * 4),
+            out: Vec::with_capacity(channels),
+            read: 0,
+            taken: 0,
+            part: 0,
+            ended: 0,
+        }
+    }
+    fn reset(&mut self, taken: u64) {
+        self.window.clear();
+        self.out.clear();
+        (self.read, self.at, self.taken, self.part, self.ended) = (0, 0., taken, 0, 0);
+    }
+    /// One frame of the song into the window; silence once it has ended.
+    fn pull(&mut self, song: &mut impl Iterator<Item = f32>) {
+        if self.window.len() >= self.channels * 4 {
+            self.window.drain(..self.channels);
+        }
+        let mut got = false;
+        for _ in 0..self.channels {
+            let sample = if self.ended == 0 { song.next() } else { None };
+            got |= sample.is_some();
+            self.window.push(sample.unwrap_or(0.));
+        }
+        if got {
+            self.taken += 1
+        } else {
+            self.ended += 1
+        }
+    }
+    fn next(&mut self, song: &mut impl Iterator<Item = f32>) -> Option<f32> {
+        if self.read < self.out.len() {
+            self.read += 1;
+            return Some(self.out[self.read - 1]);
+        }
+        let c = self.channels;
+        if self.window.is_empty() {
+            // Only between two frames may the song stop passing through, or the
+            // channels would trade places.
+            if self.speed == 1. || self.part != 0 {
+                let sample = song.next()?;
+                self.part += 1;
+                if self.part == c {
+                    self.part = 0;
+                    self.taken += 1;
+                }
+                return Some(sample);
+            }
+            self.pull(song);
+            if self.ended > 0 {
+                return None;
+            }
+            // The frame before the first is the first again, so nothing jumps.
+            self.window.extend_from_within(..);
+            self.pull(song);
+            self.pull(song);
+            self.at = 0.;
+        }
+        // The middle pair has run off the end of the song.
+        if self.ended > 2 {
+            return None;
+        }
+        let t = self.at as f32;
+        let (t2, t3) = (t * t, t * t * t);
+        self.out.clear();
+        for ch in 0..c {
+            let [a, b, d, e] = [0, 1, 2, 3].map(|i| self.window[i * c + ch]);
+            let (before, after) = ((d - a) * 0.5, (e - b) * 0.5);
+            self.out.push(
+                (2. * t3 - 3. * t2 + 1.) * b
+                    + (t3 - 2. * t2 + t) * before
+                    + (3. * t2 - 2. * t3) * d
+                    + (t3 - t2) * after,
+            );
+        }
+        self.at += self.speed;
+        while self.at >= 1. {
+            self.at -= 1.;
+            self.pull(song);
+        }
+        self.read = 1;
+        self.out.first().copied()
     }
 }
 
@@ -305,6 +438,8 @@ pub struct Effects<S> {
     delay: Vec<f32>,
     cursor: usize,
     channel: usize,
+    varispeed: Varispeed,
+    clock: Clock,
     shifter: Shifter,
     /// Made the first time the reverb is turned up.
     reverb: Option<Reverb>,
@@ -330,6 +465,8 @@ impl<S: Source> Effects<S> {
             delay: vec![0.; rate * channels],
             cursor: 0,
             channel: 0,
+            varispeed: Varispeed::new(channels),
+            clock: Clock::default(),
             shifter: Shifter::new(channels, rate as u32),
             reverb: None,
             tick: 0,
@@ -339,6 +476,22 @@ impl<S: Source> Effects<S> {
             leveller: Leveller::default(),
             watched: crate::spectrum::watched(),
         }
+    }
+    /// Keep this clock at the song's place.
+    pub fn with_clock(mut self, clock: Clock) -> Self {
+        self.clock = clock;
+        self
+    }
+    /// The place in the song being heard: what has been taken in, less what the
+    /// shifter still holds.
+    fn tell_the_time(&self) {
+        let rate = f64::from(self.inner.sample_rate().get());
+        let held = if self.shifter.active() {
+            self.shifter.latency() as f64 * self.varispeed.speed
+        } else {
+            0.
+        };
+        self.clock.set(((self.varispeed.taken as f64 - held) / rate).max(0.));
     }
     /// Hand the analyser one sample of what is actually being sent to the device,
     /// and publish a reading every eighth window: about forty times a second at
@@ -364,16 +517,6 @@ impl<S: Source> Effects<S> {
 impl<S: Source> Iterator for Effects<S> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
-        let mut sample = match self.inner.next() {
-            Some(sample) => sample,
-            // The song is over, but a shifted song still has its last moment inside
-            // the shifter.
-            None => {
-                let tail = self.shifter.drain()?;
-                self.channel = (self.channel + 1) % self.history.len();
-                return Some(tail.clamp(-1., 1.));
-            }
-        };
         if self.tick == 0
             && let Ok(settings) = self.control.try_lock()
         {
@@ -394,10 +537,24 @@ impl<S: Source> Iterator for Effects<S> {
             }
             self.settings = *settings;
             self.shifter.set(self.settings.transpose());
+            self.varispeed.speed = f64::from(self.settings.speed.clamp(0.4, 2.5));
         }
         if self.tick == 0 {
             self.watched = crate::spectrum::watched();
         }
+        if self.tick.is_multiple_of(256) {
+            self.tell_the_time();
+        }
+        let mut sample = match self.varispeed.next(&mut self.inner) {
+            Some(sample) => sample,
+            // The song is over, but a shifted song still has its last moment inside
+            // the shifter.
+            None => {
+                let tail = self.shifter.drain()?;
+                self.channel = (self.channel + 1) % self.history.len();
+                return Some(tail.clamp(-1., 1.));
+            }
+        };
         self.tick = (self.tick + 1) % 1024;
         if self.shifter.active() {
             sample = self.shifter.push(sample);
@@ -456,8 +613,10 @@ impl<S: Source> Iterator for Effects<S> {
     }
 }
 impl<S: Source> Source for Effects<S> {
+    /// None: neither the rate nor the channels change from start to end (the speed is
+    /// applied here), so the mixer converts the song in one unbroken run.
     fn current_span_len(&self) -> Option<usize> {
-        self.inner.current_span_len()
+        None
     }
     fn channels(&self) -> rodio::ChannelCount {
         self.inner.channels()
@@ -470,6 +629,9 @@ impl<S: Source> Source for Effects<S> {
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         self.inner.try_seek(pos)?;
+        let rate = f64::from(self.inner.sample_rate().get());
+        self.varispeed.reset((pos.as_secs_f64() * rate) as u64);
+        self.clock.set(pos.as_secs_f64());
         self.delay.fill(0.);
         self.history.fill([[0.; 2]; 10]);
         self.cursor = 0;
@@ -604,14 +766,16 @@ mod tests {
 
     #[test]
     fn speed_keeps_the_pitch_by_shifting_against_the_resampling() {
-        // The engine resamples at 1.5x, which would raise 440 Hz to 660 Hz; the
-        // shifter hands the effects a sound a fifth (and a bit) lower, so after the
-        // resampling it is 440 Hz again.
+        // Read at 1.5x, 440 Hz would be 660 Hz; the shifter takes it back down.
         let p = Parameters { speed: 1.5, ..Parameters::default() };
         assert!((p.transpose() + 12. * 1.5f32.log2()).abs() < 1e-4);
         let out = render(tone(440., 2., 1), 1, p);
-        let f = dominant(middle(&out, 1), 1) * 1.5;
-        assert!((f - 440.).abs() < 440. * 0.01, "after resampling, {f:.1}");
+        let f = dominant(middle(&out, 1), 1);
+        assert!((f - 440.).abs() < 440. * 0.01, "at 1.5x, {f:.1}");
+        // Linked, the pitch goes where the speed takes it.
+        let out = render(tone(440., 2., 1), 1, Parameters { speed: 1.5, linked: true, ..Parameters::default() });
+        let f = dominant(middle(&out, 1), 1);
+        assert!((f - 660.).abs() < 660. * 0.01, "linked at 1.5x, {f:.1}");
         // With no pitch and no speed the shifter is not in the way at all.
         let plain = tone(440., 0.5, 2);
         assert_eq!(render(plain.clone(), 2, Parameters::default()), plain);

@@ -317,7 +317,8 @@ pub fn built_in_presets() -> Vec<Preset> {
     vec![
         Preset::new("Default", 1., 0., 0., 0., 0.),
         Preset::new("Speed up", 1.25, 0., 0., 0., 0.),
-        Preset::new("Slowed + reverb", 0.85, 0., 0.45, 0., 0.),
+        // Down with the speed, as a slowed record goes: 12 log2(0.85) semitones.
+        Preset::new("Slowed + reverb", 0.85, -2.81, 0.45, 0., 0.),
         Preset::new("Nightcore", 1.12, 2., 0., 0., 0.),
         Preset::new("Distortion", 1., 0., 0., 0., 0.45),
         bass,
@@ -390,6 +391,8 @@ pub struct Settings {
     pub volume: f32,
     pub crossfade: f32,
     pub speed: f32,
+    /// Speed and pitch move together, as on a turntable.
+    pub link_pitch: bool,
     pub pitch: f32,
     pub reverb: f32,
     pub echo: f32,
@@ -469,8 +472,9 @@ pub struct Settings {
     #[serde(default = "shown_by_default")]
     pub lastfm_scrobble: bool,
     /// Closing the window leaves the player in the tray. Riff does this on Windows.
-    #[serde(default = "crate::integrations::tray::close_to_tray_by_default")]
-    pub close_to_tray: bool,
+    /// Off unless asked for, under a key of its own: earlier versions stored it as on
+    /// for everyone, so closing the window left a process nobody had asked for.
+    pub keep_in_tray: bool,
     /// Ctrl+Shift with Space and the arrows, from anywhere on the desktop.
     pub global_shortcuts: bool,
     /// Look for a new release on GitHub twice a day.
@@ -511,6 +515,7 @@ impl Default for Settings {
             volume: 0.65,
             crossfade: 3.,
             speed: 1.,
+            link_pitch: false,
             pitch: 0.,
             reverb: 0.,
             echo: 0.,
@@ -562,7 +567,7 @@ impl Default for Settings {
             lastfm_key: String::new(),
             lastfm_secret: String::new(),
             lastfm_scrobble: true,
-            close_to_tray: crate::integrations::tray::close_to_tray_by_default(),
+            keep_in_tray: false,
             global_shortcuts: false,
             exclusive: false,
         }

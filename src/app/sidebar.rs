@@ -145,10 +145,65 @@ impl PlayerApp {
     /// Expanded or the collapsed rail; the Classic window mode is always the rail.
     pub(super) fn sidebar_width(&self) -> f32 {
         if self.expanded_sidebar() {
-            crate::theme::DRAWER
+            match self.desktop.sidebar_width {
+                width if width >= crate::theme::DRAWER_MIN => width.min(crate::theme::DRAWER_MAX),
+                _ => crate::theme::DRAWER,
+            }
+            .min(crate::theme::drawer_room(
+                self.viewport_width,
+                self.right_panel,
+                self.settings.right_panel_width,
+            ))
         } else {
             RAIL_WIDTH
         }
+    }
+    /// The sidebar's edge pulled to `x`: wider or narrower, folded into the rail when
+    /// pushed far enough in, and back out when pulled again.
+    pub(super) fn pull_sidebar(&mut self, viewport: f32, x: f32, cx: &mut Context<Self>) {
+        let width = if self.desktop.sidebar_right() { viewport - x } else { x } - crate::theme::LAYOUT_PADDING;
+        let open = width >= crate::theme::DRAWER_LETS_GO;
+        if open && crate::theme::panel_crowds_sidebar(self.viewport_width, self.right_panel) {
+            self.right_panel = false;
+        }
+        self.settings.sidebar_expanded = open;
+        if open {
+            self.desktop.sidebar_width = width.clamp(crate::theme::DRAWER_MIN, crate::theme::DRAWER_MAX);
+        }
+        cx.notify();
+    }
+    /// The strip along the sidebar's edge that it is pulled by.
+    fn sidebar_edge(&self) -> AnyElement {
+        div()
+            .id("sidebar-edge")
+            .absolute()
+            .top_0()
+            .bottom_0()
+            .w(px(crate::theme::PANEL_EDGE_WIDTH))
+            .map(|edge| {
+                if self.desktop.sidebar_right() {
+                    edge.left(px(-10.))
+                } else {
+                    edge.right(px(-10.))
+                }
+            })
+            .occlude()
+            .cursor_col_resize()
+            .group("sidebar-edge")
+            .on_drag(SidebarEdge, move |_, _, _, cx| cx.new(|_| DragPixel))
+            .child(
+                div()
+                    .absolute()
+                    .left(px(5.))
+                    .top(relative(crate::theme::PANEL_EDGE_INSET))
+                    .bottom(relative(crate::theme::PANEL_EDGE_INSET))
+                    .w(px(crate::theme::PANEL_EDGE_BAR))
+                    .rounded(px(1.))
+                    .group_hover("sidebar-edge", |bar| {
+                        bar.bg(self.accent().opacity(crate::theme::PANEL_EDGE_ALPHA))
+                    }),
+            )
+            .into_any_element()
     }
     pub(super) fn save_desktop(&self) {
         if self.writable
@@ -157,8 +212,14 @@ impl PlayerApp {
             eprintln!("Rillune persistence: {error}");
         }
     }
-    fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
-        self.settings.sidebar_expanded = !self.settings.sidebar_expanded;
+    pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {
+        let open = !self.expanded_sidebar();
+        // In a narrow window the open panel holds the sidebar to its rail; asking for
+        // the sidebar puts the panel away rather than doing nothing.
+        if open && crate::theme::panel_crowds_sidebar(self.viewport_width, self.right_panel) {
+            self.right_panel = false;
+        }
+        self.settings.sidebar_expanded = open;
         self.save();
         cx.notify();
     }
@@ -166,6 +227,7 @@ impl PlayerApp {
     pub(super) fn sidebar(&self, cx: &mut Context<Self>) -> AnyElement {
         let drawer = self.expanded_sidebar();
         div()
+            .relative()
             .w(px(self.sidebar_width()))
             .h_full()
             .flex_shrink_0()
@@ -174,6 +236,7 @@ impl PlayerApp {
             .gap(px(8.))
             .child(self.places(drawer, cx))
             .child(self.library_card(drawer, cx))
+            .child(self.sidebar_edge())
             .into_any_element()
     }
 
@@ -406,34 +469,8 @@ impl PlayerApp {
             .px(px(12.))
             .pb(px(8.))
             .overflow_x_scroll();
-        if !current.is_empty() {
-            row = row.child(
-                div()
-                    .id("library-filter-clear")
-                    .size(px(32.))
-                    .flex()
-                    .items_center()
-                    .justify_center()
-                    .rounded_full()
-                    .cursor_pointer()
-                    .bg(self.foreground().opacity(0.08))
-                    .text_color(self.muted())
-                    .hover(|style| style.bg(self.foreground().opacity(0.14)))
-                    .tooltip(|window, cx| Tooltip::new("Show everything").build(window, cx))
-                    .child(icon("close").size(px(14.)))
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.desktop.library_filter.clear();
-                        this.save_desktop();
-                        cx.notify();
-                    })),
-            );
-        }
         for (index, name) in desktop::FILTERS.iter().enumerate() {
-            let on = current == *name;
-            // With one on, Spotify leaves only that one standing.
-            if !current.is_empty() && !on {
-                continue;
-            }
+            let on = current == *name || (current.is_empty() && index == 0);
             row = row.child(
                 div()
                     .id(("library-filter", index))
@@ -455,11 +492,7 @@ impl PlayerApp {
                     })
                     .child(*name)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        if this.desktop.library_filter == *name {
-                            this.desktop.library_filter.clear();
-                        } else {
-                            this.desktop.library_filter = (*name).into();
-                        }
+                        this.desktop.library_filter = (*name).into();
                         this.save_desktop();
                         cx.notify();
                     })),
@@ -472,14 +505,14 @@ impl PlayerApp {
             .w_full()
             .flex_shrink_0()
             .child(row)
-            .when(current.is_empty(), |wrap| {
+            .when(self.sidebar_width() < 320., |wrap| {
                 wrap.child(
                     div()
                         .absolute()
                         .top_0()
                         .right_0()
                         .h(px(30.))
-                        .w(px(36.))
+                        .w(px(24.))
                         .bg(linear_gradient(
                             90.,
                             linear_color_stop(self.panel().opacity(0.), 0.),
@@ -585,10 +618,20 @@ impl PlayerApp {
             ("Reading your library…", "")
         } else if !query.is_empty() {
             ("Nothing matches", "Try another word, or clear the search.")
-        } else if self.desktop.library_filter == "Downloaded" {
+        } else if self.desktop.library_filter == "Local files" {
             (
-                "Nothing downloaded yet",
-                "Download songs, or add music from your computer, and they show here.",
+                "No music from this computer yet",
+                "Add songs or a folder with the two buttons below, and they show here.",
+            )
+        } else if self.desktop.library_filter == "Albums" {
+            (
+                "No albums saved yet",
+                "Like a song, or put it in a playlist, and its album shows here.",
+            )
+        } else if self.desktop.library_filter == "Artists" {
+            (
+                "No artists saved yet",
+                "Like a song, or put it in a playlist, and its artist shows here.",
             )
         } else {
             (
@@ -619,7 +662,7 @@ impl PlayerApp {
                         .child(body),
                 )
             })
-            .when(query.is_empty() && self.desktop.library_filter.is_empty(), |card| {
+            .when(query.is_empty() && matches!(self.desktop.library_filter.as_str(), "" | "Playlists"), |card| {
                 card.child(
                     div().flex().gap(px(8.)).child(
                         Button::new("library-empty-create")
@@ -891,17 +934,14 @@ impl PlayerApp {
 
     /// A picture of the listener's own for a playlist.
     pub(super) fn choose_playlist_cover(&mut self, id: i64, cx: &mut Context<Self>) {
-        if let Some(path) = rfd::FileDialog::new()
-            .add_filter("Pictures", &["png", "jpg", "jpeg", "webp"])
-            .pick_file()
-        {
-            self.desktop
+        let dialog = rfd::AsyncFileDialog::new().add_filter("Pictures", &["png", "jpg", "jpeg", "webp"]);
+        self.ask_file(dialog, cx, move |app, path, _| {
+            app.desktop
                 .playlist_covers
                 .insert(id, path.to_string_lossy().into_owned());
-            self.save_desktop();
-            self.status = "Cover changed.".into();
-            cx.notify();
-        }
+            app.save_desktop();
+            app.status = "Cover changed.".into();
+        });
     }
 
     /// The picture that stands for an item: the listener's own choice, a 2×2 mosaic

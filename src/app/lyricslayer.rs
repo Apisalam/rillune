@@ -234,7 +234,7 @@ pub fn column(
         let distance = active.map_or(index + 1, |a| a.abs_diff(index));
         let past = active.is_some_and(|a| index < a);
         let rtl = crate::lyrics::is_rtl(line);
-        let text: AnyElement = if sung {
+        let text: StyledText = if sung {
             let ends = line_end(lyrics, index);
             match lyrics
                 .words
@@ -256,18 +256,40 @@ pub fn column(
                             },
                         )
                     });
-                    StyledText::new(line.trim().to_owned()).with_highlights(highlights).into_any_element()
+                    StyledText::new(line.trim().to_owned()).with_highlights(highlights)
                 }
                 // The text goes straight into the line's box, so a wrapped line is
                 // aligned across the whole width rather than inside a box that shrank
                 // to its longest row.
-                None => SharedString::from(line.trim().to_owned()).into_any_element(),
+                None => StyledText::new(line.trim().to_owned()),
             }
         } else {
             // Some services lead a line with a space, which pushes it off centre.
-            SharedString::from(line.trim().to_owned()).into_any_element()
+            StyledText::new(line.trim().to_owned())
         };
-        let at = *at as f32;
+        // Where the song has to go for this line to be the one lit, which is not the
+        // line's own time when the listener has shifted the lyrics.
+        let offset = feed.offset;
+        let at = (*at - offset).max(0.) as f32;
+        // A word that has a time of its own takes the song to it.
+        let text = match lyrics
+            .words
+            .get(index)
+            .filter(|w| !w.is_empty())
+            .and_then(|w| Some((word_ranges(line.trim(), w)?, w)))
+        {
+            Some((ranges, words)) => {
+                let starts: Vec<f32> = words.iter().map(|(t, _)| (*t - offset).max(0.) as f32).collect();
+                let seek = seek.clone();
+                gpui::InteractiveText::new(("lyric-words", index), text)
+                    .on_click(ranges, move |word, _, cx| {
+                        cx.stop_propagation();
+                        seek(starts[word], cx)
+                    })
+                    .into_any_element()
+            }
+            None => text.into_any_element(),
+        };
         let seek = seek.clone();
         let mut row = div()
             .id(("lyric-line", index))
@@ -339,8 +361,9 @@ pub struct LyricsLayer {
     /// Where each line's top landed in the last frame, in window pixels.
     tops: Rc<RefCell<Vec<f32>>>,
     key: String,
-    /// A wheel moved the column: follow the song again after this.
-    manual_until: Option<Instant>,
+    /// A wheel moved the column: it stays where it was put until the listener comes
+    /// back to the sung line, by the button or by choosing a line.
+    away: bool,
     task: Option<Task<()>>,
 }
 
@@ -351,7 +374,7 @@ impl LyricsLayer {
             app,
             tops: Rc::new(RefCell::new(Vec::new())),
             key: String::new(),
-            manual_until: None,
+            away: false,
             task: None,
         }
     }
@@ -397,12 +420,11 @@ impl LyricsLayer {
             self.key = feed.key.clone();
             self.tops.borrow_mut().clear();
             feed.scroll = 0.;
+            self.away = false;
         }
         let target = self.target(&feed);
-        let follow = self.manual_until.is_none_or(|t| Instant::now() >= t);
         let mut settled = true;
-        if follow && let Some(target) = target {
-            self.manual_until = None;
+        if !self.away && let Some(target) = target {
             let gap = target - feed.scroll;
             if !feed.motion || gap.abs() < 0.5 {
                 feed.scroll = target;
@@ -465,8 +487,13 @@ impl Render for LyricsLayer {
             return div().into_any_element();
         }
         let app = self.app.clone();
+        let layer = cx.entity().downgrade();
         let seek: Rc<dyn Fn(f32, &mut App)> = Rc::new(move |at, cx| {
             let _ = app.update(cx, |player, cx| player.command(Command::Seek(at), cx));
+            let _ = layer.update(cx, |layer, cx| {
+                layer.away = false;
+                layer.start(cx);
+            });
         });
         let b = feed.bounds;
         div()
@@ -486,12 +513,40 @@ impl Render for LyricsLayer {
                     .zip(layer.tops.borrow().first())
                     .map_or(0., |(l, f)| (l - f).max(0.));
                 feed.scroll = (feed.scroll - delta).clamp(0., most);
-                layer.manual_until = Some(Instant::now() + Duration::from_secs(3));
+                layer.away = true;
                 drop(feed);
                 layer.start(cx);
                 cx.notify();
             }))
             .child(column(&feed, seek, Some(self.tops.clone())))
+            .when(self.away, |layer| {
+                layer.child(
+                    div().absolute().bottom(px(14.)).left_0().right_0().flex().justify_center().child(
+                        div()
+                            .id("lyrics-return")
+                            .occlude()
+                            .cursor_pointer()
+                            .flex()
+                            .items_center()
+                            .gap(px(8.))
+                            .px(px(16.))
+                            .py(px(8.))
+                            .rounded_full()
+                            .bg(feed.accent)
+                            .text_color(if feed.accent.l > 0.6 { gpui::black() } else { gpui::white() })
+                            .text_size(px(13.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .shadow_lg()
+                            .child(icon("lyrics").size(px(16.)))
+                            .child("Back to the current line")
+                            .on_click(cx.listener(|layer, _, _, cx| {
+                                layer.away = false;
+                                layer.start(cx);
+                                cx.notify();
+                            })),
+                    ),
+                )
+            })
             .into_any_element()
     }
 }

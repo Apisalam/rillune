@@ -175,7 +175,7 @@ impl PlayerApp {
     /// The window was asked to close. With "minimize to tray on close" on and a tray
     /// to come back from, it hides instead. Returns whether it may really close.
     pub(super) fn close_requested(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        if self.settings.close_to_tray && self.system.tray.is_some() {
+        if self.settings.keep_in_tray && self.system.tray.is_some() {
             self.system.native.hide(window);
             cx.notify();
             return false;

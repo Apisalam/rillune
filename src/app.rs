@@ -2,6 +2,7 @@ mod anim;
 mod catalog;
 mod columns;
 mod desktop;
+mod dialogs;
 mod sidebar;
 mod square;
 mod stats;
@@ -145,6 +146,8 @@ enum Page {
 /// The value carried by the drag that resizes the now playing panel.
 #[derive(Clone, Copy)]
 struct PanelEdge;
+/// The sidebar's edge, pulled to widen it or pushed to fold it into its rail.
+struct SidebarEdge;
 
 /// GPUI needs something to render as the thing being dragged; the panel edge
 /// drags an invisible pixel so nothing follows the cursor.
@@ -840,7 +843,7 @@ impl PlayerApp {
         let (download_asked, download_results) = download::queue();
         let specs = [
             (0.5, 1.75, 0.01, settings.speed),
-            (-12., 12., 1., settings.pitch),
+            (-12., 12., 0.1, settings.pitch),
             (0., 1., 0.01, settings.reverb),
             (0., 1., 0.01, settings.echo),
             (0., 1., 0.01, settings.distortion),
@@ -989,11 +992,26 @@ impl PlayerApp {
             }));
         }
         for (i, slider) in effects.iter().enumerate() {
-            subscriptions.push(cx.subscribe(slider, move |this, _, event, cx| {
+            subscriptions.push(cx.subscribe_in(slider, window, move |this, _, event, window, cx| {
                 let SliderEvent::Change(value) = event;
                 let value = value.start();
                 match i {
-                    0 => this.settings.speed = value,
+                    // Linked, the two are one control seen two ways.
+                    0 => {
+                        this.settings.speed = value;
+                        if this.settings.link_pitch {
+                            this.settings.pitch = 12. * value.log2();
+                            let pitch = this.settings.pitch;
+                            this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
+                        }
+                    }
+                    1 if this.settings.link_pitch => {
+                        this.settings.speed = 2f32.powf(value / 12.).clamp(0.5, 1.75);
+                        this.settings.pitch = 12. * this.settings.speed.log2();
+                        let (speed, pitch) = (this.settings.speed, this.settings.pitch);
+                        this.effects[0].update(cx, |s, cx| s.set_value(speed, window, cx));
+                        this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
+                    }
                     1 => this.settings.pitch = value,
                     2 => this.settings.reverb = value,
                     3 => this.settings.echo = value,
@@ -1926,12 +1944,10 @@ impl PlayerApp {
     }
     /// Brings in an M3U or JSON playlist file as a new playlist.
     fn import_playlist_file(&mut self, cx: &mut Context<Self>) {
-        let Some(path) = rfd::FileDialog::new()
-            .add_filter("Playlists", &["m3u", "m3u8", "json"])
-            .pick_file()
-        else {
-            return;
-        };
+        let dialog = rfd::AsyncFileDialog::new().add_filter("Playlists", &["m3u", "m3u8", "json"]);
+        self.ask_file(dialog, cx, |app, path, cx| app.read_playlist_file(path, cx));
+    }
+    fn read_playlist_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         let read = if path
             .extension()
             .is_some_and(|x| x.eq_ignore_ascii_case("json"))
@@ -1968,19 +1984,20 @@ impl PlayerApp {
             .find(|(stored, _)| *stored == id)
             .map(|(_, n)| n.clone())
             .unwrap_or_else(|| "Playlist".into());
-        let Some(path) = rfd::FileDialog::new()
+        let dialog = rfd::AsyncFileDialog::new()
             .set_file_name(format!("{name}.m3u8"))
             .add_filter("M3U playlist", &["m3u8", "m3u"])
-            .add_filter("JSON playlist", &["json"])
-            .save_file()
-        else {
-            return;
-        };
+            .add_filter("JSON playlist", &["json"]);
+        self.ask(async move { dialog.save_file().await }, cx, move |app, file, cx| {
+            app.write_playlist_file(id, &name, file.path(), cx)
+        });
+    }
+    fn write_playlist_file(&mut self, id: i64, name: &str, path: &std::path::Path, cx: &mut Context<Self>) {
         let tracks = self.store.playlist(id).unwrap_or_default();
         let written = if path.extension().is_some_and(|x| x.eq_ignore_ascii_case("json")) {
-            crate::imports::write_json(&path, &name, &tracks)
+            crate::imports::write_json(path, name, &tracks)
         } else {
-            crate::imports::write_m3u(&path, &tracks)
+            crate::imports::write_m3u(path, &tracks)
         };
         match written {
             Ok(()) => self.say(format!("Saved {} songs to {}.", tracks.len(), path.display()), ToastKind::Success, cx),
@@ -2035,6 +2052,7 @@ impl PlayerApp {
     fn apply_preset(&mut self, preset: crate::model::Preset, window: &mut Window, cx: &mut Context<Self>) {
         self.settings.speed = preset.speed.clamp(0.5, 1.75);
         self.settings.pitch = preset.pitch.clamp(-12., 12.);
+        self.settings.link_pitch = false;
         self.settings.reverb = preset.reverb.clamp(0., 1.);
         self.settings.echo = preset.echo.clamp(0., 1.);
         self.settings.distortion = preset.distortion.clamp(0., 1.);
@@ -2583,6 +2601,16 @@ impl PlayerApp {
                     self.indexed_track = metadata;
                 }
                 if let Ok(Some(saved)) = self.store.get(&track.id) {
+                    // The queue's own copy may be older than the library's: a like made
+                    // on another page, or before the queue was saved.
+                    if track.liked != saved.liked {
+                        for t in &mut Arc::make_mut(&mut self.state.queue).tracks {
+                            if t.id == track.id {
+                                t.liked = saved.liked;
+                            }
+                        }
+                        self.queue_change(cx);
+                    }
                     track.liked = saved.liked;
                     track.cover = saved.cover;
                 }
@@ -3117,6 +3145,17 @@ impl PlayerApp {
         if let Err(e) = self.store.upsert(&track) {
             self.status = e.to_string()
         }
+        // The queue holds its own copy of the song, and the hearts in the play bar and
+        // the panel are drawn from it.
+        let held = self.state.queue.tracks.iter().any(|t| t.id == track.id);
+        if held {
+            for t in &mut Arc::make_mut(&mut self.state.queue).tracks {
+                if t.id == track.id {
+                    t.liked = track.liked;
+                }
+            }
+            self.queue_change(cx);
+        }
         self.refresh();
         cx.notify();
     }
@@ -3603,6 +3642,22 @@ impl Render for PlayerApp {
                     });
                 }
             })
+            .on_drag_move::<SidebarEdge>({
+                let dragged = cx.entity().clone();
+                move |event, _, cx| {
+                    let x = f32::from(event.event.position.x);
+                    dragged.update(cx, |this, cx| this.pull_sidebar(width, x, cx));
+                }
+            })
+            .on_drop::<SidebarEdge>({
+                let dragged = cx.entity().clone();
+                move |_, _, cx| {
+                    dragged.update(cx, |this, _| {
+                        this.save();
+                        this.save_desktop();
+                    });
+                }
+            })
             .on_drop::<PanelEdge>({
                 let dragged = cx.entity().clone();
                 move |_, _, cx| {
@@ -3624,6 +3679,7 @@ impl Render for PlayerApp {
                     .downcast_ref::<ExternalPaths>()
                     .is_some_and(|paths| !paths.paths().is_empty())
                     || value.downcast_ref::<PanelEdge>().is_some()
+                    || value.downcast_ref::<SidebarEdge>().is_some()
             })
             .on_drop::<ExternalPaths>({
                 let window_owner = cx.entity().clone();
@@ -4219,6 +4275,10 @@ pub fn run() -> anyhow::Result<()> {
                     ..Default::default()
                 },
                 |window, cx| {
+                    window.set_min_size(size(
+                        px(crate::theme::WINDOW_MIN_WIDTH),
+                        px(crate::theme::WINDOW_MIN_HEIGHT),
+                    ));
                     let app = cx.new(|cx| {
                         let mut app = PlayerApp::new(window, cx, opened.clone());
                         if !notice.is_empty() && app.status.is_empty() {

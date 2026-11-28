@@ -276,7 +276,7 @@ impl Store {
                 out.push(t)
             }
         }
-        Ok(out)
+        Ok(crate::recommend::unique(out))
     }
     /// How many songs a kind of list holds, so a page can say what it is a page of.
     /// The filters are the same ones the list itself is read with, which is the only
@@ -304,9 +304,12 @@ impl Store {
             as usize)
     }
     pub fn history(&self) -> Result<Vec<Track>> {
-        let mut st=self.connection.prepare("SELECT t.data FROM history h JOIN tracks t ON t.id=h.id ORDER BY h.played DESC LIMIT 80")?;
+        let mut st=self.connection.prepare("SELECT t.data FROM history h JOIN tracks t ON t.id=h.id ORDER BY h.played DESC LIMIT 200")?;
         let rows = st.query_map([], |r| r.get::<_, String>(0))?;
-        rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect()
+        let played: Result<Vec<Track>> = rows.map(|r| Ok(serde_json::from_str(&r?)?)).collect();
+        let mut played = crate::recommend::unique(played?);
+        played.truncate(80);
+        Ok(played)
     }
     /// The listening history for autoplay, newest first: each song with when it last
     /// played and how often it was played through and skipped.
@@ -415,7 +418,7 @@ impl Store {
         for row in rows {
             out.push(serde_json::from_str(&row?)?);
         }
-        Ok(out)
+        Ok(crate::recommend::unique(out))
     }
     /// How many songs one artist or record holds, hidden ones aside.
     pub fn count_group(&self, kind: &str, name: &str) -> Result<usize> {

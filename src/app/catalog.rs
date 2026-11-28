@@ -11,9 +11,6 @@ use std::{
     path::{Path, PathBuf},
 };
 
-/// An artist or record needs this many songs in the library to be listed: a single
-/// song from a search is not something a listener keeps.
-pub(crate) const GROUP_MIN: usize = 3;
 /// At most this many covers stand for one item: the 2×2 mosaic.
 const MOSAIC: usize = 4;
 
@@ -282,7 +279,12 @@ pub(crate) fn assemble(
 
     let mut artists: HashMap<String, Vec<&Song>> = HashMap::new();
     let mut albums: HashMap<(String, String), Vec<&Song>> = HashMap::new();
-    for song in songs {
+    // An artist or a record is the listener's through a song they kept: liked, filed
+    // in a playlist, or on this computer. Everything autoplay ever played is in the
+    // catalogue too, and none of that was saved by anyone.
+    let filed: std::collections::HashSet<&str> =
+        playlists.iter().flat_map(|(_, _, ids)| ids.iter().map(String::as_str)).collect();
+    for song in songs.iter().filter(|s| s.liked || s.local || filed.contains(s.id.as_str())) {
         let artist = song.artist.trim();
         if !artist.is_empty() {
             artists.entry(artist.to_string()).or_default().push(song);
@@ -297,23 +299,19 @@ pub(crate) fn assemble(
     }
     let mut groups: Vec<Item> = Vec::new();
     for (name, members) in artists {
-        if members.len() >= GROUP_MIN {
-            let mut item = gather(&mut members.into_iter());
-            item.kind = Kind::Artist;
-            item.name = name;
-            item.covers.truncate(1);
-            groups.push(item);
-        }
+        let mut item = gather(&mut members.into_iter());
+        item.kind = Kind::Artist;
+        item.name = name;
+        item.covers.truncate(1);
+        groups.push(item);
     }
     for ((name, artist), members) in albums {
-        if members.len() >= GROUP_MIN {
-            let mut item = gather(&mut members.into_iter());
-            item.kind = Kind::Album;
-            item.name = name;
-            item.artist = artist;
-            item.covers.truncate(1);
-            groups.push(item);
-        }
+        let mut item = gather(&mut members.into_iter());
+        item.kind = Kind::Album;
+        item.name = name;
+        item.artist = artist;
+        item.covers.truncate(1);
+        groups.push(item);
     }
     // A stable order to start from; the sidebar sorts it the way the listener asked.
     groups.sort_by(|a, b| a.key().cmp(&b.key()));
@@ -335,11 +333,10 @@ pub(crate) fn visible<'a>(
     let mut shown: Vec<&Item> = items
         .iter()
         .filter(|item| match filter {
-            "Playlists" => matches!(item.kind, Kind::Playlist(_) | Kind::Liked),
             "Artists" => item.kind == Kind::Artist,
             "Albums" => item.kind == Kind::Album,
-            "Downloaded" => item.downloaded(),
-            _ => true,
+            "Local files" => item.kind == Kind::Songs,
+            _ => matches!(item.kind, Kind::Playlist(_) | Kind::Liked),
         })
         .filter(|item| {
             query.is_empty()
@@ -419,7 +416,7 @@ mod tests {
             .filter(|i| i.kind == Kind::Artist)
             .map(|i| i.name.as_str())
             .collect();
-        assert_eq!(artists, vec!["Kai"], "two songs, or one, are not kept");
+        assert_eq!(artists, vec!["Kai", "Zara"], "Lone was played and never kept");
         assert!(items.iter().any(|i| i.kind == Kind::Album && i.name == "First" && i.artist == "Kai"));
     }
 
@@ -445,17 +442,19 @@ mod tests {
         assert_eq!(playlists[1].kind, Kind::Playlist(2), "played last comes first");
         let pinned = visible(&items, "Playlists", "", "Recents", &[1]);
         assert_eq!(pinned[1].kind, Kind::Playlist(1), "a pin outranks recency");
-        let downloaded = visible(&items, "Downloaded", "", "Alphabetical", &[]);
-        assert!(downloaded.iter().all(|i| i.downloaded()));
-        assert!(downloaded.iter().any(|i| i.name == "Kai"));
+        assert_eq!(visible(&items, "", "", "Recents", &[]), playlists, "playlists are where it opens");
+        let local = visible(&items, "Local files", "", "Alphabetical", &[]);
+        assert!(!local.is_empty() && local.iter().all(|i| i.kind == Kind::Songs));
     }
 
     #[test]
     fn search_matches_name_or_artist_and_sorts_alphabetically() {
         let items = library();
-        let found = visible(&items, "", "kai", "Alphabetical", &[]);
-        let names: Vec<&str> = found.iter().map(|i| i.name.as_str()).collect();
-        assert_eq!(names, vec!["First", "Kai"]);
+        let named = |filter: &str| -> Vec<String> {
+            visible(&items, filter, "kai", "Alphabetical", &[]).iter().map(|i| i.name.clone()).collect()
+        };
+        assert_eq!(named("Albums"), ["First"], "a record is found by its artist");
+        assert_eq!(named("Artists"), ["Kai"]);
         assert!(visible(&items, "", "nothing like this", "Recents", &[]).is_empty());
     }
 

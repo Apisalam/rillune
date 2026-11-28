@@ -15,7 +15,9 @@ PKGS=(
   libwayland-dev         # wayland-client / wayland-protocols
   libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev
   libfreetype-dev        # text shaping
+  libfontconfig-dev      # font lookup (font-kit and Slint's fontique link it)
   libvulkan-dev          # blade-graphics renderer
+  libdbus-1-dev          # media controls
 )
 
 echo "== installing ${#PKGS[@]} packages =="

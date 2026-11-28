@@ -1694,6 +1694,11 @@ impl Window {
         self.platform_window.bounds()
     }
 
+    /// Change the smallest size the window may be dragged to.
+    pub fn set_min_size(&mut self, size: Size<Pixels>) {
+        self.platform_window.set_min_size(size);
+    }
+
     /// Set the content size of the window.
     pub fn resize(&mut self, size: Size<Pixels>) {
         self.platform_window.resize(size);

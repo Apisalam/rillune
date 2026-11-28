@@ -14,7 +14,8 @@ use std::sync::atomic::{AtomicU32, Ordering};
 pub(crate) const KEY: &str = "desktop";
 
 /// The library filter pills, in the order the sidebar shows them.
-pub(crate) const FILTERS: [&str; 4] = ["Playlists", "Artists", "Albums", "Downloaded"];
+/// The kinds Your Library holds, one shown at a time; the first is where it opens.
+pub(crate) const FILTERS: [&str; 4] = ["Playlists", "Albums", "Artists", "Local files"];
 /// The sidebar's sort orders.
 pub(crate) const LIBRARY_SORTS: [&str; 3] = ["Recents", "Recently added", "Alphabetical"];
 
@@ -169,6 +170,8 @@ pub(crate) struct Desktop {
     pub playlist_covers: HashMap<i64, String>,
     /// The library as a list or a grid of covers when expanded.
     pub library_grid: bool,
+    /// How wide the open sidebar was pulled; nothing pulled yet is its own width.
+    pub sidebar_width: f32,
     pub columns: ColumnsLayout,
     /// 4 weeks, 6 months or All time.
     pub stats_range: String,
@@ -189,6 +192,7 @@ impl Default for Desktop {
             pinned: Vec::new(),
             playlist_covers: HashMap::new(),
             library_grid: false,
+            sidebar_width: 0.,
             columns: ColumnsLayout::default(),
             stats_range: "4 weeks".into(),
         }
