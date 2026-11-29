@@ -509,6 +509,23 @@ mod file_tests {
     }
 
     #[test]
+    #[ignore = "reaches the services"]
+    fn public_playlists_are_read_from_the_services() {
+        let tools = crate::provider::Tools::discover("", "");
+        for link in [
+            "https://www.deezer.com/playlist/3155776842",
+            "https://open.spotify.com/playlist/37i9dQZF1DXcBWIGoYBM5M",
+            "https://music.apple.com/us/playlist/todays-hits/pl.f4d106fed2bd41149aaacabb233eb5eb",
+            "https://music.youtube.com/playlist?list=RDCLAK5uy_kmPRjHDECIcuVwnKsx2Ng7fyNgFKWNJFs",
+        ] {
+            match crate::provider::playlist(&tools, link, &Ticket::detached()) {
+                Ok(t) => println!("{link}: {} songs, first {} - {}", t.len(), t[0].artist, t[0].title),
+                Err(e) => println!("{link}: {e}"),
+            }
+        }
+    }
+
+    #[test]
     fn every_kind_of_playlist_file_names_its_songs() {
         let (_, t) = read("a.pls", "[playlist]\nFile2=x.mp3\nTitle2=B - Two\nFile1=y.mp3\nTitle1=A - One\nLength1=61\n").unwrap();
         assert_eq!((t[0].artist.as_str(), t[0].title.as_str(), t[0].duration), ("A", "One", 61.));
