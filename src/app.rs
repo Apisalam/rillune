@@ -1,6 +1,7 @@
 mod anim;
 mod catalog;
 mod columns;
+mod columns_layout;
 mod desktop;
 mod dialogs;
 mod sidebar;
@@ -8,6 +9,7 @@ mod square;
 mod stats;
 mod stats_view;
 mod imagecache;
+mod import_view;
 mod lyricslayer;
 mod hero;
 mod home;
@@ -399,7 +401,11 @@ pub struct PlayerApp {
     searching: bool,
     home_loading: bool,
     importing: bool,
-    importing_playlist: bool,
+    import: import_view::ImportState,
+    layout: columns_layout::LayoutState,
+    /// A name for what was read without a window at hand, put in the field at the
+    /// next frame.
+    import_name: Option<String>,
     lyric_loading: bool,
     art_loading: bool,
     status: String,
@@ -1204,7 +1210,9 @@ impl PlayerApp {
             searching: false,
             home_loading: false,
             importing: false,
-            importing_playlist: false,
+            import: Default::default(),
+            layout: Default::default(),
+            import_name: None,
             lyric_loading: false,
             art_loading: false,
             status: String::new(),
@@ -1956,39 +1964,6 @@ impl PlayerApp {
         cx.notify();
     }
     /// Brings in an M3U or JSON playlist file as a new playlist.
-    fn import_playlist_file(&mut self, cx: &mut Context<Self>) {
-        let dialog = rfd::AsyncFileDialog::new().add_filter("Playlists", &["m3u", "m3u8", "json"]);
-        self.ask_file(dialog, cx, |app, path, cx| app.read_playlist_file(path, cx));
-    }
-    fn read_playlist_file(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        let read = if path
-            .extension()
-            .is_some_and(|x| x.eq_ignore_ascii_case("json"))
-        {
-            crate::imports::json(&path)
-        } else {
-            crate::imports::m3u(&path)
-        };
-        match read.and_then(|(name, tracks)| {
-            let mut name = name;
-            let mut n = 2;
-            while self.playlists.iter().any(|(_, existing)| existing.eq_ignore_ascii_case(&name)) {
-                name = format!("{} ({n})", name.trim_end_matches(|c: char| c == ')' || c.is_ascii_digit() || c == '(' || c == ' '));
-                n += 1;
-            }
-            let count = tracks.len();
-            self.store.save_playlist(None, &name, &tracks).map(|id| (id, name, count))
-        }) {
-            Ok((id, name, count)) => {
-                self.modal = Modal::None;
-                self.say(format!("Imported {name}: {count} songs."), ToastKind::Success, cx);
-                self.refresh();
-                self.navigate(Page::Playlist(id), cx);
-            }
-            Err(e) => self.say(e.to_string(), ToastKind::Error, cx),
-        }
-        cx.notify();
-    }
     /// Saves a playlist as an M3U or JSON file, whichever ending the listener chose.
     fn export_playlist(&mut self, id: i64, cx: &mut Context<Self>) {
         let name = self
@@ -2251,34 +2226,7 @@ impl PlayerApp {
             self.searching = false;
             match result {
                 Ok(tracks) => {
-                    if self.importing_playlist {
-                        let name = self.name.read(cx).value().to_string();
-                        match self.store.save_playlist(
-                            None,
-                            if name.trim().is_empty() {
-                                "Imported playlist"
-                            } else {
-                                &name
-                            },
-                            &tracks,
-                        ) {
-                            Ok(_) => {
-                                self.status = if tracks.iter().any(|t| crate::imports::imported(&t.source))
-                                {
-                                    format!(
-                                        "Imported {} public titles. Playback uses matched YouTube recordings.",
-                                        tracks.len()
-                                    )
-                                } else {
-                                    format!("Imported {} songs", tracks.len())
-                                };
-                                self.modal = Modal::None;
-                                self.refresh();
-                            }
-                            Err(e) => self.status = e.to_string(),
-                        }
-                        self.importing_playlist = false;
-                    } else {
+                    {
                         let mut ids: HashSet<_> =
                             self.results.iter().map(|t| t.id.clone()).collect();
                         let fresh: Vec<Track> = tracks
@@ -2298,7 +2246,6 @@ impl PlayerApp {
                 }
                 Err(e) => {
                     self.status = e;
-                    self.importing_playlist = false;
                 }
             }
             changed = true;
@@ -3526,6 +3473,9 @@ impl Render for PlayerApp {
         self.viewport_width = f32::from(window.viewport_size().width);
         self.viewport_height = f32::from(window.viewport_size().height);
         self.scale = window.scale_factor();
+        if let Some(name) = self.import_name.take() {
+            self.name.update(cx, |i, cx| i.set_value(name, window, cx));
+        }
         // The desktop switched between light and dark: a System theme follows it.
         let system_light = matches!(
             window.appearance(),

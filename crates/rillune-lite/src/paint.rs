@@ -49,6 +49,8 @@ pub struct Painter<'a> {
     pub w: usize,
     pub h: usize,
     pub scale: f32,
+    /// What drawing is kept to, in device pixels: left, top, right, bottom.
+    bounds: [i32; 4],
 }
 
 fn blend(dst: u32, src: u32, a: u32) -> u32 {
@@ -63,7 +65,81 @@ fn blend(dst: u32, src: u32, a: u32) -> u32 {
     mix(16) | mix(8) | mix(0)
 }
 
+impl<'a> Painter<'a> {
+    pub fn new(buf: &'a mut [u32], w: usize, h: usize, scale: f32) -> Self {
+        Self { buf, w, h, scale, bounds: [0, 0, w as i32, h as i32] }
+    }
+}
+
 impl Painter<'_> {
+    /// Keep what is drawn next inside a rectangle, until `unclip`.
+    pub fn clip(&mut self, r: Rect) {
+        self.bounds = [
+            self.px(r.x).max(0),
+            self.px(r.y).max(0),
+            self.px(r.x + r.w).min(self.w as i32),
+            self.px(r.y + r.h).min(self.h as i32),
+        ];
+    }
+    pub fn unclip(&mut self) {
+        self.bounds = [0, 0, self.w as i32, self.h as i32];
+    }
+    fn dot(&mut self, x: i32, y: i32, color: u32, a: u32) {
+        let [l, t, r, b] = self.bounds;
+        if a > 0 && x >= l && x < r && y >= t && y < b {
+            let i = y as usize * self.w + x as usize;
+            self.buf[i] = blend(self.buf[i], color, a);
+        }
+    }
+    /// A filled rectangle with round corners, one colour running into another from top
+    /// to bottom.
+    pub fn round(&mut self, r: Rect, radius: f32, top: u32, bottom: u32) {
+        let (x0, y0) = (self.px(r.x), self.px(r.y));
+        let (x1, y1) = (self.px(r.x + r.w), self.px(r.y + r.h));
+        let radius = (radius * self.scale).min((x1 - x0) as f32 / 2.).min((y1 - y0) as f32 / 2.);
+        for y in y0..y1 {
+            let part = ((y - y0) * 255 / (y1 - y0 - 1).max(1)) as u32;
+            let color = blend(top, bottom, part);
+            // How far into a corner's square this row is.
+            let dy = (radius - (y - y0) as f32 - 0.5).max(radius - (y1 - y) as f32 + 0.5).max(0.);
+            for x in x0..x1 {
+                let dx = (radius - (x - x0) as f32 - 0.5).max(radius - (x1 - x) as f32 + 0.5).max(0.);
+                let a = if dx > 0. && dy > 0. { (radius - (dx * dx + dy * dy).sqrt() + 0.5).clamp(0., 1.) } else { 1. };
+                self.dot(x, y, color, (a * 255.) as u32);
+            }
+        }
+    }
+    /// A filled shape with straight sides, its corners in order.
+    pub fn poly(&mut self, points: &[(f32, f32)], color: u32) {
+        let s = self.scale;
+        let at: Vec<(f32, f32)> = points.iter().map(|(x, y)| (x * s, y * s)).collect();
+        let span = |v: fn(&(f32, f32)) -> f32| {
+            at.iter().map(v).fold((f32::MAX, f32::MIN), |(a, b), n| (a.min(n), b.max(n)))
+        };
+        let ((x0, x1), (y0, y1)) = (span(|p| p.0), span(|p| p.1));
+        let inside = |x: f32, y: f32| {
+            let mut odd = false;
+            for i in 0..at.len() {
+                let (a, b) = (at[i], at[(i + 1) % at.len()]);
+                if (a.1 > y) != (b.1 > y) && x < (b.0 - a.0) * (y - a.1) / (b.1 - a.1) + a.0 {
+                    odd = !odd;
+                }
+            }
+            odd
+        };
+        for y in y0.floor() as i32..=y1.ceil() as i32 {
+            for x in x0.floor() as i32..=x1.ceil() as i32 {
+                // Sixteen samples a pixel, which is what keeps a small arrow's edge clean.
+                let mut hits = 0;
+                for sy in 0..4 {
+                    for sx in 0..4 {
+                        hits += u32::from(inside(x as f32 + 0.125 + sx as f32 * 0.25, y as f32 + 0.125 + sy as f32 * 0.25));
+                    }
+                }
+                self.dot(x, y, color, hits * 255 / 16);
+            }
+        }
+    }
     fn px(&self, v: f32) -> i32 {
         (v * self.scale).round() as i32
     }
@@ -82,23 +158,13 @@ impl Painter<'_> {
             self.buf[row + x0 as usize..row + x1.max(x0) as usize].fill(color);
         }
     }
-    /// A raised (or, with `inset`, sunken) one-pixel bevel around a face.
-    pub fn bevel(&mut self, r: Rect, face: u32, light: u32, dark: u32, inset: bool) {
-        self.fill(r, face);
-        let (top, bottom) = if inset { (dark, light) } else { (light, dark) };
-        let t = 1. / self.scale;
-        self.fill(Rect::new(r.x, r.y, r.w, t), top);
-        self.fill(Rect::new(r.x, r.y, t, r.h), top);
-        self.fill(Rect::new(r.x, r.y + r.h - t, r.w, t), bottom);
-        self.fill(Rect::new(r.x + r.w - t, r.y, t, r.h), bottom);
-    }
     /// Text with its baseline at `y`, clipped at `right`. Returns where it ended.
     #[allow(clippy::too_many_arguments)]
     pub fn text(&mut self, fonts: &mut Fonts, text: &str, x: f32, y: f32, size: f32, color: u32, right: f32) -> f32 {
         let px = size * self.scale;
         let mut pen = self.px(x) as f32;
         let base = self.px(y);
-        let limit = self.px(right);
+        let limit = self.px(right.min(100_000.));
         for c in text.chars() {
             let (m, bitmap) = fonts.glyph(c, px).clone();
             let gx = pen.round() as i32 + m.xmin;
@@ -107,20 +173,8 @@ impl Painter<'_> {
             }
             let gy = base - m.height as i32 - m.ymin;
             for row in 0..m.height {
-                let y = gy + row as i32;
-                if y < 0 || y >= self.h as i32 {
-                    continue;
-                }
                 for col in 0..m.width {
-                    let x = gx + col as i32;
-                    if x < 0 || x >= self.w as i32 {
-                        continue;
-                    }
-                    let a = bitmap[row * m.width + col] as u32;
-                    if a > 0 {
-                        let i = y as usize * self.w + x as usize;
-                        self.buf[i] = blend(self.buf[i], color, a);
-                    }
+                    self.dot(gx + col as i32, gy + row as i32, color, bitmap[row * m.width + col] as u32);
                 }
             }
             pen += m.advance_width;

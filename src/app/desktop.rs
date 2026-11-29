@@ -60,8 +60,8 @@ pub(crate) struct ColumnsLayout {
     pub descending: bool,
     /// Songs grouped under album headers that carry the cover.
     pub grouped: bool,
-    pub facets: bool,
-    pub properties: bool,
+    /// The panels and how they share the window.
+    pub tree: super::columns_layout::Node,
     pub dark: bool,
     /// Which facet is open: Genre, Artist or Album.
     pub facet: String,
@@ -80,9 +80,8 @@ impl Default for ColumnsLayout {
             sort: String::new(),
             descending: false,
             grouped: true,
-            facets: true,
-            properties: true,
-            dark: false,
+            tree: Default::default(),
+            dark: true,
             facet: "Artist".into(),
         }
     }
@@ -108,6 +107,7 @@ impl ColumnsLayout {
         for column in &mut self.columns {
             column.width = column.width.clamp(COLUMN_MIN, COLUMN_MAX);
         }
+        self.tree = self.tree.repaired();
         // The title is what a row is; it cannot be hidden.
         if let Some(title) = self.columns.iter_mut().find(|c| c.key == "title") {
             title.shown = true;

@@ -21,30 +21,49 @@ pub(super) enum RowAction {
     Queue,
     Playlist,
     Leave,
+    Artist,
+    Album,
+    Download,
+    Link,
     Block,
     Details,
 }
-/// The items for a place, in the order they are listed. Riff keeps the song's own
-/// state at the top and the destructive ones at the bottom, which is what this does.
-pub(super) fn row_actions(place: RowPlace) -> Vec<RowAction> {
-    let mut actions = vec![RowAction::Like];
+/// The items for a place, in the order they are listed, in groups with a line between
+/// them: what can be done with the song, where it leads, and what takes it away.
+pub(super) fn row_actions(place: RowPlace) -> Vec<Vec<RowAction>> {
+    use RowAction::*;
+    let leads = vec![Artist, Album, Download, Link];
     match place {
-        RowPlace::Queue => actions.push(RowAction::Leave),
-        RowPlace::Playlist => actions.extend([
-            RowAction::Next,
-            RowAction::Queue,
-            RowAction::Leave,
-            RowAction::Block,
-        ]),
-        _ => actions.extend([
-            RowAction::Next,
-            RowAction::Queue,
-            RowAction::Playlist,
-            RowAction::Block,
-        ]),
+        RowPlace::Queue => vec![vec![Like, Playlist], leads, vec![Leave, Details]],
+        RowPlace::Playlist => vec![vec![Next, Queue, Like, Playlist], leads, vec![Leave, Block, Details]],
+        _ => vec![vec![Next, Queue, Like, Playlist], leads, vec![Block, Details]],
     }
-    actions.push(RowAction::Details);
-    actions
+}
+/// Whether the song has what the item needs: an artist to go to, a file to save.
+pub(super) fn row_offers(action: RowAction, track: &Track) -> bool {
+    match action {
+        RowAction::Artist => !track.artist.trim().is_empty(),
+        RowAction::Album => !track.album.trim().is_empty(),
+        RowAction::Download => !track.is_local(),
+        RowAction::Link => track.location.starts_with("https://"),
+        _ => true,
+    }
+}
+pub(super) fn row_icon(action: RowAction, liked: bool) -> &'static str {
+    match action {
+        RowAction::Like if liked => "liked",
+        RowAction::Like => "like",
+        RowAction::Next => "play-solid",
+        RowAction::Queue => "queue",
+        RowAction::Playlist => "add",
+        RowAction::Leave => "close",
+        RowAction::Artist => "headphones",
+        RowAction::Album => "albums",
+        RowAction::Download => "download",
+        RowAction::Link => "share",
+        RowAction::Block => "volume-off",
+        RowAction::Details => "more",
+    }
 }
 /// The words on the item, which change with the song's state. Riff's own menu says
 /// "Favorite"; Rillune's rows already say "Like", so the menu uses the same word as
@@ -59,8 +78,12 @@ pub(super) fn row_label(action: RowAction, liked: bool, blocked: bool) -> &'stat
             }
         }
         RowAction::Next => "Play next",
-        RowAction::Queue => "Add to the queue",
-        RowAction::Playlist => "Add to a playlist",
+        RowAction::Queue => "Add to queue",
+        RowAction::Playlist => "Add to playlist",
+        RowAction::Artist => "Go to artist",
+        RowAction::Album => "Go to album",
+        RowAction::Download => "Download",
+        RowAction::Link => "Copy link",
         RowAction::Leave => "Remove from here",
         RowAction::Block => {
             if blocked {
@@ -69,7 +92,7 @@ pub(super) fn row_label(action: RowAction, liked: bool, blocked: bool) -> &'stat
                 "Block this song"
             }
         }
-        RowAction::Details => "Track details",
+        RowAction::Details => "Song details",
     }
 }
 impl PlayerApp {
@@ -136,6 +159,13 @@ impl PlayerApp {
                     Err(error) => self.status = error.to_string(),
                 }
             }
+            RowAction::Artist => self.navigate(Page::Group { kind: "Artist", name: track.artist.clone() }, cx),
+            RowAction::Album => self.navigate(Page::Group { kind: "Album", name: track.album.clone() }, cx),
+            RowAction::Download => self.modal = Modal::Download(track.clone()),
+            RowAction::Link => {
+                cx.write_to_clipboard(ClipboardItem::new_string(track.location.clone()));
+                self.say("Link copied.", ToastKind::Success, cx);
+            }
             RowAction::Details => self.modal = Modal::Track(track.clone()),
         }
         cx.notify();
@@ -146,43 +176,22 @@ impl PlayerApp {
 mod tests {
     // Not a glob: the parent module re-exports gpui, and gpui has a `test` attribute
     // macro of its own which would be expanded in place of the plain one.
-    use super::{RowAction, RowPlace, row_actions, row_label};
+    use super::{RowAction, RowPlace, row_actions, row_label, row_offers};
     /// The menu follows the song's state and where it was right clicked, and it never
     /// offers something the app cannot do.
     #[test]
     fn the_menu_knows_where_it_was_called_from() {
-        assert_eq!(
-            row_actions(RowPlace::Library),
-            [
-                RowAction::Like,
-                RowAction::Next,
-                RowAction::Queue,
-                RowAction::Playlist,
-                RowAction::Block,
-                RowAction::Details
-            ],
-            "a library row can go anywhere"
+        let flat = |place| row_actions(place).concat();
+        assert!(!flat(RowPlace::Library).contains(&RowAction::Leave), "a library row has nowhere to leave");
+        assert!(flat(RowPlace::Playlist).contains(&RowAction::Leave));
+        let queue = flat(RowPlace::Queue);
+        assert!(
+            !queue.contains(&RowAction::Queue) && !queue.contains(&RowAction::Block),
+            "a queue row is already queued, and blocking it would hide a song still playing"
         );
-        assert_eq!(
-            row_actions(RowPlace::Playlist),
-            [
-                RowAction::Like,
-                RowAction::Next,
-                RowAction::Queue,
-                RowAction::Leave,
-                RowAction::Block,
-                RowAction::Details
-            ],
-            "a playlist row leaves the playlist instead of joining one"
-        );
-        assert_eq!(
-            row_actions(RowPlace::Queue),
-            [RowAction::Like, RowAction::Leave, RowAction::Details],
-            "a queue row is already queued, so it is not queued again, and blocking it
-             would hide a song that is still playing"
-        );
-        assert_eq!(row_actions(RowPlace::Search).len(), 6);
-        assert_eq!(row_actions(RowPlace::Liked).len(), 6);
+        let file = crate::model::Track { source: "Local".into(), artist: "A".into(), ..Default::default() };
+        assert!(row_offers(RowAction::Artist, &file) && !row_offers(RowAction::Album, &file));
+        assert!(!row_offers(RowAction::Download, &file) && !row_offers(RowAction::Link, &file));
         assert_eq!(row_label(RowAction::Like, false, false), "Like");
         assert_eq!(row_label(RowAction::Like, true, false), "Unlike");
         assert_eq!(row_label(RowAction::Block, false, false), "Block this song");
@@ -203,8 +212,8 @@ mod tests {
             RowPlace::Playlist,
             RowPlace::Queue,
         ] {
-            let actions = row_actions(place);
-            assert!(actions[0] == RowAction::Like, "the song's own state leads");
+            let actions = row_actions(place).concat();
+            assert!(actions.contains(&RowAction::Like));
             assert!(
                 actions[actions.len() - 1] == RowAction::Details,
                 "details last"

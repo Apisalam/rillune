@@ -1,5 +1,5 @@
 use super::*;
-use crate::app::row_menu::{RowPlace, row_actions, row_label};
+use crate::app::row_menu::{RowPlace, row_actions, row_icon, row_label, row_offers};
 use crate::download;
 use gpui_component::menu::{ContextMenuExt, PopupMenu, PopupMenuItem};
 
@@ -46,37 +46,57 @@ impl PlayerApp {
                             window.zoom_window();
                         }
                     })
+                    .when(column >= 150., |brand| {
+                        brand.child(
+                            div()
+                                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+                                .child(
+                                    glyph_button("brand-toggle", "Collapse the sidebar", "sidebar-lines", self.muted())
+                                        .on_click(cx.listener(|this, _, _, cx| this.toggle_sidebar(cx))),
+                                ),
+                        )
+                    })
+                    // The mark keeps its own violet, whatever the accent is.
                     .child(
                         div()
-                            .size(px(32.))
-                            .rounded(px(crate::theme::RADIUS_SMALL))
-                            .bg(self.accent())
+                            .size(px(40.))
+                            .flex_none()
+                            .rounded(px(12.))
+                            .bg(linear_gradient(
+                                135.,
+                                linear_color_stop(rgb(0x7B6CFF), 0.),
+                                linear_color_stop(rgb(0x24186E), 1.),
+                            ))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("brand").size(px(22.)).text_color(self.on_accent())),
+                            .child(icon("brand").size(px(26.)).text_color(white())),
                     )
                     // The collapsed rail leaves room for the mark alone.
-                    .when(column >= 150., |brand| brand.child(
-                        div()
-                            .flex()
-                            .flex_col()
-                            .min_w_0()
-                            .child(
-                                div()
-                                    .text_size(desktop::fs(crate::theme::TRACK_TITLE))
-                                    .font_weight(FontWeight::SEMIBOLD)
-                                    .truncate()
-                                    .child("Rillune"),
-                            )
-                            .child(
-                                div()
-                                    .text_size(desktop::fs(crate::theme::CHIP))
-                                    .text_color(self.muted())
-                                    .truncate()
-                                    .child("by apisalam"),
-                            ),
-                    )),
+                    .when(column >= 150., |brand| {
+                        brand.child(
+                            div()
+                                .flex()
+                                .flex_col()
+                                .min_w_0()
+                                .child(
+                                    div()
+                                        .text_size(desktop::fs(19.))
+                                        .line_height(px(22.))
+                                        .font_weight(FontWeight::BOLD)
+                                        .truncate()
+                                        .child("Rillune"),
+                                )
+                                .child(
+                                    div()
+                                        .text_size(desktop::fs(12.))
+                                        .line_height(px(15.))
+                                        .text_color(self.muted())
+                                        .truncate()
+                                        .child(concat!("Version ", env!("CARGO_PKG_VERSION"))),
+                                ),
+                        )
+                    }),
             )
             .child(
                 div()
@@ -638,18 +658,24 @@ impl PlayerApp {
         let owner = cx.entity().clone();
         row.context_menu(move |menu: PopupMenu, _, _| {
             let mut menu = menu.min_w(px(crate::theme::ROW_MENU_WIDTH));
-            for action in offered.iter().copied() {
-                let owner = owner.clone();
-                let track = menu_track.clone();
-                menu = menu.item(
-                    PopupMenuItem::new(row_label(action, liked_now, blocked_now)).on_click(
-                        move |_, _, cx| {
-                            owner.update(cx, |this, cx| {
-                                this.row_action(action, &track, menu_index, place, cx);
-                            });
-                        },
-                    ),
-                );
+            for (i, group) in offered.iter().enumerate() {
+                let group: Vec<_> = group.iter().copied().filter(|a| row_offers(*a, &menu_track)).collect();
+                if i > 0 && !group.is_empty() {
+                    menu = menu.separator();
+                }
+                for action in group {
+                    let owner = owner.clone();
+                    let track = menu_track.clone();
+                    menu = menu.item(
+                        PopupMenuItem::new(row_label(action, liked_now, blocked_now))
+                            .icon(icon(row_icon(action, liked_now)))
+                            .on_click(move |_, _, cx| {
+                                owner.update(cx, |this, cx| {
+                                    this.row_action(action, &track, menu_index, place, cx);
+                                });
+                            }),
+                    );
+                }
             }
             menu
         })

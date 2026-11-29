@@ -6,14 +6,17 @@
 //! when the music or the listener does something and otherwise sleeps.
 
 mod paint;
+mod skin;
 
 use paint::{Fonts, Painter, Rect};
 use rillune_core::{
     audio::{Command, Engine, State},
     model::{Queue, Settings, Track},
+    integrations::sleep::SleepTimer,
+    lyrics::Lyrics,
     store::{self, Store},
-    theme::AMP,
 };
+use skin::{BARS, Hit, ROW, Units, View};
 use std::{
     num::NonZeroU32,
     path::PathBuf,
@@ -31,39 +34,6 @@ use winit::{
 };
 
 const FONT: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medium.ttf");
-const ROW: f32 = 15.;
-const BARS: usize = 19;
-
-/// What a press on the window does.
-#[derive(Clone, Copy, Debug, PartialEq)]
-enum Hit {
-    Drag,
-    Minimise,
-    Close,
-    Previous,
-    Play,
-    Pause,
-    Stop,
-    Next,
-    Open,
-    Shuffle,
-    Repeat,
-    Autoplay,
-    Full,
-    Seek,
-    Volume,
-    Analyzer,
-    Row(usize),
-    Add,
-    Clear,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Drag {
-    Seek(f32),
-    Volume,
-}
-
 /// The two ways the classic window ends: closed, or handing over to the full player.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exit {
@@ -83,7 +53,19 @@ struct Lite {
     fonts: Fonts,
     hits: Vec<(Rect, Hit)>,
     cursor: (f32, f32),
-    drag: Option<Drag>,
+    /// The slider being held and how far along it is.
+    held: Option<(Hit, f32)>,
+    units: Units,
+    data: PathBuf,
+    lyrics: Lyrics,
+    lyrics_for: String,
+    lyrics_rx: Option<mpsc::Receiver<(String, Lyrics)>>,
+    sleep: SleepTimer,
+    sleep_scale: f32,
+    /// What is being looked for in the list, while it is.
+    find: Option<String>,
+    liked: bool,
+    last_title_press: Option<Instant>,
     scroll: usize,
     selected: Option<usize>,
     last_click: Option<(Instant, usize)>,
@@ -126,6 +108,7 @@ impl Lite {
             app_id: settings.discord_app_id.clone(),
             show_artist: settings.discord_show_artist,
         });
+        let saved_units: [bool; 4] = store.state::<Option<[bool; 4]>>("lite-units").ok().flatten().unwrap_or([true, true, true, false]);
         Ok(Self {
             engine,
             store,
@@ -138,7 +121,20 @@ impl Lite {
             fonts: Fonts::new(FONT),
             hits: Vec::new(),
             cursor: (0., 0.),
-            drag: None,
+            held: None,
+            units: {
+                let [eq, list, words, shade] = saved_units;
+                Units { eq, list, words, shade }
+            },
+            data,
+            lyrics: Lyrics::default(),
+            lyrics_for: String::new(),
+            lyrics_rx: None,
+            sleep: SleepTimer::default(),
+            sleep_scale: 1.,
+            find: None,
+            liked: false,
+            last_title_press: None,
             scroll: 0,
             selected: None,
             last_click: None,
@@ -163,6 +159,8 @@ impl Lite {
         queue.resume_playing = self.exit == Exit::FullPlayer && self.state.playing;
         let _ = self.store.save_state("settings", &self.settings);
         let _ = self.store.save_state("queue", &queue);
+        let u = self.units;
+        let _ = self.store.save_state("lite-units", &[u.eq, u.list, u.words, u.shade]);
         if let Some(w) = &self.window
             && let Ok(at) = w.outer_position()
         {
@@ -186,7 +184,7 @@ impl Lite {
     }
 
     fn logical_size(&self) -> (f32, f32) {
-        let Some(w) = &self.window else { return (360., 420.) };
+        let Some(w) = &self.window else { return (skin::WIDTH, self.units.opens()) };
         let size = w.inner_size();
         let s = self.scale();
         (size.width as f32 / s, size.height as f32 / s)
@@ -206,24 +204,58 @@ impl Lite {
             let scale = window.scale_factor() as f32;
             let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
             let mut hits = Vec::new();
+            let now = Instant::now();
             let current = self.state.queue.current();
+            let facts = current.map_or_else(Vec::new, |t| {
+                let mut facts = Vec::new();
+                if t.bitrate > 0 {
+                    facts.push(format!("{} kbps", if t.bitrate > 10_000 { t.bitrate / 1000 } else { t.bitrate }));
+                }
+                if t.sample_rate > 0 {
+                    facts.push(format!("{} kHz", t.sample_rate as f32 / 1000.));
+                }
+                if !t.codec.is_empty() {
+                    facts.push(t.codec.to_uppercase());
+                }
+                if t.bit_depth > 0 {
+                    facts.push(format!("{}-bit", t.bit_depth));
+                }
+                facts
+            });
+            let at = f64::from(self.state.position) + self.settings.lyrics_offset;
+            let line = match self.lyrics.active(at) {
+                Some(i) => self.lyrics.lines[i].1.trim().to_owned(),
+                None => String::new(),
+            };
+            let s = &self.settings;
+            let preset = rillune_core::model::built_in_presets()
+                .into_iter()
+                .chain(s.presets.clone())
+                .find(|p| p.eq == s.eq && p.speed == s.speed && p.reverb == s.reverb && (p.pitch == s.pitch || s.link_pitch))
+                .map_or_else(|| "Your own".into(), |p| p.name);
             let view = View {
                 state: &self.state,
                 settings: &self.settings,
+                units: self.units,
                 title: current.map(|t| {
                     if t.artist.is_empty() { t.title.clone() } else { format!("{} - {}", t.artist, t.title) }
                 }),
-                codec: current.map(|t| (t.bitrate, t.sample_rate)).unwrap_or_default(),
+                facts,
+                liked: self.liked,
+                line,
+                sleep: self.sleep.is_set().then(|| self.sleep.label(now)),
+                preset,
                 bars: &self.bars,
                 marquee: self.marquee,
                 scroll: self.scroll,
                 selected: self.selected,
-                drag: self.drag,
-                cursor: self.cursor,
+                find: self.find.as_deref(),
+                held: self.held,
+                over: self.cursor,
             };
             {
-                let mut p = Painter { buf: &mut buffer, w: size.width as usize, h: size.height as usize, scale };
-                draw(&mut p, &mut self.fonts, &mut hits, w, h, view);
+                let mut p = Painter::new(&mut buffer, size.width as usize, size.height as usize, scale);
+                skin::draw(&mut p, &mut self.fonts, &mut hits, w, h, view);
             }
             self.hits = hits;
             let _ = buffer.present();
@@ -239,9 +271,81 @@ impl Lite {
         let st = self.state.clone();
         match hit {
             Hit::Drag => {
+                // Pressed twice, the title bar rolls the window up and down again.
+                if self.last_title_press.take().is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
+                    return self.press(Hit::Shade, event_loop);
+                }
+                self.last_title_press = Some(Instant::now());
                 if let Some(w) = &self.window {
                     let _ = w.drag_window();
                 }
+            }
+            Hit::Shade => {
+                self.units.shade = !self.units.shade;
+                self.fit();
+            }
+            Hit::ShowEq => {
+                self.units.eq = !self.units.eq;
+                self.fit();
+            }
+            Hit::ShowList => {
+                self.units.list = !self.units.list;
+                self.fit();
+            }
+            Hit::Words => self.units.words = !self.units.words,
+            Hit::Like => {
+                if let Some(mut t) = st.queue.current().cloned() {
+                    t.liked = !self.liked;
+                    if self.store.upsert(&t).is_ok() {
+                        self.liked = t.liked;
+                    }
+                }
+            }
+            Hit::Sleep => {
+                use rillune_core::integrations::sleep::MINUTES;
+                let now = Instant::now();
+                let id = st.queue.current().map(|t| t.id.clone()).unwrap_or_default();
+                match self.sleep.minutes() {
+                    _ if self.sleep.at_end_of_track() => self.sleep.cancel(),
+                    None => self.sleep.set_minutes(MINUTES[0], now),
+                    Some(m) => match MINUTES.iter().find(|n| **n > m) {
+                        Some(next) => self.sleep.set_minutes(*next, now),
+                        None => self.sleep.end_of_track(&id),
+                    },
+                }
+                self.unfade();
+            }
+            Hit::Find => self.find = if self.find.is_some() { None } else { Some(String::new()) },
+            Hit::Remove => self.remove_selected(),
+            Hit::Preset => {
+                let all: Vec<_> =
+                    rillune_core::model::built_in_presets().into_iter().chain(self.settings.presets.clone()).collect();
+                let s = &mut self.settings;
+                let now = all.iter().position(|p| p.eq == s.eq && p.speed == s.speed && p.reverb == s.reverb);
+                let p = &all[now.map_or(0, |i| (i + 1) % all.len())];
+                (s.speed, s.pitch, s.reverb, s.echo, s.distortion, s.eq) = (p.speed, p.pitch, p.reverb, p.echo, p.distortion, p.eq);
+                s.link_pitch = false;
+                self.apply();
+            }
+            Hit::Reset => {
+                let s = &mut self.settings;
+                (s.speed, s.pitch, s.reverb, s.echo, s.distortion, s.eq) = (1., 0., 0., 0., 0., [0.; 10]);
+                s.link_pitch = false;
+                self.apply();
+            }
+            Hit::Level => {
+                self.settings.normalize = !self.settings.normalize;
+                self.apply();
+            }
+            Hit::Link => {
+                let s = &mut self.settings;
+                s.link_pitch = !s.link_pitch;
+                s.pitch = if s.link_pitch { 12. * s.speed.log2() } else { 0. };
+                self.apply();
+            }
+            hit if hit.slides() => {
+                self.held = Some((hit, 0.));
+                self.slide();
             }
             Hit::Minimise => {
                 if let Some(w) = &self.window {
@@ -265,7 +369,7 @@ impl Lite {
             Hit::Pause => self.command(Command::Toggle),
             Hit::Stop => self.command(Command::Stop),
             Hit::Next => self.skip(),
-            Hit::Open | Hit::Add => self.open_files(),
+            Hit::Open => self.open_files(),
             Hit::Clear => {
                 self.command(Command::Stop);
                 let mut q = st.queue.as_ref().clone();
@@ -287,13 +391,6 @@ impl Lite {
                 self.radio_for.clear();
             }
             Hit::Analyzer => self.settings.amp_analyzer = !self.settings.amp_analyzer,
-            Hit::Seek => {
-                self.drag = Some(Drag::Seek(self.seek_fraction()));
-            }
-            Hit::Volume => {
-                self.drag = Some(Drag::Volume);
-                self.set_volume_from_cursor();
-            }
             Hit::Row(i) => {
                 let double = self
                     .last_click
@@ -306,22 +403,134 @@ impl Lite {
                     self.last_click = Some((Instant::now(), i));
                 }
             }
+            _ => {}
         }
         self.redraw();
     }
 
-    fn seek_fraction(&self) -> f32 {
-        let (w, _) = self.logical_size();
-        ((self.cursor.0 - 8.) / (w - 16.)).clamp(0., 1.)
+    /// The held slider follows the pointer. Seeking waits for the release.
+    fn slide(&mut self) {
+        let Some((hit, _)) = self.held else { return };
+        let Some((r, _)) = self.hits.iter().find(|(_, h)| *h == hit).copied() else { return };
+        let at = match hit {
+            Hit::Band(_) => (self.cursor.1 - r.y) / r.h,
+            _ => (self.cursor.0 - r.x - 14.) / (r.w - 28.),
+        }
+        .clamp(0., 1.);
+        self.held = Some((hit, at));
+        let s = &mut self.settings;
+        match hit {
+            Hit::Volume => {
+                s.volume = if at < 0.02 { 0. } else { at };
+                return self.unfade();
+            }
+            Hit::Band(i) => s.eq[i] = (12. - at * 24.).round(),
+            Hit::Speed => {
+                s.speed = ((0.5 + at * 1.25) * 20.).round() / 20.;
+                if s.link_pitch {
+                    s.pitch = 12. * s.speed.log2();
+                }
+            }
+            Hit::Pitch if s.link_pitch => {
+                s.speed = 2f32.powf((at * 24. - 12.) / 12.).clamp(0.5, 1.75);
+                s.pitch = 12. * s.speed.log2();
+            }
+            Hit::Pitch => s.pitch = (at * 48. - 24.).round() / 2.,
+            Hit::Reverb => s.reverb = (at * 50.).round() / 50.,
+            _ => return,
+        }
+        self.apply();
     }
 
-    fn set_volume_from_cursor(&mut self) {
-        let (w, _) = self.logical_size();
-        let r = volume_rect(w);
-        let v = ((self.cursor.0 - r.x) / r.w).clamp(0., 1.);
-        let v = if v < 0.02 { 0. } else { v };
-        self.settings.volume = v;
-        self.command(Command::Volume(v));
+    /// The sound settings go to the engine as they are now.
+    fn apply(&mut self) {
+        let settings = self.settings.clone();
+        self.command(Command::Settings(settings));
+    }
+
+    /// The volume, less what the sleep timer's fade has taken from it.
+    fn unfade(&mut self) {
+        if !self.sleep.is_set() {
+            self.sleep_scale = 1.;
+        }
+        let volume = self.settings.volume * self.sleep_scale;
+        self.command(Command::Volume(volume));
+    }
+
+    /// The window is as tall as what it shows.
+    fn fit(&mut self) {
+        let Some(w) = &self.window else { return };
+        let wide = self.logical_size().0;
+        w.set_min_inner_size(Some(LogicalSize::new(skin::WIDTH, self.units.least())));
+        w.set_max_inner_size((!self.units.list || self.units.shade).then(|| LogicalSize::new(f32::MAX.min(4000.), self.units.least())));
+        let _ = w.request_inner_size(LogicalSize::new(wide, self.units.opens()));
+    }
+
+    fn remove_selected(&mut self) {
+        let Some(i) = self.selected.take() else { return };
+        let mut q = self.state.queue.as_ref().clone();
+        if q.remove(i) {
+            self.command(Command::Stop);
+        }
+        self.selected = (!q.tracks.is_empty()).then(|| i.min(q.tracks.len().saturating_sub(1)));
+        self.command(Command::Queue(q));
+    }
+
+    /// A letter was typed while looking for a song: the list goes to the first match.
+    fn look(&mut self) {
+        let words = self.find.clone().unwrap_or_default().to_lowercase();
+        if words.is_empty() {
+            return;
+        }
+        let found = self.state.queue.tracks.iter().position(|t| format!("{} {}", t.artist, t.title).to_lowercase().contains(&words));
+        if let Some(i) = found {
+            self.selected = Some(i);
+            self.scroll = i.saturating_sub(3);
+        }
+    }
+
+    /// A new song: whether it is liked, and its words from a thread of their own.
+    fn follow_song(&mut self) {
+        if let Some(rx) = &self.lyrics_rx
+            && let Ok((id, lyrics)) = rx.try_recv()
+        {
+            self.lyrics_rx = None;
+            if id == self.lyrics_for {
+                self.lyrics = lyrics;
+            }
+        }
+        let Some(track) = self.state.queue.current().cloned() else { return };
+        if track.id == self.lyrics_for {
+            return;
+        }
+        self.lyrics_for = track.id.clone();
+        self.lyrics = Lyrics::default();
+        self.marquee = 0.;
+        self.liked = self.store.get(&track.id).ok().flatten().map_or(track.liked, |t| t.liked);
+        let (tx, rx) = mpsc::channel();
+        self.lyrics_rx = Some(rx);
+        let (dir, source) = (self.data.join("lyrics"), self.settings.lyrics_source.clone());
+        std::thread::spawn(move || {
+            let ticket = rillune_core::work::Ticket::detached();
+            let lyrics = rillune_core::lyrics::fetch(&track, &dir, &source, &ticket).unwrap_or_default();
+            let _ = tx.send((track.id, lyrics));
+        });
+    }
+
+    fn sleep_step(&mut self) {
+        if !self.sleep.is_set() || !self.state.playing {
+            return;
+        }
+        let id = self.state.queue.current().map(|t| t.id.clone()).unwrap_or_default();
+        let step = self.sleep.step(Instant::now(), &id, f64::from(self.state.position), f64::from(self.state.duration));
+        if step.pause {
+            self.command(Command::Pause);
+            self.sleep_scale = 1.;
+            self.unfade();
+        } else if (step.scale - self.sleep_scale).abs() >= 0.01 {
+            self.sleep_scale = step.scale;
+            self.unfade();
+        }
     }
 
     #[cfg(target_os = "android")]
@@ -450,216 +659,22 @@ impl Lite {
     }
 }
 
-/// What a frame shows.
-struct View<'a> {
-    state: &'a State,
-    settings: &'a Settings,
-    title: Option<String>,
-    codec: (u32, u32),
-    bars: &'a [f32; BARS],
-    marquee: f32,
-    scroll: usize,
-    selected: Option<usize>,
-    drag: Option<Drag>,
-    cursor: (f32, f32),
-}
-
-fn volume_rect(w: f32) -> Rect {
-    Rect::new(132., 66., (w - 140.).min(110.), 6.)
-}
-
-fn clock(seconds: f32) -> String {
-    let s = seconds.max(0.) as u32;
-    format!("{}:{:02}", s / 60, s % 60)
-}
-
-fn draw(p: &mut Painter, f: &mut Fonts, hits: &mut Vec<(Rect, Hit)>, w: f32, h: f32, v: View) {
-    let c = AMP;
-    p.clear(c.background);
-    // Title bar.
-    let bar = Rect::new(0., 0., w, 16.);
-    p.bevel(bar, c.raised, c.bright, c.border, false);
-    p.text(f, "RILLUNE", 6., 11.5, 8.5, c.muted, w - 40.);
-    hits.push((bar, Hit::Drag));
-    for (i, (label, hit)) in [("_", Hit::Minimise), ("x", Hit::Close)].into_iter().enumerate() {
-        let r = Rect::new(w - 30. + i as f32 * 14., 3., 11., 10.);
-        p.bevel(r, c.panel, c.bright, c.border, false);
-        p.text(f, label, r.x + 3., r.y + 8., 8., c.foreground, r.x + r.w);
-        hits.push((r, hit));
-    }
-
-    // Main panel.
-    let main = Rect::new(4., 19., w - 8., 100.);
-    p.bevel(main, c.panel, c.bright, c.border, false);
-    let lcd = Rect::new(9., 24., 118., 58.);
-    p.bevel(lcd, c.lowest, c.border, c.bright, true);
-    let green = c.accent;
-    let unlit = 0x0b2a10;
-    // Play state mark.
-    if v.state.playing {
-        for k in 0..6 {
-            let k = k as f32;
-            p.fill(Rect::new(14. + k * 0.0, 30. + k, 1. + k * 0.9, 12. - 2. * k), green);
-        }
-    } else if v.state.position > 0. {
-        p.fill(Rect::new(14., 30., 2.5, 10.), green);
-        p.fill(Rect::new(18.5, 30., 2.5, 10.), green);
-    } else {
-        p.fill(Rect::new(14., 30., 8., 8.), green);
-    }
-    // Seven-segment clock.
-    let t = v.state.position.max(0.) as u32;
-    let (m, s) = ((t / 60).min(99), t % 60);
-    let digits = [(m / 10) as u8, (m % 10) as u8, (s / 10) as u8, (s % 10) as u8];
-    let mut x = 40.;
-    for (i, d) in digits.iter().enumerate() {
-        if i == 2 {
-            p.fill(Rect::new(x, 33., 2., 2.), green);
-            p.fill(Rect::new(x, 41., 2., 2.), green);
-            x += 5.;
-        }
-        if i == 0 && *d == 0 {
-            p.digit(8, x, 29., 10., 18., unlit, unlit);
-        } else {
-            p.digit(*d, x, 29., 10., 18., green, unlit);
-        }
-        x += 14.;
-    }
-    // Spectrum.
-    let spec = Rect::new(13., 56., 110., 22.);
-    hits.push((spec, Hit::Analyzer));
-    if v.settings.amp_analyzer {
-        let bw = (spec.w - (BARS as f32 - 1.)) / BARS as f32;
-        for (i, level) in v.bars.iter().enumerate() {
-            let cells = (level * 8.).round() as usize;
-            for cell in 0..8 {
-                let colour = if cell >= 7 { 0xff3b30 } else if cell >= 5 { 0xffd60a } else { green };
-                let r = Rect::new(spec.x + i as f32 * (bw + 1.), spec.y + spec.h - (cell as f32 + 1.) * 2.75, bw, 2.);
-                p.fill(r, if cell < cells { colour } else { 0x07150a });
-            }
-        }
-    }
-
-    // Marquee and stream facts.
-    let mq = Rect::new(132., 24., w - 140., 14.);
-    p.bevel(mq, c.lowest, c.border, c.bright, true);
-    let title = v.title.clone().unwrap_or_else(|| "Rillune".into());
-    let tw = f.width(&title, 9. * p.scale) / p.scale;
-    let shift = if tw > mq.w - 8. { v.marquee % (tw + 30.) } else { 0. };
-    p.text(f, &title, mq.x + 4. - shift, mq.y + 10.5, 9., green, mq.x + mq.w - 3.);
-    if shift > 0. {
-        p.text(f, &title, mq.x + 4. - shift + tw + 30., mq.y + 10.5, 9., green, mq.x + mq.w - 3.);
-    }
-    let (kbps, rate) = v.codec;
-    for (i, (value, unit)) in [
-        (if kbps > 0 { kbps.to_string() } else { "--".into() }, "kbps"),
-        (if rate > 0 { (rate / 1000).to_string() } else { "--".into() }, "kHz"),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let r = Rect::new(132. + i as f32 * 58., 43., 24., 11.);
-        p.bevel(r, c.lowest, c.border, c.bright, true);
-        p.text(f, &value, r.x + 2., r.y + 8.5, 8., green, r.x + r.w);
-        p.text(f, unit, r.x + 27., r.y + 8.5, 7.5, c.muted, r.x + 56.);
-    }
-    // Volume.
-    let vol = volume_rect(w);
-    p.bevel(vol, c.lowest, c.border, c.bright, true);
-    let level = v.settings.volume.clamp(0., 1.);
-    p.fill(Rect::new(vol.x, vol.y, vol.w * level, vol.h), 0x2a7a35);
-    p.bevel(Rect::new(vol.x + vol.w * level - 3., vol.y - 2., 6., vol.h + 4.), c.raised, c.bright, c.border, false);
-    p.text(f, if level <= 0.001 { "MUTE" } else { "VOL" }, vol.x + vol.w + 6., vol.y + 6., 7.5, c.muted, w - 6.);
-    hits.push((Rect::new(vol.x - 4., vol.y - 4., vol.w + 8., vol.h + 8.), Hit::Volume));
-
-    // Seek bar.
-    let seek = Rect::new(8., 88., w - 16., 7.);
-    p.bevel(seek, c.lowest, c.border, c.bright, true);
-    let progress = match v.drag {
-        Some(Drag::Seek(_)) => ((v.cursor.0 - seek.x) / seek.w).clamp(0., 1.),
-        _ if v.state.duration > 0. => (v.state.position / v.state.duration).clamp(0., 1.),
-        _ => 0.,
-    };
-    p.bevel(Rect::new(seek.x + (seek.w - 14.) * progress, seek.y - 1., 14., seek.h + 2.), c.raised, c.bright, c.border, false);
-    hits.push((Rect::new(seek.x, seek.y - 3., seek.w, seek.h + 6.), Hit::Seek));
-
-    // Transport.
-    let glyphs = [("|<", Hit::Previous), (">", Hit::Play), ("||", Hit::Pause), ("[]", Hit::Stop), (">|", Hit::Next), ("^", Hit::Open)];
-    for (i, (label, hit)) in glyphs.into_iter().enumerate() {
-        let r = Rect::new(8. + i as f32 * 23. + if i == 5 { 6. } else { 0. }, 99., 21., 15.);
-        p.bevel(r, c.raised, c.bright, c.border, false);
-        let lw = f.width(label, 8. * p.scale) / p.scale;
-        p.text(f, label, r.x + (r.w - lw) / 2., r.y + 11., 8., c.foreground, r.x + r.w);
-        hits.push((r, hit));
-    }
-    let q = &v.state.queue;
-    let toggles = [
-        ("SHUF", q.shuffle, Hit::Shuffle),
-        (match q.repeat { 1 => "REP", 2 => "REP1", _ => "REP" }, q.repeat != 0, Hit::Repeat),
-        ("AUTO", v.settings.autoplay, Hit::Autoplay),
-    ];
-    let mut tx = 152.;
-    for (label, on, hit) in toggles {
-        let r = Rect::new(tx, 101., 28., 11.);
-        if r.x + r.w > w - 40. {
-            break;
-        }
-        p.bevel(r, c.panel, c.bright, c.border, false);
-        p.text(f, label, r.x + 3., r.y + 8.5, 7., if on { green } else { c.muted }, r.x + r.w);
-        hits.push((r, hit));
-        tx += 31.;
-    }
-    let full = Rect::new(w - 37., 101., 29., 11.);
-    p.bevel(full, c.panel, c.bright, c.border, false);
-    p.text(f, "FULL", full.x + 4., full.y + 8.5, 7., c.foreground, full.x + full.w);
-    hits.push((full, Hit::Full));
-
-    // Playlist editor.
-    let list = Rect::new(4., 123., w - 8., (h - 123. - 22.).max(ROW));
-    p.bevel(list, c.lowest, c.border, c.bright, true);
-    let shown = ((list.h - 4.) / ROW).floor().max(1.) as usize;
-    let start = v.scroll.min(q.tracks.len().saturating_sub(1));
-    for (n, (i, t)) in q.tracks.iter().enumerate().skip(start).take(shown).enumerate() {
-        let y = list.y + 2. + n as f32 * ROW;
-        let row = Rect::new(list.x + 2., y, list.w - 4., ROW);
-        if v.selected == Some(i) {
-            p.fill(row, c.secondary_container);
-        }
-        let playing = q.current == Some(i);
-        let colour = if playing { 0xffffff } else { green };
-        let name = if t.artist.is_empty() { t.title.clone() } else { format!("{} - {}", t.artist, t.title) };
-        let len = clock(t.duration as f32);
-        let lw = f.width(&len, 8.5 * p.scale) / p.scale;
-        p.text(f, &format!("{}. {}", i + 1, name), row.x + 4., y + 11., 8.5, colour, row.x + row.w - lw - 10.);
-        p.text(f, &len, row.x + row.w - lw - 4., y + 11., 8.5, colour, row.x + row.w);
-        hits.push((row, Hit::Row(i)));
-    }
-    // Footer.
-    let foot = Rect::new(4., h - 19., w - 8., 15.);
-    p.fill(foot, c.background);
-    for (i, (label, hit)) in [("ADD", Hit::Add), ("CLR", Hit::Clear)].into_iter().enumerate() {
-        let r = Rect::new(6. + i as f32 * 30., foot.y + 1., 27., 12.);
-        p.bevel(r, c.panel, c.bright, c.border, false);
-        p.text(f, label, r.x + 5., r.y + 9., 7.5, c.foreground, r.x + r.w);
-        hits.push((r, hit));
-    }
-    let total: f64 = q.tracks.iter().map(|t| t.duration).sum();
-    let summary = format!("{} / {} ({} songs)", clock(v.state.position), clock(total as f32), q.tracks.len());
-    let sw = f.width(&summary, 7.5 * p.scale) / p.scale;
-    p.text(f, &summary, w - sw - 8., foot.y + 10., 7.5, green, w - 4.);
-}
-
 impl ApplicationHandler<()> for Lite {
     fn resumed(&mut self, event_loop: &ActiveEventLoop) {
         if self.window.is_some() {
             return;
         }
-        let saved: [f64; 4] = self.store.state("lite-window").unwrap_or([0., 0., 380., 460.]);
+        let saved: [f64; 4] = self.store.state("lite-window").unwrap_or([0., 0., 0., 0.]);
+        let high = if self.units.list && !self.units.shade && saved[3] > 0. {
+            saved[3].max(f64::from(self.units.least()))
+        } else {
+            f64::from(self.units.opens())
+        };
         let mut attrs = Window::default_attributes()
             .with_title("Rillune")
             .with_decorations(false)
-            .with_inner_size(LogicalSize::new(saved[2].max(320.), saved[3].max(240.)))
-            .with_min_inner_size(LogicalSize::new(300., 200.));
+            .with_inner_size(LogicalSize::new(saved[2].clamp(f64::from(skin::WIDTH), 900.), high))
+            .with_min_inner_size(LogicalSize::new(skin::WIDTH, self.units.least()));
         if saved[2] > 0. && (saved[0] != 0. || saved[1] != 0.) {
             attrs = attrs.with_position(winit::dpi::LogicalPosition::new(saved[0], saved[1]));
         }
@@ -705,6 +720,8 @@ impl ApplicationHandler<()> for Lite {
         if st.revision != self.state.revision {
             self.state = st;
             self.autoplay();
+            self.follow_song();
+            self.sleep_step();
             self.tell_discord();
             self.redraw();
         }
@@ -721,17 +738,10 @@ impl ApplicationHandler<()> for Lite {
             WindowEvent::CursorMoved { position, .. } => {
                 let s = self.scale();
                 self.cursor = (position.x as f32 / s, position.y as f32 / s);
-                match self.drag {
-                    Some(Drag::Volume) => {
-                        self.set_volume_from_cursor();
-                        self.redraw();
-                    }
-                    Some(Drag::Seek(_)) => {
-                        self.drag = Some(Drag::Seek(self.seek_fraction()));
-                        self.redraw();
-                    }
-                    None => {}
+                if self.held.is_some() {
+                    self.slide();
                 }
+                self.redraw();
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let hit = self.hits.iter().rev().find(|(r, _)| r.contains(self.cursor.0, self.cursor.1)).map(|(_, h)| *h);
@@ -740,12 +750,13 @@ impl ApplicationHandler<()> for Lite {
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
-                if let Some(Drag::Seek(frac)) = self.drag.take() {
-                    if self.state.duration > 0. {
-                        self.command(Command::Seek(frac * self.state.duration));
+                match self.held.take() {
+                    Some((Hit::Seek, at)) if self.state.duration > 0. => {
+                        let to = at * self.state.duration;
+                        self.command(Command::Seek(to));
                     }
-                } else {
-                    self.drag = None;
+                    Some(_) => self.save(),
+                    None => {}
                 }
                 self.redraw();
             }
@@ -754,8 +765,15 @@ impl ApplicationHandler<()> for Lite {
                     MouseScrollDelta::LineDelta(_, y) => -y * 3.,
                     MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / ROW,
                 };
-                let len = self.state.queue.tracks.len();
-                self.scroll = (self.scroll as f32 + lines).round().clamp(0., len.saturating_sub(1) as f32) as usize;
+                // Over the volume the wheel turns it; over the list it scrolls.
+                let over = self.hits.iter().rev().find(|(r, _)| r.contains(self.cursor.0, self.cursor.1)).map(|(_, h)| *h);
+                if over == Some(Hit::Volume) {
+                    self.settings.volume = (self.settings.volume - lines / 60.).clamp(0., 1.);
+                    self.unfade();
+                } else {
+                    let len = self.state.queue.tracks.len();
+                    self.scroll = (self.scroll as f32 + lines).round().clamp(0., len.saturating_sub(1) as f32) as usize;
+                }
                 self.redraw();
             }
             WindowEvent::DroppedFile(path) => {
@@ -764,33 +782,47 @@ impl ApplicationHandler<()> for Lite {
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let pos = self.state.position;
+                // While a song is being looked for, the keys spell its name.
+                if let Some(words) = &mut self.find {
+                    match event.logical_key.as_ref() {
+                        Key::Named(NamedKey::Escape) => self.find = None,
+                        Key::Named(NamedKey::Backspace) => {
+                            words.pop();
+                            self.look();
+                        }
+                        Key::Named(NamedKey::Enter) => {
+                            self.find = None;
+                            if let Some(i) = self.selected {
+                                self.command(Command::Select(i));
+                            }
+                        }
+                        Key::Named(NamedKey::Space) => words.push(' '),
+                        Key::Character(c) => {
+                            words.push_str(c);
+                            self.look();
+                        }
+                        _ => {}
+                    }
+                    return self.redraw();
+                }
                 match event.logical_key.as_ref() {
                     Key::Named(NamedKey::Space) => self.command(Command::Toggle),
                     Key::Named(NamedKey::ArrowRight) => self.command(Command::Seek(pos + 5.)),
                     Key::Named(NamedKey::ArrowLeft) => self.command(Command::Seek((pos - 5.).max(0.))),
                     Key::Named(NamedKey::ArrowUp) => {
                         self.settings.volume = (self.settings.volume + 0.05).min(1.);
-                        self.command(Command::Volume(self.settings.volume));
+                        self.unfade();
                     }
                     Key::Named(NamedKey::ArrowDown) => {
                         self.settings.volume = (self.settings.volume - 0.05).max(0.);
-                        self.command(Command::Volume(self.settings.volume));
+                        self.unfade();
                     }
                     Key::Named(NamedKey::Enter) => {
                         if let Some(i) = self.selected {
                             self.command(Command::Select(i));
                         }
                     }
-                    Key::Named(NamedKey::Delete) => {
-                        if let Some(i) = self.selected {
-                            let mut q = self.state.queue.as_ref().clone();
-                            if q.remove(i) {
-                                self.command(Command::Stop);
-                            }
-                            self.command(Command::Queue(q));
-                            self.selected = None;
-                        }
-                    }
+                    Key::Named(NamedKey::Delete) => self.remove_selected(),
                     Key::Character(ch) => match ch.to_ascii_lowercase().as_str() {
                         "z" => self.command(Command::Previous),
                         "x" => self.command(Command::Play),
@@ -798,6 +830,7 @@ impl ApplicationHandler<()> for Lite {
                         "v" => self.command(Command::Stop),
                         "b" => self.skip(),
                         "l" => self.open_files(),
+                        "f" => self.find = Some(String::new()),
                         _ => {}
                     },
                     _ => {}
@@ -813,9 +846,12 @@ impl ApplicationHandler<()> for Lite {
         if st.revision != self.state.revision {
             self.state = st;
             self.autoplay();
+            self.follow_song();
+            self.sleep_step();
             self.tell_discord();
             self.redraw();
         }
+        self.follow_song();
         // Keep the saved queue current every so often while it plays.
         if self.state.queue.tracks.len() as u64 != self.saved_queue {
             self.saved_queue = self.state.queue.tracks.len() as u64;
@@ -870,45 +906,4 @@ pub fn run(resume: bool) -> anyhow::Result<Exit> {
         })?;
     event_loop.run_app(&mut lite)?;
     Ok(lite.exit)
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// Every control of the classic window gets a place to be pressed at the size it
-    /// opens at, and the list gets a row per song that fits.
-    #[test]
-    fn every_control_can_be_pressed() {
-        let (w, h) = (380usize, 460usize);
-        let mut buf = vec![0u32; w * h];
-        let mut fonts = Fonts::new(FONT);
-        let mut hits = Vec::new();
-        let mut state = State::default();
-        let mut queue = Queue::default();
-        queue.tracks = (0..3).map(|i| Track { id: format!("t{i}"), title: format!("Song {i}"), duration: 200., ..Track::default() }).collect();
-        queue.current = Some(0);
-        state.queue = std::sync::Arc::new(queue);
-        let settings = Settings::default();
-        let view = View {
-            state: &state,
-            settings: &settings,
-            title: Some("Artist - Song".into()),
-            codec: (128, 44100),
-            bars: &[0.5; BARS],
-            marquee: 0.,
-            scroll: 0,
-            selected: None,
-            drag: None,
-            cursor: (0., 0.),
-        };
-        let mut p = Painter { buf: &mut buf, w, h, scale: 1. };
-        draw(&mut p, &mut fonts, &mut hits, w as f32, h as f32, view);
-        for wanted in [Hit::Drag, Hit::Close, Hit::Play, Hit::Pause, Hit::Next, Hit::Seek, Hit::Volume, Hit::Full, Hit::Add, Hit::Shuffle] {
-            assert!(hits.iter().any(|(_, h)| *h == wanted), "{wanted:?} has nowhere to be pressed");
-        }
-        assert_eq!(hits.iter().filter(|(_, h)| matches!(h, Hit::Row(_))).count(), 3);
-        // Something was drawn: the window is not one flat colour.
-        assert!(buf.iter().any(|&c| c != buf[0]));
-    }
 }

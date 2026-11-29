@@ -198,6 +198,25 @@ const ICONS: &[(&str, Paint, &str, &str)] = &[
         r#"<circle cx="12" cy="12" r="9"/><path d="M12 7v5.3l3.4 2"/>"#,
     ),
     (
+        // Three lines, the middle one short: the sidebar folding away.
+        "sidebar-lines",
+        Paint::Line,
+        "2",
+        r#"<path d="M4 6h16"/><path d="M4 12h10"/><path d="M4 18h16"/>"#,
+    ),
+    (
+        "split-right",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M12 4v16"/>"#,
+    ),
+    (
+        "split-down",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="4" width="18" height="16" rx="2"/><path d="M3 12h18"/>"#,
+    ),
+    (
         "history",
         Paint::Line,
         "2",

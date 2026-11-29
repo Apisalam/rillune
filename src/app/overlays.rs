@@ -280,12 +280,15 @@ impl PlayerApp {
         let tools = matches!(self.modal, Modal::Tools);
         let keys = matches!(self.modal, Modal::Keys);
         let picking = matches!(self.modal, Modal::AddToPlaylist(_));
+        let importing = matches!(self.modal, Modal::Import);
         let blocked = tools && !self.tools_ready;
         let mut content = div()
             .w(px(if keys {
                 crate::theme::DIALOG_KEYS_WIDTH
             } else if sound {
-                540.
+                420.
+            } else if importing {
+                1040f32.min(self.viewport_width - 48.)
             } else if tools {
                 420.
             } else if picking {
@@ -362,33 +365,58 @@ impl PlayerApp {
                 }
             }
             Modal::Sound => {
-                content = content.child(section("Sound Lab", "Shape the music in real time."));
-                // Presets: Riff's own, then the ones the listener saved.
+                content = content.gap(px(14.)).child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(12.))
+                        .pr(px(28.))
+                        .child(div().flex_1().text_size(desktop::fs(17.)).font_weight(FontWeight::BOLD).child("Sound"))
+                        .child(Button::new("reset-fx").ghost().small().label("Reset").on_click(cx.listener(|this, _, w, cx| {
+                            this.settings.speed = 1.;
+                            this.settings.pitch = 0.;
+                            this.settings.link_pitch = false;
+                            this.settings.reverb = 0.;
+                            this.settings.echo = 0.;
+                            this.settings.distortion = 0.;
+                            this.settings.crossfade = 0.;
+                            this.settings.eq = [0.; 10];
+                            for (i, slider) in this.effects.iter().enumerate() {
+                                slider.update(cx, |s, cx| s.set_value(if i == 0 { 1. } else { 0. }, w, cx));
+                            }
+                            this.apply_audio(cx);
+                        }))),
+                );
                 let mut presets = div().flex().flex_wrap().gap(px(6.));
                 let builtin = crate::model::built_in_presets();
                 let count = builtin.len();
-                for (i, preset) in builtin.into_iter().chain(self.settings.presets.clone()).enumerate() {
-                    let chosen = preset.clone();
-                    let custom = i >= count;
-                    let name = preset.name.clone();
+                let now = &self.settings;
+                for (i, preset) in builtin.into_iter().chain(now.presets.clone()).enumerate() {
+                    let on = preset.speed == now.speed
+                        && preset.reverb == now.reverb
+                        && preset.echo == now.echo
+                        && preset.distortion == now.distortion
+                        && preset.eq == now.eq
+                        && (preset.pitch == now.pitch || now.link_pitch);
+                    let (chosen, name) = (preset.clone(), preset.name.clone());
                     presets = presets.child(
                         div()
                             .id(("preset", i))
+                            .h(px(32.))
+                            .px(px(14.))
                             .flex()
                             .items_center()
-                            .gap(px(4.))
-                            .px(px(10.))
-                            .py(px(4.))
+                            .gap(px(6.))
                             .rounded_full()
-                            .bg(self.raised())
-                            .text_size(desktop::fs(12.))
+                            .bg(if on { self.accent_container() } else { self.raised() })
+                            .text_color(if on { self.on_accent_container() } else { self.foreground() })
+                            .text_size(desktop::fs(13.))
+                            .font_weight(FontWeight::MEDIUM)
                             .cursor_pointer()
-                            .hover(|p| p.bg(self.highest()))
+                            .when(!on, |p| p.hover(|p| p.bg(self.highest())))
                             .child(preset.name.clone())
-                            .on_click(cx.listener(move |this, _, window, cx| {
-                                this.apply_preset(chosen.clone(), window, cx);
-                            }))
-                            .when(custom, |p| {
+                            .on_click(cx.listener(move |this, _, window, cx| this.apply_preset(chosen.clone(), window, cx)))
+                            .when(i >= count, |p| {
                                 p.child(
                                     div()
                                         .id(("preset-remove", i))
@@ -405,10 +433,18 @@ impl PlayerApp {
                     );
                 }
                 presets = presets.child(
-                    Button::new("save-preset")
-                        .ghost()
-                        .small()
-                        .label("Save as preset")
+                    div()
+                        .id("save-preset")
+                        .size(px(32.))
+                        .flex()
+                        .items_center()
+                        .justify_center()
+                        .rounded_full()
+                        .bg(self.raised())
+                        .cursor_pointer()
+                        .hover(|p| p.bg(self.highest()))
+                        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Save as a preset").build(window, cx))
+                        .child(icon("add").size(px(16.)))
                         .on_click(cx.listener(|this, _, _, cx| {
                             let mut n = this.settings.presets.len() + 1;
                             while this.settings.presets.iter().any(|p| p.name == format!("My preset {n}")) {
@@ -430,197 +466,73 @@ impl PlayerApp {
                         })),
                 );
                 content = content.child(presets);
-                let mut columns = div().flex().min_w_0().gap(px(crate::theme::EQ_ROW_GAP));
-                for (_column, slice) in [(0usize, 0usize..3usize), (1, 3..6)] {
-                    let mut stack = div().flex_1().min_w_0().flex().flex_col().gap_2();
-                    for (i, label) in [
-                        "Speed",
-                        "Pitch",
-                        "Reverb",
-                        "Echo",
-                        "Distortion",
-                        "Crossfade",
-                    ]
-                    .into_iter()
-                    .enumerate()
-                    // Each column shows its own three effects; the second used to
-                    // repeat the first column's names over the last three sliders.
-                    .skip(slice.start)
-                    .take(slice.len())
-                    {
-                        let value = self.effects[i].read(cx).value().start();
-                        stack = stack.child(
-                            div()
-                                .w_full()
-                                .min_w_0()
-                                .flex()
-                                .flex_col()
-                                .gap(px(2.))
-                                .py(px(crate::theme::EQ_ROW_PADDING_Y))
-                                .px(px(crate::theme::EQ_ROW_PADDING_X))
-                                .rounded(px(crate::theme::EQ_ROW_RADIUS))
-                                .bg(self.raised())
-                                .child(
-                                    div()
-                                        .w_full()
-                                        .flex()
-                                        .items_center()
-                                        .justify_between()
-                                        .min_w_0()
-                                        .child(
-                                            div()
-                                                .min_w_0()
-                                                .truncate()
-                                                .text_size(desktop::fs(crate::theme::EQ_NAME))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(self.muted())
-                                                .child(label),
-                                        )
-                                        .child(
-                                            div()
-                                                .flex_none()
-                                                .text_align(TextAlign::Right)
-                                                .text_size(desktop::fs(crate::theme::EQ_VALUE))
-                                                .font_weight(FontWeight::MEDIUM)
-                                                .text_color(self.accent())
-                                                .child(format!("{value:.2}")),
-                                        ),
-                                )
-                                .child(Slider::new(&self.effects[i]).w_full()),
-                        );
-                    }
-                    columns = columns.child(stack);
+                let mut eq = div().flex().min_w_0().gap(px(4.)).h(px(crate::theme::EQ_STAGE));
+                for (i, label) in ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"].into_iter().enumerate() {
+                    eq = eq.child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .flex_col()
+                            .items_center()
+                            .gap_1()
+                            .child(Slider::new(&self.effects[i + 6]).vertical().flex_1())
+                            .child(div().text_size(desktop::fs(11.)).text_color(self.muted()).child(label)),
+                    );
                 }
-                content = content.child(columns);
-                // Riff's own way: speed and pitch as one control, like a turntable's.
-                content = content.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .justify_between()
-                        .gap_3()
-                        .px(px(crate::theme::EQ_ROW_PADDING_X))
-                        .child(
+                content = content.child(eq);
+                let percent = |v: f32| if v < 0.005 { "Off".to_owned() } else { format!("{:.0}%", v * 100.) };
+                let mut rows = div().flex().flex_col();
+                for (i, label) in ["Speed", "Pitch", "Reverb", "Echo", "Distortion", "Crossfade"].into_iter().enumerate() {
+                    let value = self.effects[i].read(cx).value().start();
+                    let shown = match i {
+                        0 => format!("{value:.2}\u{00D7}"),
+                        1 => format!("{value:.1} st"),
+                        5 => format!("{value:.0} s"),
+                        _ => percent(value),
+                    };
+                    rows = rows.child(
+                        div()
+                            .h(px(32.))
+                            .flex()
+                            .items_center()
+                            .gap(px(14.))
+                            .text_size(desktop::fs(14.))
+                            .child(div().w(px(76.)).flex_none().child(label))
+                            .child(div().flex_1().min_w_0().child(Slider::new(&self.effects[i]).w_full()))
+                            .child(
+                                div()
+                                    .w(px(56.))
+                                    .flex_none()
+                                    .text_align(TextAlign::Right)
+                                    .text_size(desktop::fs(13.))
+                                    .text_color(self.muted())
+                                    .child(shown),
+                            ),
+                    );
+                    // Riff's own way: speed and pitch as one control, like a turntable's.
+                    if i == 1 {
+                        rows = rows.child(
                             div()
-                                .flex()
-                                .flex_col()
-                                .min_w_0()
-                                .child(
-                                    div()
-                                        .text_size(desktop::fs(crate::theme::EQ_NAME))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .child("Link speed and pitch"),
-                                )
-                                .child(
-                                    div()
-                                        .text_size(desktop::fs(crate::theme::EQ_BAND_LABEL))
-                                        .text_color(self.outline())
-                                        .child("Faster is higher and slower is lower, as on a turntable."),
-                                ),
-                        )
-                        .child(
-                            gpui_component::switch::Switch::new("link-pitch")
-                                .checked(self.settings.link_pitch)
-                                .on_click(cx.listener(|this, on: &bool, window, cx| {
-                                    this.settings.link_pitch = *on;
-                                    this.settings.pitch = if *on { 12. * this.settings.speed.log2() } else { 0. };
-                                    let pitch = this.settings.pitch;
-                                    this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
-                                    this.apply_audio(cx);
-                                })),
-                        ),
-                );
-                // `.eq-section-10band` sits lower down behind a hairline, with
-                // its heading and reset on one row above the ten bands.
-                content = content.child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .min_w_0()
-                        .mt(px(crate::theme::EQ_SECTION_TOP))
-                        .pt(px(crate::theme::EQ_SECTION_PADDING))
-                        .border_t_1()
-                        .border_color(self.hairline())
-                        .child(
-                            div()
+                                .h(px(38.))
                                 .flex()
                                 .items_center()
-                                .justify_between()
-                                .min_w_0()
-                                .mb(px(crate::theme::EQ_SECTION_HEADER_GAP))
-                                .child(
-                                    div()
-                                        .text_size(desktop::fs(crate::theme::EQ_NAME))
-                                        .font_weight(FontWeight::MEDIUM)
-                                        .text_color(self.muted())
-                                        .child("Equalizer"),
-                                )
-                                .child(
-                                    Button::new("reset-fx")
-                                        .ghost()
-                                        .label("Reset effects")
-                                        .on_click(cx.listener(|this, _, w, cx| {
-                                            this.settings.speed = 1.;
-                                            this.settings.pitch = 0.;
-                                            this.settings.link_pitch = false;
-                                            this.settings.reverb = 0.;
-                                            this.settings.echo = 0.;
-                                            this.settings.distortion = 0.;
-                                            this.settings.crossfade = 0.;
-                                            this.settings.eq = [0.; 10];
-                                            for (i, slider) in this.effects.iter().enumerate() {
-                                                slider.update(cx, |s, cx| {
-                                                    s.set_value(if i == 0 { 1. } else { 0. }, w, cx)
-                                                });
-                                            }
-                                            this.apply_audio(cx);
-                                        })),
-                                ),
-                        )
-                        .child({
-                            let mut eq = div()
-                                .flex()
-                                .min_w_0()
-                                .gap(px(crate::theme::EQ_ROW_GAP))
-                                .h(px(crate::theme::EQ_STAGE));
-                            for (i, label) in [
-                                "31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k",
-                            ]
-                            .into_iter()
-                            .enumerate()
-                            {
-                                eq = eq.child(
-                                    div()
-                                        .flex_1()
-                                        .min_w_0()
-                                        .flex()
-                                        .flex_col()
-                                        .items_center()
-                                        .gap_1()
-                                        .child(
-                                            Slider::new(&self.effects[i + 6]).vertical().flex_1(),
-                                        )
-                                        .child(
-                                            div()
-                                                .text_size(desktop::fs(crate::theme::EQ_BAND_LABEL))
-                                                .text_color(self.muted())
-                                                .child(label),
-                                        ),
-                                );
-                            }
-                            eq
-                        })
-                        .child(
-                            div()
-                                .text_size(desktop::fs(crate::theme::EQ_BAND_LABEL))
-                                .text_color(self.outline())
-                                .child(if self.settings.link_pitch {
-                                    "Speed and pitch move together."
-                                } else {
-                                    "Speed keeps the pitch; pitch moves without changing the speed."
-                                }),
-                        ),
-                );
+                                .text_size(desktop::fs(14.))
+                                .text_color(self.muted())
+                                .child(div().flex_1().child("Keep speed and pitch together"))
+                                .child(gpui_component::switch::Switch::new("link-pitch").checked(self.settings.link_pitch).on_click(
+                                    cx.listener(|this, on: &bool, window, cx| {
+                                        this.settings.link_pitch = *on;
+                                        this.settings.pitch = if *on { 12. * this.settings.speed.log2() } else { 0. };
+                                        let pitch = this.settings.pitch;
+                                        this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
+                                        this.apply_audio(cx);
+                                    }),
+                                )),
+                        );
+                    }
+                }
+                content = content.child(rows);
             }
             Modal::AddToPlaylist(song) => {
                 let cover = self.cover_at(
@@ -711,7 +623,7 @@ impl PlayerApp {
                         } else {
                             "Save playlist"
                         },
-                        "Save the current queue or import a playlist link.",
+                        if id.is_some() { "" } else { "The queue is saved under this name." },
                     ))
                     .child(Input::new(&self.name))
                     .child(
@@ -769,16 +681,7 @@ impl PlayerApp {
                     );
             }
             Modal::Import => {
-                content=content.child(section("Import playlist","Paste a Spotify, Deezer, Apple Music, YouTube Music, SoundCloud or TIDAL playlist link."))
-                    .child(Input::new(&self.name)).child(Input::new(&self.link))
-                    .child(Button::new("start-playlist-import").primary().label(if self.importing_playlist{"Importing…"}else{"Import"})
-                        .on_click(cx.listener(|this,_,_,cx|{
-                            if this.importing_playlist{return}
-                            this.search_version=this.searcher.submit((this.tools(),Fetch::Playlist(this.link.read(cx).value().to_string())));
-                            this.importing_playlist=true;this.searching=true;this.wake(cx);cx.notify();
-                        })))
-                    .child(Button::new("import-playlist-file").ghost().label("Import a playlist file (M3U, JSON)").on_click(cx.listener(|this,_,_,cx|this.import_playlist_file(cx))))
-                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child("Spotify, Deezer and Apple Music links bring in the song names; each song is matched to a recording on YouTube Music the first time it plays. Files from other players keep their local songs and match the rest by name."));
+                content = content.p_0().gap_0().max_h(relative(0.95)).child(self.import_window(cx));
             }
             Modal::Mode(mode) => {
                 content = content
@@ -906,73 +809,76 @@ impl PlayerApp {
                     );
             }
             Modal::Track(track) => {
+                let format = match (track.codec.as_str(), track.bit_depth, track.sample_rate) {
+                    ("", ..) => "Known once it plays".to_owned(),
+                    (codec, bits, rate) if bits > 0 && rate > 0 => format!("{codec}, {bits}-bit {} kHz", rate as f32 / 1000.),
+                    (codec, ..) if track.bitrate > 0 => format!("{codec}, {} kbps", columns::kbps(track.bitrate)),
+                    (codec, ..) => codec.to_owned(),
+                };
+                let plays = self.store.get(&track.id).ok().flatten().map_or(track.plays, |t| t.plays);
+                let facts = [
+                    ("Format", format),
+                    ("From", if track.is_local() { "This computer".into() } else { track.source.clone() }),
+                    ("Length", clock(track.duration)),
+                    ("Played", match plays {
+                        0 => "Not yet".into(),
+                        1 => "Once".into(),
+                        n => format!("{n} times"),
+                    }),
+                ];
+                let (quiet, blocked) = (track.clone(), track.clone());
                 content = content
-                    .child(self.cover(&track, 180.))
-                    .child(section(&track.title, &track.artist))
                     .child(
                         div()
-                            .text_size(desktop::fs(14.))
-                            .text_color(self.muted())
-                            .child(track.description()),
+                            .flex()
+                            .gap(px(16.))
+                            .pr(px(28.))
+                            .child(self.cover(&track, 84.))
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .flex()
+                                    .flex_col()
+                                    .justify_center()
+                                    .gap(px(2.))
+                                    .child(div().truncate().text_size(desktop::fs(18.)).font_weight(FontWeight::BOLD).child(track.title.clone()))
+                                    .child(div().truncate().text_color(self.muted()).child(track.artist.clone()))
+                                    .when(!track.album.is_empty(), |d| {
+                                        d.child(div().truncate().text_size(desktop::fs(13.)).text_color(self.muted().opacity(0.8)).child(track.album.clone()))
+                                    }),
+                            ),
                     )
-                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(
-                        if track.album.is_empty() {
-                            "Album unavailable".into()
-                        } else {
-                            track.album.clone()
-                        },
-                    ))
-                    .when(
-                        download::request_for(
-                            &track,
-                            &self.download_format,
-                            &self.download_quality,
-                        )
-                        .is_some(),
-                        |content| {
-                            content.child(
-                                Button::new("download-track")
-                                    .ghost()
-                                    .label("Download")
-                                    .on_click(cx.listener({
-                                        let track = track.clone();
-                                        move |this, _, _, cx| {
-                                            this.modal = Modal::Download(track.clone());
-                                            cx.notify();
-                                        }
-                                    })),
-                            )
-                        },
-                    )
+                    .child(div().flex().flex_wrap().gap_y(px(12.)).children(facts.into_iter().map(|(name, value)| {
+                        div()
+                            .w(relative(0.5))
+                            .pr(px(10.))
+                            .child(div().text_size(desktop::fs(12.)).text_color(self.muted()).child(name))
+                            .child(div().truncate().font_weight(FontWeight::MEDIUM).child(value))
+                    })))
                     .child(
-                        Button::new("dislike")
-                            .ghost()
-                            .label("Play less like this")
-                            .on_click(cx.listener({
-                                let track = track.clone();
+                        div()
+                            .flex()
+                            .gap(px(8.))
+                            .child(Button::new("dislike").ghost().small().label("Play less like this").on_click(cx.listener(
                                 move |this, _, _, cx| {
-                                    let mut t = track.clone();
+                                    let mut t = quiet.clone();
                                     t.blocked = true;
                                     if let Err(e) = this.store.upsert(&t) {
                                         this.status = e.to_string()
                                     }
                                     this.close_modal(cx);
-                                }
-                            })),
-                    )
-                    .child(
-                        Button::new("block-artist")
-                            .ghost()
-                            .label("Block artist")
-                            .on_click(cx.listener(move |this, _, _, cx| {
-                                if !track.artist.is_empty()
-                                    && !this.settings.blocked_artists.contains(&track.artist)
-                                {
-                                    this.settings.blocked_artists.push(track.artist.clone());
-                                    this.save();
-                                }
-                                this.close_modal(cx);
-                            })),
+                                },
+                            )))
+                            .child(Button::new("block-artist").ghost().small().label("Block the artist").on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    if !blocked.artist.is_empty() && !this.settings.blocked_artists.contains(&blocked.artist) {
+                                        this.settings.blocked_artists.push(blocked.artist.clone());
+                                        this.save();
+                                    }
+                                    this.close_modal(cx);
+                                },
+                            ))),
                     );
             }
             Modal::Download(track) => {
@@ -1117,10 +1023,8 @@ impl PlayerApp {
             Modal::ConfirmDelete(id, name) => {
                 content = content
                     .child(section(
-                        "Delete from Your Library?",
-                        &format!(
-                            "This will delete {name}. Its songs stay in your library. This cannot be undone."
-                        ),
+                        &format!("Delete {name}?"),
+                        "The songs stay in your library.",
                     ))
                     .child(
                         div()
@@ -1130,7 +1034,7 @@ impl PlayerApp {
                             .child(
                                 Button::new("confirm-cancel")
                                     .ghost()
-                                    .label("Cancel")
+                                    .label("Keep it")
                                     .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
                             )
                             .child(

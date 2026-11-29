@@ -356,6 +356,178 @@ pub fn m3u(path: &Path) -> Result<(String, Vec<Track>)> {
     Ok((name, tracks))
 }
 
+/// A playlist file of any kind Rillune knows, told apart by its ending.
+pub fn playlist_file(path: &Path) -> Result<(String, Vec<Track>)> {
+    match path.extension().unwrap_or_default().to_string_lossy().to_ascii_lowercase().as_str() {
+        "json" => json(path),
+        "pls" => pls(path),
+        "xspf" => xspf(path),
+        "csv" => csv(path),
+        _ => m3u(path),
+    }
+}
+
+fn text_of(path: &Path) -> Result<String> {
+    let bytes = std::fs::read(path).context("That playlist file could not be read")?;
+    anyhow::ensure!(bytes.len() <= 32 * 1024 * 1024, "That playlist file is too large");
+    Ok(String::from_utf8_lossy(&bytes).trim_start_matches('\u{feff}').to_owned())
+}
+
+fn stem(path: &Path) -> String {
+    path.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "Imported playlist".into())
+}
+
+/// A song a file points at when it is there, or one to be found by its name.
+fn pointed(base: &Path, location: &str, title: &str, artist: &str, album: &str, seconds: f64) -> Option<Track> {
+    let file = match url::Url::parse(location) {
+        Ok(u) if u.scheme() == "file" => u.to_file_path().ok(),
+        _ if location.is_empty() || location.starts_with("http") => None,
+        _ => Some(if Path::new(location).is_absolute() { location.into() } else { base.join(location) }),
+    };
+    if let Some(t) = file.and_then(|f| Track::local(&f).ok()) {
+        return Some(t);
+    }
+    let (by, name) = match title.split_once(" - ") {
+        Some((by, name)) if artist.is_empty() => (by, name),
+        _ => (artist, title),
+    };
+    song("Playlist", "", name, by, album, seconds, "")
+}
+
+/// Winamp's and Shoutcast's list: `File1=`, `Title1=`, `Length1=`.
+fn pls(path: &Path) -> Result<(String, Vec<Track>)> {
+    let text = text_of(path)?;
+    let mut rows: std::collections::BTreeMap<usize, [String; 3]> = Default::default();
+    for (key, value) in text.lines().filter_map(|l| l.split_once('=')) {
+        let key = key.trim().to_ascii_lowercase();
+        for (at, word) in ["file", "title", "length"].into_iter().enumerate() {
+            if let Some(n) = key.strip_prefix(word).and_then(|n| n.parse().ok()) {
+                rows.entry(n).or_default()[at] = value.trim().to_owned();
+            }
+        }
+    }
+    let base = path.parent().unwrap_or(Path::new("."));
+    let tracks: Vec<Track> = rows
+        .into_values()
+        .take(5000)
+        .filter_map(|[file, title, length]| pointed(base, &file, &title, "", "", length.parse().unwrap_or(0.)))
+        .collect();
+    anyhow::ensure!(!tracks.is_empty(), "That playlist file names no songs Rillune can find");
+    Ok((stem(path), tracks))
+}
+
+fn unescaped(text: &str) -> String {
+    text.replace("&lt;", "<").replace("&gt;", ">").replace("&quot;", "\"").replace("&apos;", "'").replace("&amp;", "&")
+}
+
+/// The XML list VLC and Audacious write.
+fn xspf(path: &Path) -> Result<(String, Vec<Track>)> {
+    let text = text_of(path)?;
+    let tag = |part: &str, name: &str| {
+        part.split_once(&format!("<{name}>"))
+            .and_then(|(_, rest)| rest.split_once(&format!("</{name}>")))
+            .map(|(value, _)| unescaped(value.trim()))
+            .unwrap_or_default()
+    };
+    let mut parts = text.split("<track>");
+    let name = tag(parts.next().unwrap_or_default(), "title");
+    let base = path.parent().unwrap_or(Path::new("."));
+    let tracks: Vec<Track> = parts
+        .take(5000)
+        .filter_map(|p| {
+            let seconds = tag(p, "duration").parse::<f64>().unwrap_or(0.) / 1000.;
+            pointed(base, &tag(p, "location"), &tag(p, "title"), &tag(p, "creator"), &tag(p, "album"), seconds)
+        })
+        .collect();
+    anyhow::ensure!(!tracks.is_empty(), "That playlist file names no songs Rillune can find");
+    Ok((if name.is_empty() { stem(path) } else { name }, tracks))
+}
+
+/// The rows of a CSV file, quotes and all.
+fn csv_rows(text: &str) -> Vec<Vec<String>> {
+    let first = text.lines().next().unwrap_or_default();
+    let mark = [',', ';', '\t'].into_iter().max_by_key(|m| first.matches(*m).count()).unwrap_or(',');
+    let (mut rows, mut row, mut cell, mut quoted) = (Vec::new(), Vec::new(), String::new(), false);
+    let mut chars = text.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '"' if quoted && chars.peek() == Some(&'"') => {
+                cell.push('"');
+                chars.next();
+            }
+            '"' => quoted = !quoted,
+            c if c == mark && !quoted => row.push(std::mem::take(&mut cell)),
+            '\n' if !quoted => {
+                row.push(std::mem::take(&mut cell));
+                rows.push(std::mem::take(&mut row));
+            }
+            '\r' if !quoted => {}
+            c => cell.push(c),
+        }
+    }
+    if !cell.is_empty() || !row.is_empty() {
+        row.push(cell);
+        rows.push(row);
+    }
+    rows
+}
+
+/// A table with headings, the way Exportify, TuneMyMusic and Soundiiz write one.
+fn csv(path: &Path) -> Result<(String, Vec<Track>)> {
+    let mut rows = csv_rows(&text_of(path)?).into_iter();
+    let head: Vec<String> = rows.next().unwrap_or_default().iter().map(|h| h.trim().to_lowercase()).collect();
+    let find = |names: &[&str]| names.iter().find_map(|n| head.iter().position(|h| h == n));
+    let title = find(&["track name", "title", "name", "song", "track"]).context("That table has no column with song titles")?;
+    let artist = find(&["artist name(s)", "artist name", "artist", "artists"]);
+    let album = find(&["album name", "album"]);
+    let millis = find(&["duration (ms)", "track duration (ms)", "duration_ms"]);
+    let isrc = find(&["isrc"]);
+    let tracks: Vec<Track> = rows
+        .take(5000)
+        .filter_map(|row| {
+            let cell = |at: Option<usize>| at.and_then(|i| row.get(i)).map(|c| c.trim()).unwrap_or_default();
+            let seconds = cell(millis).parse::<f64>().unwrap_or(0.) / 1000.;
+            let mut t = song("Playlist", "", cell(Some(title)), cell(artist), cell(album), seconds, "")?;
+            t.isrc = cell(isrc).to_owned();
+            Some(t)
+        })
+        .collect();
+    anyhow::ensure!(!tracks.is_empty(), "That playlist file names no songs");
+    Ok((stem(path), tracks))
+}
+
+#[cfg(test)]
+mod file_tests {
+    use super::*;
+
+    fn read(name: &str, text: &str) -> Result<(String, Vec<Track>)> {
+        let path = std::env::temp_dir().join(format!("rillune-{}-{name}", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        let out = playlist_file(&path);
+        std::fs::remove_file(path).ok();
+        out
+    }
+
+    #[test]
+    fn every_kind_of_playlist_file_names_its_songs() {
+        let (_, t) = read("a.pls", "[playlist]\nFile2=x.mp3\nTitle2=B - Two\nFile1=y.mp3\nTitle1=A - One\nLength1=61\n").unwrap();
+        assert_eq!((t[0].artist.as_str(), t[0].title.as_str(), t[0].duration), ("A", "One", 61.));
+        assert_eq!(t[1].title, "Two");
+        let (name, t) = read(
+            "a.xspf",
+            "<playlist><title>Late &amp; loud</title><trackList><track><location>file:///none.flac</location><title>It&apos;s</title><creator>C</creator><duration>90000</duration></track></trackList></playlist>",
+        )
+        .unwrap();
+        assert_eq!((name.as_str(), t[0].title.as_str(), t[0].artist.as_str(), t[0].duration), ("Late & loud", "It's", "C", 90.));
+        let (_, t) = read("a.csv", "Track URI,Track Name,Artist Name(s),Album Name,Duration (ms),ISRC\r\nx,\"Hello, \"\"you\"\"\",D,E,200000,USX1\r\n").unwrap();
+        assert_eq!((t[0].title.as_str(), t[0].isrc.as_str(), t[0].duration), ("Hello, \"you\"", "USX1", 200.));
+        let (_, t) = read("b.csv", "Title;Artist\nOne;A\nTwo;B\n").unwrap();
+        assert_eq!((t.len(), t[1].artist.as_str()), (2, "B"));
+        assert!(read("c.csv", "a,b\n1,2\n").is_err());
+        assert!(read("a.txt", "").is_err());
+    }
+}
+
 /// Writes songs as an extended M3U file. Local songs are written by path, others
 /// by their address, each with a title line so another player can match them.
 pub fn write_m3u(path: &Path, tracks: &[Track]) -> Result<()> {

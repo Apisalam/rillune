@@ -20,6 +20,8 @@ const ROW_HEIGHT: f32 = 64.;
 /// What the sidebar keeps between frames.
 pub(super) struct LibraryPane {
     pub items: Vec<Item>,
+    /// The three songs heard last.
+    pub recent: Vec<Track>,
     /// A picture for every artist and record, for their pages.
     pub covers: HashMap<String, catalog::GroupArt>,
     /// What the library looked like when the list was last built: songs, liked songs
@@ -41,6 +43,7 @@ impl LibraryPane {
         let query = cx.new(|cx| InputState::new(window, cx).placeholder("Search in Your Library"));
         Self {
             items: Vec::new(),
+            recent: Vec::new(),
             covers: HashMap::new(),
             stamp: (usize::MAX, 0, Vec::new()),
             worker,
@@ -57,6 +60,8 @@ impl PlayerApp {
     /// Ask for the library list again if anything it is made from has changed.
     /// Three small counts are read to decide; the list itself is built off the thread.
     pub(super) fn library_changed(&mut self) {
+        self.library.recent =
+            self.store.history().unwrap_or_default().into_iter().filter(|t| !t.blocked).take(3).collect();
         let stamp = (
             self.count,
             self.store.count_kind("", "Liked").unwrap_or(0),
@@ -339,6 +344,7 @@ impl PlayerApp {
         if drawer {
             card = card
                 .child(self.library_pills(cx))
+                .when(query.is_empty(), |card| card.child(self.library_recent(cx)))
                 .child(self.library_tools(&query, cx));
         }
         let list = div()
@@ -367,6 +373,74 @@ impl PlayerApp {
         card = card.child(self.scrolled(list, &self.scroll_sidebar));
         card = card.child(self.library_foot(drawer, cx));
         card.into_any_element()
+    }
+
+    /// The three songs heard last, with the way to the rest.
+    fn library_recent(&self, cx: &mut Context<Self>) -> AnyElement {
+        if self.library.recent.is_empty() || self.viewport_height < 760. {
+            return div().into_any_element();
+        }
+        let state = self.foreground();
+        let playing = self.state.queue.current().map(|t| t.id.clone()).unwrap_or_default();
+        div()
+            .w_full()
+            .flex_none()
+            .px(px(8.))
+            .pb(px(8.))
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .px(px(8.))
+                    .py(px(4.))
+                    .flex()
+                    .items_center()
+                    .child(div().flex_1().text_size(desktop::fs(15.)).font_weight(FontWeight::BOLD).child("Recently played"))
+                    .child(
+                        div()
+                            .id("recent-all")
+                            .text_size(desktop::fs(13.))
+                            .text_color(self.muted())
+                            .cursor_pointer()
+                            .hover(|t| t.text_color(state))
+                            .child("History")
+                            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::History, cx))),
+                    ),
+            )
+            .children(self.library.recent.iter().enumerate().map(|(i, track)| {
+                let on = track.id == playing;
+                div()
+                    .id(("recent", i))
+                    .h(px(56.))
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(self.radius(6.)))
+                    .cursor_pointer()
+                    .hover(|r| r.bg(state.opacity(0.06)))
+                    .child(self.cover_at(track, 44., self.radius(6.), self.raised(), 18.))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(desktop::fs(15.))
+                                    .font_weight(FontWeight::MEDIUM)
+                                    .text_color(if on { self.accent() } else { state })
+                                    .child(track.title.clone()),
+                            )
+                            .child(div().truncate().text_size(desktop::fs(13.)).text_color(self.muted()).child(track.artist.clone())),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let songs = this.library.recent.clone();
+                        this.command(Command::Choose(songs, i), cx);
+                    }))
+            }))
+            .child(div().mx(px(8.)).mt(px(4.)).h(px(1.)).bg(self.hairline().opacity(0.5)))
+            .into_any_element()
     }
 
     /// "Your Library": the mark that collapses and expands it, and the create button.
@@ -490,7 +564,7 @@ impl PlayerApp {
                             .text_color(self.foreground())
                             .hover(|style| style.bg(wash.opacity(0.14)))
                     })
-                    .child(*name)
+                    .child(if *name == "Local files" { "Local" } else { *name })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.desktop.library_filter = (*name).into();
                         this.save_desktop();
@@ -1066,34 +1140,54 @@ impl PlayerApp {
                 .tooltip(move |window, cx| Tooltip::new(label).build(window, cx))
                 .child(icon(glyph).size(px(20.)))
         };
-        let add = tool("add-files", "Add music", "import", self)
-            .on_click(cx.listener(|this, _, _, cx| this.pick_files(cx)));
-        let folder = tool("add-folder", "Import folder", "files", self)
-            .on_click(cx.listener(|this, _, _, cx| this.pick_folder(cx)));
-        let settings = tool("settings", "Settings", "settings", self).on_click(cx.listener(
-            |this, _, _, cx| {
-                this.settings_open = true;
-                cx.notify();
-            },
-        ));
-        let foot = div()
+        let open_import = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| {
+            this.modal = Modal::Import;
+            cx.notify();
+        });
+        let open_settings = cx.listener(|this: &mut Self, _: &ClickEvent, _, cx| {
+            this.settings_open = true;
+            cx.notify();
+        });
+        if !drawer {
+            return div()
+                .w_full()
+                .flex_shrink_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .pt(px(6.))
+                .gap(px(4.))
+                .child(tool("add-files", "Import music", "import", self).on_click(open_import))
+                .child(tool("settings", "Settings", "settings", self).on_click(open_settings))
+                .into_any_element();
+        }
+        let line = |id: &'static str, label: &'static str, glyph: &'static str, key: &'static str, this: &Self| {
+            let state = this.foreground();
+            div()
+                .id(id)
+                .w_full()
+                .h(px(44.))
+                .px(px(12.))
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .rounded(px(this.radius(crate::theme::RADIUS_MEDIUM)))
+                .cursor_pointer()
+                .text_color(this.muted())
+                .hover(|b| b.bg(state.opacity(crate::theme::HOVER_STATE)).text_color(state))
+                .child(icon(glyph).size(px(20.)))
+                .child(div().flex_1().text_size(desktop::fs(15.)).font_weight(FontWeight::SEMIBOLD).child(label))
+                .child(div().text_size(desktop::fs(12.)).text_color(this.outline()).child(key))
+        };
+        div()
             .w_full()
             .flex_shrink_0()
-            .flex()
-            .items_center()
-            .pt(px(6.));
-        if drawer {
-            foot.px(px(12.))
-                .gap(px(4.))
-                .border_t_1()
-                .border_color(self.hairline().opacity(0.5))
-                .child(add)
-                .child(folder)
-                .child(div().flex_1())
-                .child(settings)
-        } else {
-            foot.flex_col().gap(px(4.)).child(add).child(settings)
-        }
+            .px(px(8.))
+            .pt(px(6.))
+            .border_t_1()
+            .border_color(self.hairline().opacity(0.5))
+            .child(line("add-files", "Import music", "import", "", self).on_click(open_import))
+            .child(line("settings", "Settings", "settings", "Ctrl ,", self).on_click(open_settings))
             .into_any_element()
     }
 }

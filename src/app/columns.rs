@@ -26,8 +26,6 @@ use std::collections::{BTreeSet, HashSet};
 const ROW: f32 = 24.;
 const HEADER: f32 = 54.;
 const HEADER_ART: f32 = 40.;
-const FACETS_WIDTH: f32 = 236.;
-const PROPERTIES_WIDTH: f32 = 272.;
 
 /// The skin's colours, light and dark.
 #[derive(Clone, Copy)]
@@ -68,20 +66,20 @@ impl Pal {
     }
     pub fn dark() -> Self {
         Self {
-            bg: rgb(0x1d1f23).into(),
-            panel: rgb(0x24272c).into(),
-            lowest: rgb(0x16181b).into(),
-            raised: rgb(0x2e3238).into(),
-            border: rgb(0x383c43).into(),
-            grid: rgb(0x202327).into(),
-            fg: rgb(0xe7e9ec).into(),
+            bg: rgb(0x15181d).into(),
+            panel: rgb(0x1a1e24).into(),
+            lowest: rgb(0x101216).into(),
+            raised: rgb(0x262a31).into(),
+            border: rgb(0x2a2f38).into(),
+            grid: rgb(0x191c21).into(),
+            fg: rgb(0xdfe2e8).into(),
             muted: rgb(0x9aa1ab).into(),
-            accent: rgb(0x5d9dff).into(),
-            on_accent: rgb(0x0a1222).into(),
-            select: rgb(0x2b4a7c).into(),
+            accent: rgb(0xb69df8).into(),
+            on_accent: rgb(0x1b1240).into(),
+            select: rgb(0x2b2560).into(),
             select_fg: rgb(0xffffff).into(),
-            alt: rgb(0x1a1c1f).into(),
-            head: rgb(0x212428).into(),
+            alt: rgb(0x13161a).into(),
+            head: rgb(0x1a1e24).into(),
         }
     }
 }
@@ -595,7 +593,7 @@ impl PlayerApp {
 
     // ------------------------------------------------------------------ toolbar
 
-    fn col_tool(&self, id: &'static str, glyph: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
+    pub(super) fn col_tool(&self, id: &'static str, glyph: &'static str, label: &'static str, on: bool) -> Stateful<Div> {
         let p = self.col_pal();
         div()
             .id(id)
@@ -701,7 +699,7 @@ impl PlayerApp {
                         this.wake_viz(cx);
                         cx.notify();
                     }))
-                    .child(div().w(px(96.)).h(px(22.)).when(self.settings.amp_analyzer, |d| {
+                    .child(div().w(px(96.)).h(px(22.)).when(self.settings.amp_analyzer && !self.desktop.columns.tree.holds("spectrum"), |d| {
                         d.child(self.viz_slot(vizlayer::VizStyle::Segments, p.accent))
                     }))
                     .child(div().w(px(70.)).h(px(22.)).when(self.settings.amp_analyzer, |d| {
@@ -739,6 +737,34 @@ impl PlayerApp {
                     cx.notify();
                 })),
             )
+            .child(
+                self.col_tool("col-layout", "layout", "Edit the layout", self.layout.editing)
+                    .on_click(cx.listener(|this, _, _, cx| this.layout_edit(!this.layout.editing, cx))),
+            )
+            .child(
+                self.col_tool("col-sleep", "timer", "Sleep timer", self.system.sleep.is_set()).on_click(cx.listener(|this, _, _, cx| {
+                    // Each press sets the next length; after the longest it is off again.
+                    let next = match this.sleep_choice().as_str() {
+                        "15" => "30",
+                        "30" => "45",
+                        "45" => "60",
+                        "60" => "end",
+                        "end" => "off",
+                        _ => "15",
+                    };
+                    this.set_sleep(next, cx);
+                    let label = this.sleep_label();
+                    this.say(format!("Sleep timer: {label}"), ToastKind::Info, cx);
+                })),
+            )
+            .child(self.col_tool("col-sound", "equalizer", "Sound", false).on_click(cx.listener(|this, _, _, cx| {
+                this.modal = Modal::Sound;
+                cx.notify();
+            })))
+            .child(self.col_tool("col-import", "import", "Import music", false).on_click(cx.listener(|this, _, _, cx| {
+                this.modal = Modal::Import;
+                cx.notify();
+            })))
             .child(self.col_tool("col-settings", "settings", "Settings", false).on_click(cx.listener(|t, _, _, cx| {
                 t.toggle_settings();
                 cx.notify();
@@ -835,12 +861,20 @@ impl PlayerApp {
                 .child(icon("add").size(px(14.)))
                 .on_click(cx.listener(|this, _, window, cx| this.open_playlist_modal(None, window, cx))),
         )
+        .child(div().flex_1())
+        .child(div().pb(px(4.)).text_size(px(12.)).text_color(p.muted).child(self.col_toggle(
+            "col-show-groups",
+            "Album groups",
+            self.desktop.columns.grouped,
+            |d| &mut d.grouped,
+            cx,
+        )))
         .into_any_element()
     }
 
     // ------------------------------------------------------------------- facets
 
-    fn columns_facets(&self, tracks: &[Track], cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn columns_facets(&self, tracks: &[Track], cx: &mut Context<Self>) -> AnyElement {
         let p = self.col_pal();
         let mode = self.desktop.columns.facet.clone();
         let filter = self.columns.filter.read(cx).value().to_string();
@@ -934,7 +968,7 @@ impl PlayerApp {
                     }))
             }));
         div()
-            .w(px(FACETS_WIDTH))
+            .size_full()
             .flex_shrink_0()
             .flex()
             .flex_col()
@@ -1106,7 +1140,7 @@ impl PlayerApp {
         row.child(div().flex_1().h_full()).into_any_element()
     }
 
-    fn columns_list(&self, tracks: std::rc::Rc<Vec<Track>>, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn columns_list(&self, tracks: std::rc::Rc<Vec<Track>>, cx: &mut Context<Self>) -> AnyElement {
         let p = self.col_pal();
         let built = self.columns_built(&tracks);
         let count = built.entries.len();
@@ -1364,7 +1398,7 @@ impl PlayerApp {
 
     // --------------------------------------------------------------- properties
 
-    fn columns_properties(&self, tracks: &[Track]) -> AnyElement {
+    pub(super) fn columns_properties(&self, tracks: &[Track]) -> AnyElement {
         let p = self.col_pal();
         let track = self
             .columns
@@ -1396,17 +1430,14 @@ impl PlayerApp {
         let channels_hint = if track.codec.is_empty() { String::new() } else { track.codec.to_uppercase() };
         div()
             .id("col-properties")
-            .w(px(PROPERTIES_WIDTH))
-            .flex_shrink_0()
+            .size_full()
             .flex()
             .flex_col()
             .gap(px(2.))
             .p(px(10.))
             .overflow_y_scroll()
-            .border_l_1()
-            .border_color(p.border)
             .bg(p.bg)
-            .child(self.cover_at(&track, PROPERTIES_WIDTH - 20., 3., p.raised, 40.))
+            .child(self.cover_at(&track, 180., 3., p.raised, 40.))
             .child(heading("METADATA"))
             .child(row("Title", track.title.clone()))
             .child(row("Artist", track.artist.clone()))
@@ -1499,16 +1530,9 @@ impl PlayerApp {
     pub(super) fn columns_shell(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.col_pal();
         let tracks = self.columns_source();
-        let layout = &self.desktop.columns;
-        let mut middle = div().flex().flex_1().min_h_0();
-        if layout.facets && self.viewport_width >= 900. {
-            middle = middle.child(self.columns_facets(&tracks, cx));
-        }
-        middle = middle.child(self.columns_list(tracks.clone(), cx));
-        if layout.properties && self.viewport_width >= 1180. {
-            middle = middle.child(self.columns_properties(&tracks));
-        }
+        let middle = div().flex().flex_1().min_h_0().child(self.layout_view(&tracks, cx));
         div()
+            .relative()
             .flex()
             .flex_col()
             .flex_1()
@@ -1517,37 +1541,10 @@ impl PlayerApp {
             .text_color(p.fg)
             .child(self.columns_toolbar(cx))
             .child(self.columns_tabs(cx))
-            .child(
-                div()
-                    .h(px(26.))
-                    .flex_shrink_0()
-                    .flex()
-                    .items_center()
-                    .gap(px(4.))
-                    .px(px(8.))
-                    .bg(p.panel)
-                    .border_b_1()
-                    .border_color(p.border)
-                    .text_size(px(11.5))
-                    .text_color(p.muted)
-                    .child(self.col_toggle("col-show-facets", "Facets", layout.facets, |d| &mut d.facets, cx))
-                    .child(self.col_toggle("col-show-props", "Properties", layout.properties, |d| &mut d.properties, cx))
-                    .child(self.col_toggle("col-show-groups", "Album groups", layout.grouped, |d| &mut d.grouped, cx))
-                    .child(div().flex_1())
-                    .child(if self.columns.facet.is_empty() {
-                        "Right-click a heading to choose columns; drag one to move it or its edge to resize."
-                            .to_string()
-                    } else {
-                        let f = &self.columns.facet;
-                        let words: Vec<&str> = [f.genre.as_deref(), f.artist.as_deref(), f.album.as_deref()]
-                            .into_iter()
-                            .flatten()
-                            .collect();
-                        format!("Showing {}", words.join(" \u{203A} "))
-                    }),
-            )
             .child(middle)
             .child(self.columns_status(&tracks))
+            .when(self.layout.editing, |shell| shell.child(self.layout_editor(cx)))
+            .when_some(self.layout_catcher(cx), |shell, catcher| shell.child(catcher))
             .into_any_element()
     }
 
