@@ -21,7 +21,6 @@ const EDGE: u32 = 0x0b0c0f;
 const SHINE: u32 = 0x4a4f5b;
 const LCD: u32 = 0x07090b;
 const GREEN: u32 = 0x9ff0c0;
-const DIM: u32 = 0x2c4034;
 const UNLIT: u32 = 0x0e1512;
 const INK: u32 = 0xdfe4ee;
 const MUTED: u32 = 0x9aa1ad;
@@ -411,7 +410,7 @@ fn player(pen: &mut Pen, r: Rect, v: &View) {
         at = pen.say(fact, at, r.y + 84.5, 11., GREEN, right) + 14.;
     }
     if v.facts.is_empty() {
-        pen.say("Nothing playing", at, r.y + 84.5, 11., DIM, right);
+        pen.say("Nothing playing", at, r.y + 84.5, 11., 0x5f7a6a, right);
     }
     let words = Rect::new(x, r.y + 96., right - x, 44.);
     pen.lcd(words);

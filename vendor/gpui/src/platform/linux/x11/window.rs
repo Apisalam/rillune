@@ -313,12 +313,16 @@ impl rwh::HasDisplayHandle for RawWindow {
 
 impl rwh::HasWindowHandle for X11Window {
     fn window_handle(&self) -> Result<rwh::WindowHandle<'_>, rwh::HandleError> {
-        unimplemented!()
+        // Rillune patch: asked for by its tray and media keys, which do without; GPUI
+        // panicked here.
+        Err(rwh::HandleError::Unavailable)
     }
 }
 impl rwh::HasDisplayHandle for X11Window {
     fn display_handle(&self) -> Result<rwh::DisplayHandle<'_>, rwh::HandleError> {
-        unimplemented!()
+        // Rillune patch: asked for by its tray and media keys, which do without; GPUI
+        // panicked here.
+        Err(rwh::HandleError::Unavailable)
     }
 }
 
