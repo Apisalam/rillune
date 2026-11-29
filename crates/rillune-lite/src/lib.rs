@@ -222,7 +222,7 @@ impl Lite {
                 }
                 facts
             });
-            let at = f64::from(self.state.position) + self.settings.lyrics_offset;
+            let at = f64::from(self.state.position) + self.settings.offset_for(self.state.queue.current().map_or("", |t| t.id.as_str()));
             let line = match self.lyrics.active(at) {
                 Some(i) => self.lyrics.lines[i].1.trim().to_owned(),
                 None => String::new(),
@@ -570,6 +570,10 @@ impl Lite {
 
     fn heard(&mut self, track: &Track, skipped: bool) {
         let _ = self.store.heard(track, skipped);
+        if !skipped {
+            let log = rillune_core::stats::log_path(&rillune_core::store::data_dir());
+            rillune_core::stats::log_play(&log, &track.id, rillune_core::integrations::unix_now());
+        }
         self.played = track.id.clone();
         self.session.insert(0, (track.clone(), skipped));
         self.session.truncate(60);

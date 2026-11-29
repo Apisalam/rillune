@@ -683,6 +683,29 @@ mod tests {
 
 /// The first of each recording, in the order given. A service keeps several uploads
 /// of one song, and the catalogue ends up holding some of them twice.
+/// Smart Shuffle's picks for the songs still to come: as many from the listener's own
+/// library as there is room for, none already there, none by an artist they hid.
+pub fn smart_picks(q: &crate::model::Queue, store: &crate::store::Store, settings: &crate::model::Settings) -> Vec<Track> {
+    let room = q.smart_room();
+    if room == 0 {
+        return Vec::new();
+    }
+    let start = q.current.map_or(0, |i| i + 1);
+    let pool = store.radio_pool(300).unwrap_or_default();
+    let list: Vec<Track> = q.tracks.iter().skip(start).cloned().collect();
+    let mut rng = fastrand::Rng::new();
+    crate::model::smart_picks(&list, &pool, room, &settings.recommendation, &mut rng)
+        .into_iter()
+        .filter(|t| !q.tracks.iter().any(|have| have.id == t.id))
+        .filter(|t| !settings.blocked_artists.iter().any(|a| a.eq_ignore_ascii_case(&t.artist)))
+        .collect()
+}
+/// Put them into the queue, one after every three or four songs.
+pub fn fill_smart(q: &mut crate::model::Queue, store: &crate::store::Store, settings: &crate::model::Settings) {
+    let picks = smart_picks(q, store, settings);
+    q.add_suggestions(picks, &mut fastrand::Rng::new());
+}
+
 pub fn unique(tracks: Vec<Track>) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
     tracks.into_iter().filter(|t| t.is_local() || seen.insert(song_key(t))).collect()

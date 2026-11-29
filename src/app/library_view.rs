@@ -584,16 +584,29 @@ impl PlayerApp {
                             })
                             .child(self.chip("lyrics-earlier", "−0.1s", false).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.settings.lyrics_offset =
-                                        (this.settings.lyrics_offset - 0.1).max(-60.);
+                                    let id = this.song_id();
+                                    this.settings.nudge_lyrics(&id, -0.1);
                                     this.save();
                                     cx.notify();
                                 }),
                             ))
+                            .when(self.settings.offset_for(&self.song_id()).abs() > 0.05, |row| {
+                                // How far these words are moved; pressing it puts them back.
+                                let moved = self.settings.offset_for(&self.song_id());
+                                row.child(self.chip("lyrics-moved", format!("{moved:+.1}s ×"), true).on_click(cx.listener(
+                                    |this, _, _, cx| {
+                                        let id = this.song_id();
+                                        this.settings.lyrics_offsets.remove(&id);
+                                        this.settings.lyrics_offset = 0.;
+                                        this.save();
+                                        cx.notify();
+                                    },
+                                )))
+                            })
                             .child(self.chip("lyrics-later", "+0.1s", false).on_click(
                                 cx.listener(|this, _, _, cx| {
-                                    this.settings.lyrics_offset =
-                                        (this.settings.lyrics_offset + 0.1).min(60.);
+                                    let id = this.song_id();
+                                    this.settings.nudge_lyrics(&id, 0.1);
                                     this.save();
                                     cx.notify();
                                 }),
@@ -700,7 +713,7 @@ impl PlayerApp {
     pub(super) fn chip(
         &self,
         id: &'static str,
-        label: &'static str,
+        label: impl Into<SharedString>,
         selected: bool,
     ) -> Stateful<Div> {
         div()
@@ -727,7 +740,7 @@ impl PlayerApp {
             .when(!selected, |chip| {
                 chip.hover(|state| state.bg(self.raised()).text_color(self.foreground()))
             })
-            .child(label)
+            .child(label.into())
     }
     pub(super) fn lyric_view(&self, large: bool, cx: &mut Context<Self>) -> AnyElement {
         // Timed lyrics flow in the lyrics layer: a sweep through each word, lines that
@@ -745,7 +758,7 @@ impl PlayerApp {
         }
         let active = self
             .lyrics
-            .active(self.state.position as f64 + self.settings.lyrics_offset);
+            .active(self.state.position as f64 + self.settings.offset_for(&self.song_id()));
         if self.lyrics.lines.is_empty() {
             return div()
                 .flex_1()
@@ -868,7 +881,7 @@ impl PlayerApp {
                                 .get(i)
                                 .filter(|w| sung && !w.is_empty())
                             {
-                                let now = self.state.position as f64 + self.settings.lyrics_offset;
+                                let now = self.state.position as f64 + self.settings.offset_for(&self.song_id());
                                 let spoken = words.iter().rposition(|(at, _)| *at <= now);
                                 // Left to right, the sung line is the same single run of
                                 // text as its neighbours with its words coloured in

@@ -146,6 +146,7 @@ pub fn artwork_host(host: &str) -> bool {
             | "i3.sndcdn.com"
             | "i4.sndcdn.com"
             | "resources.tidal.com"
+            | "archive.org"
     )
 }
 
@@ -190,13 +191,16 @@ pub fn thumbnail(track: &Track, dir: &Path, ticket: &Ticket) -> Result<Option<Pa
     if track.thumbnail.is_empty() {
         return Ok(None);
     }
+    let server = track.thumbnail.starts_with("subsonic:");
     let url = url::Url::parse(&track.thumbnail)?;
-    anyhow::ensure!(
-        url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
-        "Invalid artwork"
-    );
-    let host = url.host_str().unwrap_or_default();
-    anyhow::ensure!(artwork_host(host), "Unsupported artwork host");
+    if !server {
+        anyhow::ensure!(
+            url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
+            "Invalid artwork"
+        );
+        let host = url.host_str().unwrap_or_default();
+        anyhow::ensure!(artwork_host(host), "Unsupported artwork host");
+    }
     std::fs::create_dir_all(dir)?;
     let digest = model::digest(track.id.as_bytes());
     let path = dir.join(format!("{digest}.jpg"));
@@ -208,13 +212,23 @@ pub fn thumbnail(track: &Track, dir: &Path, ticket: &Ticket) -> Result<Option<Pa
     if older.is_file() {
         return Ok(Some(older));
     }
-    let client = crate::source::http::builder()
-        .timeout(Duration::from_secs(8))
-        .redirect(reqwest::redirect::Policy::none())
-        .build()?;
-    let response = client.get(url).send()?.error_for_status()?;
-    let mut bytes = Vec::new();
-    response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+    let bytes = if server {
+        crate::source::subsonic::cover(&track.thumbnail)?
+    } else {
+        let client = crate::source::http::builder()
+            .timeout(Duration::from_secs(8))
+            // The Internet Archive answers from whichever of its own machines has the
+            // picture. Nobody else is followed anywhere.
+            .redirect(reqwest::redirect::Policy::custom(|next| {
+                let own = |u: &url::Url| u.scheme() == "https" && u.host_str().is_some_and(|h| h == "archive.org" || h.ends_with(".archive.org"));
+                if next.previous().len() < 4 && own(next.url()) && next.previous().iter().all(own) { next.follow() } else { next.stop() }
+            }))
+            .build()?;
+        let response = client.get(url).send()?.error_for_status()?;
+        let mut bytes = Vec::new();
+        response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
+        bytes
+    };
     anyhow::ensure!(
         bytes.len() <= 4 * 1024 * 1024 && !ticket.canceled(),
         "Artwork canceled or too large"

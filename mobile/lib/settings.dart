@@ -183,6 +183,7 @@ class _SettingsState extends State<SettingsScreen> {
               head('Playing'),
               flag('autoplay', 'Keep playing similar songs'),
               flag('normalize', 'Even loudness'),
+              flag('best_copy', 'Play the best copy', 'Your own files, your server or TIDAL first'),
               flag('offline', 'Work offline', 'Only what is already on this phone'),
               go('Sound', 'Equaliser, speed and effects', () => soundSheet(context)),
               head('Music on this phone'),

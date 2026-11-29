@@ -101,7 +101,7 @@ class _PlayingState extends State<PlayingScreen> {
   void follow() {
     final t = p.track;
     if (t == null) return;
-    if (tinted != t.art && t.art.isNotEmpty) {
+    if (tinted != t.art && (t.art.startsWith('/') || t.art.startsWith('http'))) {
       tinted = t.art;
       ColorScheme.fromImageProvider(provider: ResizeImage(t.art.startsWith('/') ? FileImage(File(t.art)) as ImageProvider : NetworkImage(t.art), width: 48, height: 48), brightness: Brightness.dark).then((c) {
         if (mounted && tinted == t.art) setState(() => tint = c.primaryContainer);
@@ -123,6 +123,12 @@ class _PlayingState extends State<PlayingScreen> {
       });
     }
     if (mounted) setState(() {});
+  }
+
+  /// Words that come early or late at the source are moved for this song, for good.
+  Future<void> nudge(double by) async {
+    final to = await App.it.act('nudge', {'id': p.track?.id, 'by': by});
+    if (to is num && mounted) setState(() => offset = to.toDouble());
   }
 
   int get line => lines.lastIndexWhere((l) => l.$1 <= p.position + offset);
@@ -149,7 +155,7 @@ class _PlayingState extends State<PlayingScreen> {
                   IconButton(tooltip: 'More', icon: const Icon(Icons.more_vert), onPressed: () => trackSheet(context, t)),
                 ]);
               final middle = words
-                      ? _Lines(lines, line, none, (i) => App.it.act('seek', {'to': (lines[i].$1 - offset).clamp(0, double.infinity)}))
+                      ? _Lines(lines, line, none, nudge, (i) => App.it.act('seek', {'to': (lines[i].$1 - offset).clamp(0, double.infinity)}))
                       : Center(child: GestureDetector(onTap: () => setState(() => words = true), child: Cover(t.art, size: art, radius: 16)));
               final rest = [
                 const SizedBox(height: 12),
@@ -190,7 +196,7 @@ class _PlayingState extends State<PlayingScreen> {
                   Text('-${clock(p.duration - at)}', style: subStyle.copyWith(fontSize: 12)),
                 ]),
                 Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
-                  _Toggle(Icons.shuffle, 'Shuffle', p.shuffle, () => App.it.act('shuffle')),
+                  _Toggle(p.smart ? Icons.auto_awesome : Icons.shuffle, p.smart ? 'Smart Shuffle' : 'Shuffle', p.shuffle, () => App.it.act('shuffle')),
                   IconButton(tooltip: 'Previous', iconSize: 38, icon: const Icon(Icons.skip_previous), onPressed: () => App.it.act('previous')),
                   SizedBox.square(
                     dimension: 68,
@@ -250,10 +256,11 @@ class _Toggle extends StatelessWidget {
 
 /// The words, the one being sung kept in the middle until the listener scrolls.
 class _Lines extends StatefulWidget {
-  const _Lines(this.lines, this.at, this.none, this.tap);
+  const _Lines(this.lines, this.at, this.none, this.nudge, this.tap);
   final List<(double, String)> lines;
   final int at;
   final bool none;
+  final void Function(double) nudge;
   final void Function(int) tap;
   @override
   State<_Lines> createState() => _LinesState();
@@ -306,6 +313,13 @@ class _LinesState extends State<_Lines> {
               ),
           ]),
         ),
+      ),
+      Align(
+        alignment: Alignment.topRight,
+        child: Row(mainAxisSize: MainAxisSize.min, children: [
+          IconButton(tooltip: 'Words later', icon: const Icon(Icons.remove, size: 18, color: Colors.white54), onPressed: () => widget.nudge(-.2)),
+          IconButton(tooltip: 'Words earlier', icon: const Icon(Icons.add, size: 18, color: Colors.white54), onPressed: () => widget.nudge(.2)),
+        ]),
       ),
       if (mine)
         Align(

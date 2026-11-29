@@ -76,7 +76,7 @@ fn run() -> anyhow::Result<()> {
         let exit = rillune_lite::run(resume)?;
         if exit == rillune_lite::Exit::FullPlayer {
             drop(instance);
-            hand_over(false)?;
+            hand_over(None)?;
         }
         return Ok(());
     }
@@ -94,12 +94,10 @@ fn run() -> anyhow::Result<()> {
 /// Start the other window and let this process end: the full player hands over to
 /// the classic window and back. The new process waits for this one's lock, then
 /// plays on from the saved position.
-pub fn hand_over(lite: bool) -> anyhow::Result<()> {
+pub fn hand_over(edition: Option<&str>) -> anyhow::Result<()> {
     let exe = std::env::current_exe()?;
     let mut command = std::process::Command::new(exe);
-    if lite {
-        command.arg("--lite");
-    }
+    command.args(edition);
     command.arg("--resume");
     // Off the parent's process group on Unix, so the new window outlives this one
     // and a terminal closing does not take it along.

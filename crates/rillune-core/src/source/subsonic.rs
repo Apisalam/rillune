@@ -164,6 +164,8 @@ fn song(v: &Value) -> Option<Track> {
         bitrate: number("bitRate"),
         sample_rate: number("samplingRate"),
         bit_depth: number("bitDepth") as u8,
+        // Not the address itself: that would keep the sign-in in the library.
+        thumbnail: v["coverArt"].as_str().map(|c| format!("subsonic:{c}")).unwrap_or_default(),
         ..Track::default()
     })
 }
@@ -190,6 +192,17 @@ pub fn playlists() -> Result<Vec<(String, String, usize)>> {
 pub fn playlist(id: &str) -> Result<Vec<Track>> {
     let v = current()?.call("getPlaylist", &[("id", id)])?;
     Ok(songs(&v["playlist"]["entry"]))
+}
+
+/// A cover's bytes, from what a song's `thumbnail` names.
+pub fn cover(name: &str) -> Result<Vec<u8>> {
+    let id = name.strip_prefix("subsonic:").context("That is not a cover on your server")?;
+    let answer = http::client()
+        .get(current()?.url("getCoverArt", &[("id", id), ("size", "640")])?)
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| anyhow::anyhow!(http::explain(&e.without_url())))?;
+    http::body(answer, 4 * 1024 * 1024)
 }
 
 pub fn stream(t: &Track) -> Result<Stream> {
@@ -261,7 +274,7 @@ mod tests {
         sign_in(&url, &user, &password).unwrap();
         let t = search("tone", &Ticket::detached()).unwrap().remove(0);
         let tools = crate::provider::Tools::discover("", "");
-        let ready = crate::provider::prepare(&tools, &t, &dir, false, super::super::Quality::Max, || false).unwrap();
+        let ready = crate::provider::prepare(&tools, &t, &dir, false, super::super::Quality::Max, &|| false).unwrap();
         let song = rodio::Decoder::try_from(std::fs::File::open(&ready.path).unwrap()).unwrap();
         let (rate, channels) = (song.sample_rate().get(), song.channels().get());
         let heard = song.count();

@@ -595,7 +595,7 @@ impl PlayerApp {
             f.at = self.state_at;
             f.playing = self.state.playing;
             f.rate = f64::from(self.play_rate());
-            f.offset = self.settings.lyrics_offset;
+            f.offset = self.settings.offset_for(&self.song_id());
             f.ink = ink;
             f.accent = self.accent();
             f.size = size;

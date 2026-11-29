@@ -63,6 +63,15 @@ component PageHost inherits Rectangle {
             gradient: true;
             tint: Theme.accent-container;
         }
+        if Nav.page == Page.stats: CollectionPage {
+            list: "songs";
+            kind: "Stats";
+            title: "Most played";
+            subtitle: Lists.count-note;
+            glyph: Icons.stats;
+            gradient: true;
+            tint: Theme.accent-container;
+        }
         if Nav.page == Page.collection: CollectionPage {
             list: "songs";
             kind: Lists.header-kind;

@@ -1128,7 +1128,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
                 };
                 // The file, whole, exactly as the player fetches it.
                 let cache = root.join(format!("cache-tidal-{quality}"));
-                let ready = crate::provider::prepare(&tools, &song, &cache, false, crate::source::Quality::Max, || false)?;
+                let ready = crate::provider::prepare(&tools, &song, &cache, false, crate::source::Quality::Max, &|| false)?;
                 if let Some(p) = &ready.progress {
                     p.wait_for(u64::MAX, Duration::from_secs(180), || false)?;
                 }

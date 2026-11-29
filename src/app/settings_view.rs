@@ -491,17 +491,7 @@ impl PlayerApp {
                 // The classic skin is its own lightweight window: save, start it
                 // and step aside. It plays on from here.
                 if crate::theme::skin(value) == crate::theme::Skin::Amp {
-                    let playing = self.state.playing;
-                    self.handing_over = Some(playing);
-                    self.state = self.engine.flush();
-                    Arc::make_mut(&mut self.state.queue).resume_playing = playing;
-                    self.save();
-                    let _ = self.engine.send(Command::Stop);
-                    if crate::hand_over(true).is_ok() {
-                        // Saved above; the classic window takes it from here.
-                        std::process::exit(0);
-                    }
-                    self.handing_over = None;
+                    self.step_aside("--lite");
                 }
                 // The dense look is the light palette; Rillune follows its colour mode.
                 self.apply_component_theme(window, cx);
@@ -678,6 +668,10 @@ impl PlayerApp {
             "shelfmade" => self.show_shelf("made", on),
             "shelfservice" => self.show_shelf("service", on),
             "scrobble" => self.settings.lastfm_scrobble = on,
+            "bestcopy" => {
+                self.settings.best_copy = on;
+                self.apply_audio(cx);
+            }
             "tray" => self.settings.keep_in_tray = on,
             "autoupdate" => self.settings.auto_update = on,
             "hotkeys" => {
@@ -1498,6 +1492,11 @@ impl PlayerApp {
                     self.segmented("source", sources, &self.settings.music_source, cx),
                 ),
                 self.item(
+                    "Play the best copy",
+                    Some("A song from a service plays from your own files, your server or TIDAL when the same recording is there.".into()),
+                    self.toggle("bestcopy", self.settings.best_copy, cx),
+                ),
+                self.item(
                     "Streaming quality",
                     Some("For YouTube Music. Lossless sources are always played whole.".into()),
                     self.segmented(
@@ -1878,6 +1877,19 @@ impl PlayerApp {
         let pane = self.section(pane, "", vec![self.item("From any app", Some(self.hotkey_hint()), switch)]);
         self.bare_section(pane, "In Rillune", list)
     }
+    /// Save, start one of the lighter windows, and end: it plays on from here.
+    fn step_aside(&mut self, edition: &str) {
+        let playing = self.state.playing;
+        self.handing_over = Some(playing);
+        self.state = self.engine.flush();
+        Arc::make_mut(&mut self.state.queue).resume_playing = playing;
+        self.save();
+        let _ = self.engine.send(Command::Stop);
+        if crate::hand_over(Some(edition)).is_ok() {
+            std::process::exit(0);
+        }
+        self.handing_over = None;
+    }
     fn about(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         self.section(
             pane,
@@ -1901,6 +1913,16 @@ impl PlayerApp {
                     "Update by itself",
                     None,
                     self.toggle("autoupdate", self.settings.auto_update, cx),
+                ),
+                self.item(
+                    "Performance mode",
+                    Some("The same music in a lighter window: about a third of the memory.".into()),
+                    Button::new("open-slim")
+                        .ghost()
+                        .small()
+                        .label("Switch")
+                        .on_click(cx.listener(|this, _, _, _| this.step_aside("--slim")))
+                        .into_any_element(),
                 ),
                 self.item(
                     "Keep playing in the tray",

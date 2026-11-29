@@ -53,6 +53,7 @@ class Playing extends ChangeNotifier {
   bool get playing => _s['playing'] == true;
   bool get loading => _s['loading'] == true;
   bool get shuffle => _s['shuffle'] == true;
+  bool get smart => _s['smart'] == true;
   int get repeat => (_s['repeat'] as num? ?? 0).toInt();
   int get index => (_s['index'] as num? ?? -1).toInt();
   double get duration => (_s['duration'] as num? ?? 0).toDouble();
@@ -140,6 +141,12 @@ class App extends ChangeNotifier {
       notifyListeners();
     }
   }
+
+  final _covers = <String, Future<String?>>{};
+
+  /// A cover that only the player can fetch (a music server asks for a sign-in), as a file.
+  Future<String?> cover(String art) =>
+      _covers[art] ??= ask('cover', {'art': art}).then((path) => path as String?, onError: (_) => null);
 
   static const _phone = MethodChannel('rillune');
 

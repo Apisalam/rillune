@@ -119,6 +119,7 @@ fn parse(id: &str, v: &Value) -> Vec<Track> {
                 source: SOURCE.into(),
                 source_id: id.to_owned(),
                 location: location.into(),
+                thumbnail: format!("https://archive.org/services/img/{id}"),
                 codec: "FLAC".into(),
                 bit_depth: if f["format"] == "24bit Flac" { 24 } else { 16 },
                 ..Track::default()
@@ -187,7 +188,7 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("rillune-archive-{}", std::process::id()));
         let t = search("grateful dead ripple", &Ticket::detached()).unwrap().remove(0);
         let tools = crate::provider::Tools::discover("", "");
-        let ready = crate::provider::prepare(&tools, &t, &dir, false, super::super::Quality::Max, || false).unwrap();
+        let ready = crate::provider::prepare(&tools, &t, &dir, false, super::super::Quality::Max, &|| false).unwrap();
         assert!(ready.streaming(), "it starts before the whole file is here");
         let reader = crate::stream::Growing::open(ready.progress.clone().unwrap()).unwrap();
         let mut song = rodio::Decoder::builder().with_data(reader).with_hint("flac").with_seekable(false).build().unwrap();

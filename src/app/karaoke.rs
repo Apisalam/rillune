@@ -12,7 +12,7 @@ impl PlayerApp {
         let width = self.viewport_width;
         let stacked = crate::theme::karaoke_stacked(width);
         let track = self.state.queue.current().cloned().unwrap_or_default();
-        let position = self.state.position as f64 + self.settings.lyrics_offset;
+        let position = self.state.position as f64 + self.settings.offset_for(&self.song_id());
         let active = self.lyrics.active(position);
         let cover = crate::theme::karaoke_cover(width);
         let radius = if stacked {

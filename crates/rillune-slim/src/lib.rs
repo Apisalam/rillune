@@ -183,6 +183,10 @@ impl App {
     /// A song was played or skipped: the history keeps it, and so does this session.
     fn heard(&mut self, track: &Track, skipped: bool) {
         let _ = self.store.heard(track, skipped);
+        if !skipped {
+            let log = rillune_core::stats::log_path(&rillune_core::store::data_dir());
+            rillune_core::stats::log_play(&log, &track.id, rillune_core::integrations::unix_now());
+        }
         self.session.insert(0, (track.clone(), skipped));
         self.session.truncate(60);
     }
@@ -210,6 +214,10 @@ impl App {
         if st.position >= 1. && self.played != track.id {
             self.played = track.id.clone();
             self.heard(&track, false);
+            let picks = rillune_core::recommend::smart_picks(&st.queue, &self.store, &self.settings);
+            if !picks.is_empty() {
+                let _ = self.engine.send(Command::Suggest(picks));
+            }
             self.tiles_stale = true;
         }
         let left = st.queue.tracks.len().saturating_sub(st.queue.current.unwrap_or(0) + 1);
@@ -614,6 +622,26 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
             lists.set_count_note(shared(&plural(rows.len(), "song")));
             app.songs.set(rows);
         }
+        Page::Stats => {
+            let report = rillune_core::stats::report(&rillune_core::store::data_dir(), "6 months", rillune_core::integrations::unix_now());
+            let listened = (report.seconds / 60.).round() as usize;
+            lists.set_count_note(shared(&format!(
+                "{}, {} by {} in the last six months",
+                plural(report.plays as usize, "play"),
+                plural(listened, "minute"),
+                plural(report.distinct_artists, "artist"),
+            )));
+            let rows: Vec<Track> = report
+                .songs
+                .into_iter()
+                .map(|(mut t, n)| {
+                    t.plays = n;
+                    t
+                })
+                .collect();
+            app.want_art(rows.iter().take(40));
+            app.songs.set(rows);
+        }
         Page::Collection => {
             if let Some((kind, key)) = &view.collection {
                 load_collection(ui, app, kind, key);
@@ -721,7 +749,7 @@ fn queue_changed(ui: &AppWindow, app: &mut App, st: &State) {
     app.want_art(next.iter().take(8));
     app.up_next.set(next);
     let player = ui.global::<Player>();
-    player.set_shuffle(i32::from(st.queue.shuffle));
+    player.set_shuffle(i32::from(st.queue.shuffle) + i32::from(st.queue.shuffle && st.queue.smart));
     player.set_repeat(i32::from(st.queue.repeat));
 }
 
@@ -817,7 +845,7 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         }
     }
     // The lyric line being sung.
-    let now = f64::from(st.position) + app.settings.lyrics_offset;
+    let now = f64::from(st.position) + app.settings.offset_for(st.queue.current().map_or("", |t| t.id.as_str()));
     let active = app.lyrics.active(now);
     if app.lyric_shown != Some(active) {
         app.lyric_shown = Some(active);
@@ -1382,7 +1410,8 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     player.on_cycle_shuffle(move || {
         let app = a.borrow();
         let mut q = app.engine.state().queue.as_ref().clone();
-        q.toggle_shuffle();
+        q.cycle_shuffle();
+        rillune_core::recommend::fill_smart(&mut q, &app.store, &app.settings);
         let _ = app.engine.send(Command::Queue(q));
     });
     let a = app.clone();
@@ -1406,7 +1435,8 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     player.on_seek_line(move |line| {
         let app = a.borrow();
         let Some(start) = app.lyrics.lines.get(line.max(0) as usize).map(|l| l.0) else { return };
-        let to = (start - app.settings.lyrics_offset).max(0.) as f32;
+        let id = app.engine.state().queue.current().map(|t| t.id.clone()).unwrap_or_default();
+        let to = (start - app.settings.offset_for(&id)).max(0.) as f32;
         let _ = app.engine.send(Command::Seek(to));
         if !app.engine.state().playing {
             let _ = app.engine.send(Command::Play);
@@ -1416,7 +1446,8 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     let weak = ui.as_weak();
     player.on_lyrics_offset(move |d| {
         let mut app = a.borrow_mut();
-        app.settings.lyrics_offset = ((app.settings.lyrics_offset + f64::from(d)) * 10.).round() / 10.;
+        let id = app.engine.state().queue.current().map(|t| t.id.clone()).unwrap_or_default();
+        app.settings.nudge_lyrics(&id, f64::from(d));
         app.lyric_shown = None;
         app.save();
         if let Some(ui) = weak.upgrade() {

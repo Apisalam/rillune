@@ -181,6 +181,17 @@ export component Sidebar inherits Rectangle {
                     horizontal-stretch: 1;
                 }
                 Text {
+                    text: "Stats";
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: slt.has-hover ? Theme.foreground : Theme.muted;
+                    slt := TouchArea {
+                        mouse-cursor: pointer;
+                        clicked => { Nav.navigate(Page.stats); }
+                    }
+                }
+                Rectangle { width: 14px; }
+                Text {
                     text: "History";
                     font-size: 13px;
                     font-weight: 600;
@@ -955,13 +966,13 @@ export component PlayBar inherits Rectangle {
                 alignment: center;
                 spacing: 18px;
                 IconButton {
-                    icon: Icons.shuffle;
+                    icon: Player.shuffle == 2 ? Icons.smart-shuffle : Icons.shuffle;
                     size: 32px;
                     glyph: 18px;
                     active: Player.shuffle > 0;
                     dot: true;
                     tint: Theme.muted;
-                    label: Player.shuffle > 0 ? "Shuffle is on" : "Shuffle is off";
+                    label: Player.shuffle == 2 ? "Smart Shuffle is on" : Player.shuffle > 0 ? "Shuffle is on" : "Shuffle is off";
                     clicked => { Player.cycle-shuffle(); }
                 }
                 IconButton {

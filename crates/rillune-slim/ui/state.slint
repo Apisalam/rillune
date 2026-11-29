@@ -1,7 +1,7 @@
 // What the Rust controller shows, and the callbacks it answers. Kept in globals so
 // every page reads them directly instead of threading properties through the tree.
 
-export enum Page { home, search, library, liked, recent, queue, lyrics, settings, collection }
+export enum Page { home, search, library, liked, recent, queue, lyrics, settings, collection, stats }
 
 export struct Song {
     title: string,
@@ -68,7 +68,7 @@ export global Player {
     in property <string> elapsed: "0:00";
     in property <string> total: "0:00";
     in-out property <float> volume: 0.65;
-    in property <int> shuffle;        // 0 off, 1 on
+    in property <int> shuffle;        // 0 off, 1 on, 2 Smart Shuffle
     in property <int> repeat;         // 0 off, 1 all, 2 one
     in property <[Line]> lines;
     in property <float> sweep;        // 0..1 through the line being sung

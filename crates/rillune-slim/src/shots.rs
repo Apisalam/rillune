@@ -65,6 +65,7 @@ fn steps() -> Vec<Step> {
         ));
         all.push(("liked", go(Page::Liked)));
         all.push(("recent", go(Page::Recent)));
+        all.push(("stats", go(Page::Stats)));
         all.push((
             "menu",
             Box::new(|ui| {

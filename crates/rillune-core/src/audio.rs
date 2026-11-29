@@ -71,6 +71,7 @@ impl Engine {
         self.levels.clone()
     }
     pub fn new(settings: Settings, queue: Queue, cache: PathBuf) -> Self {
+        crate::better::set(settings.best_copy);
         let queue = Arc::new(queue);
         let (updated, updates) = async_channel::bounded(1);
         let (sender, receive) = mpsc::sync_channel(64);
@@ -218,7 +219,7 @@ impl Owner {
                     if ticket.canceled() {
                         return Err("Canceled".into());
                     }
-                    match provider::prepare(&tools, &track, &dir, offline, quality, || {
+                    match provider::prepare(&tools, &track, &dir, offline, quality, &|| {
                         ticket.canceled()
                     }) {
                         Ok(mut ready) => {
@@ -668,6 +669,7 @@ impl Owner {
                 }
             }
             Command::Settings(settings) => {
+                crate::better::set(settings.best_copy);
                 let pos = self.source_position();
                 let paused = !self.state.playing;
                 // A new device, or exclusive mode turned on or off, reopens the

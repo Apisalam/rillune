@@ -65,7 +65,11 @@ class Cover extends StatelessWidget {
             ? Image.network(url, fit: BoxFit.cover, cacheHeight: px, gaplessPlayback: true, errorBuilder: (_, _, _) => empty)
             : url.startsWith('/')
                 ? Image.file(File(url), fit: BoxFit.cover, cacheHeight: px, errorBuilder: (_, _, _) => empty)
-                : empty,
+                : url.startsWith('subsonic:')
+                    ? FutureBuilder(
+                        future: App.it.cover(url),
+                        builder: (_, found) => found.data == null ? empty : Image.file(File(found.data!), fit: BoxFit.cover, cacheHeight: px, errorBuilder: (_, _, _) => empty))
+                    : empty,
       ),
     );
   }

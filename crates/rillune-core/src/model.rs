@@ -417,7 +417,12 @@ pub struct Settings {
     pub tidal_quality: String,
     pub soundcloud_client: String,
     pub first_run: bool,
+    /// Play a streamed song from the best copy there is: the listener's own file,
+    /// their music server, their TIDAL.
+    pub best_copy: bool,
     pub lyrics_offset: f64,
+    /// The words of these songs arrive early or late at the source: seconds to add, per song.
+    pub lyrics_offsets: std::collections::BTreeMap<String, f64>,
     /// Riff's `riff_lyrics_source`: `auto` asks every lyrics service in turn and
     /// stops at the first with timed lines; a service's key asks only that one.
     pub lyrics_source: String,
@@ -535,7 +540,9 @@ impl Default for Settings {
             tidal_quality: "LOSSLESS".into(),
             soundcloud_client: String::new(),
             first_run: true,
+            best_copy: true,
             lyrics_offset: 0.,
+            lyrics_offsets: Default::default(),
             lyrics_source: crate::lyrics::AUTO.into(),
             translate_to: "en".into(),
             auto_translate: false,
@@ -587,6 +594,21 @@ fn artist_key(track: &Track) -> String {
 fn album_key(track: &Track) -> String {
     let name = track.album.trim().to_lowercase();
     if name.is_empty() { format!("\u{0}{}", track.id) } else { name }
+}
+
+impl Settings {
+    /// How far a song's words are moved: for every song, and for this one.
+    pub fn offset_for(&self, id: &str) -> f64 {
+        self.lyrics_offset + self.lyrics_offsets.get(id).copied().unwrap_or_default()
+    }
+    /// Move this song's words, and remember it.
+    pub fn nudge_lyrics(&mut self, id: &str, by: f64) {
+        let to = ((self.lyrics_offsets.get(id).copied().unwrap_or_default() + by) * 10.).round() / 10.;
+        self.lyrics_offsets.remove(id);
+        if to != 0. && !id.is_empty() && self.lyrics_offsets.len() < 2000 {
+            self.lyrics_offsets.insert(id.to_owned(), to.clamp(-60., 60.));
+        }
+    }
 }
 
 /// Balanced shuffle, the way Spotify describes its own. Every artist's songs are laid
@@ -1123,6 +1145,17 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_songs_words_are_moved_for_that_song_alone() {
+        let mut s = Settings { lyrics_offset: 0.5, ..Settings::default() };
+        s.nudge_lyrics("a", 0.1);
+        s.nudge_lyrics("a", 0.2);
+        assert_eq!(((s.offset_for("a") * 10.).round(), s.offset_for("b")), (8., 0.5));
+        s.nudge_lyrics("a", -0.3);
+        assert!(s.lyrics_offsets.is_empty(), "back where it was is nothing to remember");
+    }
+
     /// A settings file written by an earlier version has to load, with the new
     /// piece quietly absent rather than the library refusing to open.
     /// A song that is being finished points at its own band before anything else.

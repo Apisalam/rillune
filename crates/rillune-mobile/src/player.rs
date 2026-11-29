@@ -146,6 +146,7 @@ impl Inner {
             "index": q.current,
             "length": q.tracks.len(),
             "shuffle": q.shuffle,
+            "smart": q.shuffle && q.smart,
             "repeat": q.repeat,
             "volume": hold(&self.settings).volume,
             "sleep": if sleep.is_set() { sleep.label(Instant::now()) } else { String::new() },
@@ -245,7 +246,12 @@ impl Player {
                 done(p.engine.send(Command::Volume(to)))
             }
             "shuffle" => {
-                p.queue_change(Queue::toggle_shuffle);
+                let store = hold(&p.store);
+                let settings = hold(&p.settings).clone();
+                p.queue_change(|q| {
+                    q.cycle_shuffle();
+                    recommend::fill_smart(q, &store, &settings);
+                });
                 Ok(json!(true))
             }
             "repeat" => {
@@ -415,7 +421,20 @@ impl Player {
                 let t: Track = serde_json::from_value(v["track"].clone())?;
                 let source = hold(&p.settings).lyrics_source.clone();
                 let found = lyrics::fetch(&t, &p.data.join("lyrics"), &source, &ticket)?;
-                Ok(json!({"lines": found.lines, "offset": hold(&p.settings).lyrics_offset}))
+                Ok(json!({"lines": found.lines, "offset": hold(&p.settings).offset_for(&t.id)}))
+            }
+            "nudge" => {
+                let settings = {
+                    let mut s = hold(&p.settings);
+                    s.nudge_lyrics(text(v, "id"), number(v, "by"));
+                    s.clone()
+                };
+                hold(&p.store).save_state("settings", &settings)?;
+                Ok(json!(settings.offset_for(text(v, "id"))))
+            }
+            "cover" => {
+                let t = Track { id: text(v, "art").into(), thumbnail: text(v, "art").into(), ..Track::default() };
+                Ok(json!(library::thumbnail(&t, &p.data.join("covers"), &ticket)?.map(|f| f.to_string_lossy().into_owned())))
             }
             "import" => {
                 let list = match text(v, "file") {
@@ -605,6 +624,10 @@ fn keep(p: &Inner) {
                 played = track.id.clone();
                 p.heard(&track, false);
                 p.save_queue(&st);
+                let picks = recommend::smart_picks(&st.queue, &hold(&p.store), &hold(&p.settings));
+                if !picks.is_empty() {
+                    let _ = p.engine.send(Command::Suggest(picks));
+                }
             }
             let left = st.queue.tracks.len().saturating_sub(st.queue.current.unwrap_or(0) + 1);
             let settings = hold(&p.settings).clone();

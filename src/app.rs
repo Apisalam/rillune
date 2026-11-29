@@ -2643,7 +2643,7 @@ impl PlayerApp {
                     && self.state.queue.smart_room() > 0
                 {
                     self.smart_for = track.id.clone();
-                    let picks = self.smart_picks();
+                    let picks = rillune_core::recommend::smart_picks(&self.state.queue, &self.store, &self.settings);
                     if !picks.is_empty() {
                         let _ = self.engine.send(Command::Suggest(picks));
                     }
@@ -3363,9 +3363,13 @@ impl PlayerApp {
             _ => self.right_panel = false,
         }
     }
+    /// The id of the song on, for what is remembered per song.
+    fn song_id(&self) -> String {
+        self.state.queue.current().map(|t| t.id.clone()).unwrap_or_default()
+    }
     /// Which lyric line and which word in it are lit at a moment of the song.
     fn lyric_mark_at(&self, position: f32) -> (usize, usize) {
-        let now = position as f64 + self.settings.lyrics_offset;
+        let now = position as f64 + self.settings.offset_for(&self.song_id());
         let Some(line) = self.lyrics.active(now) else {
             return (usize::MAX, usize::MAX);
         };
@@ -3429,29 +3433,10 @@ impl PlayerApp {
         }
         count
     }
-    /// Smart Shuffle's picks for the songs still to come, from the listener's own
-    /// library: as many as there is room for, none already in the queue, none by an
-    /// artist the listener hid.
-    pub(super) fn smart_picks(&self) -> Vec<Track> {
-        let room = self.state.queue.smart_room();
-        if room == 0 {
-            return Vec::new();
-        }
-        let start = self.state.queue.current.map_or(0, |i| i + 1);
-        let pool = self.store.radio_pool(300).unwrap_or_default();
-        let list: Vec<Track> = self.state.queue.tracks.iter().skip(start).cloned().collect();
-        let mut rng = fastrand::Rng::new();
-        crate::model::smart_picks(&list, &pool, room, &self.settings.recommendation, &mut rng)
-            .into_iter()
-            .filter(|t| !self.state.queue.tracks.iter().any(|q| q.id == t.id))
-            .filter(|t| !self.settings.blocked_artists.iter().any(|a| a.eq_ignore_ascii_case(&t.artist)))
-            .collect()
-    }
     /// Put Smart Shuffle's picks into the queue here; the caller sends the queue on.
     pub(super) fn fill_smart(&mut self) {
-        let picks = self.smart_picks();
-        if !picks.is_empty() {
-            Arc::make_mut(&mut self.state.queue).add_suggestions(picks, &mut fastrand::Rng::new());
+        if self.state.queue.smart_room() > 0 {
+            rillune_core::recommend::fill_smart(Arc::make_mut(&mut self.state.queue), &self.store, &self.settings);
         }
     }
     fn queue_change(&mut self, cx: &mut Context<Self>) {

@@ -939,28 +939,44 @@ pub fn prepare(
     cache: &Path,
     offline: bool,
     quality: crate::source::Quality,
-    canceled: impl Fn() -> bool,
+    canceled: &dyn Fn() -> bool,
 ) -> Result<Ready> {
     if t.is_local() {
         return Ok(Ready::file(t.clone(), PathBuf::from(&t.location)));
     }
     std::fs::create_dir_all(cache)?;
+    // The best copy of the song first; if that one fails, the one that was asked for.
+    if let Some(better) = crate::better::find(t, offline) {
+        match prepare(tools, &better, cache, offline, quality, canceled) {
+            Ok(mut ready) => {
+                let played = std::mem::replace(&mut ready.track, t.clone());
+                ready.track.plays_from = played.source;
+                ready.track.codec = played.codec;
+                ready.track.bitrate = played.bitrate;
+                ready.track.sample_rate = played.sample_rate;
+                ready.track.bit_depth = played.bit_depth;
+                return Ok(ready);
+            }
+            Err(e) if canceled() => return Err(e),
+            Err(_) => {}
+        }
+    }
     let file = cache.join(format!("{}.audio", digest(t.id.as_bytes())));
     if file.is_file() && file.metadata()?.len() > 0 {
         return Ok(Ready::file(described(t, &file), file));
     }
     anyhow::ensure!(!offline, "This recording has no offline copy");
     if t.source == crate::source::tidal::SOURCE {
-        return tidal(t, &file, &canceled);
+        return tidal(t, &file, canceled);
     }
     if t.source == crate::source::subsonic::SOURCE {
-        return plain(t, &crate::source::subsonic::stream(t)?, &file, &canceled);
+        return plain(t, &crate::source::subsonic::stream(t)?, &file, canceled);
     }
     if t.source == crate::source::archive::SOURCE {
-        return plain(t, &crate::source::archive::stream(t)?, &file, &canceled);
+        return plain(t, &crate::source::archive::stream(t)?, &file, canceled);
     }
     if t.source == crate::source::spotify::SOURCE {
-        return spotify(t, &file, quality, tools, &canceled);
+        return spotify(t, &file, quality, tools, canceled);
     }
     if is_youtube(&t.source) || crate::imports::imported(&t.source) {
         // High and Max are Opus, which only FFmpeg decodes. Without it the song
@@ -971,7 +987,7 @@ pub fn prepare(
             }
             q => q,
         };
-        match direct(t, &file, quality, &canceled) {
+        match direct(t, &file, quality, canceled) {
             Ok(ready) => return Ok(ready),
             Err(e) if canceled() => return Err(e),
             // The service's own route failed; yt-dlp may still get through.

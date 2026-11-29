@@ -179,7 +179,7 @@ impl PlayerApp {
                     .when(self.mini_lyrics, |column| {
                         let active = self
                             .lyrics
-                            .active(self.state.position as f64 + self.settings.lyrics_offset);
+                            .active(self.state.position as f64 + self.settings.offset_for(&self.song_id()));
                         let first = active.unwrap_or(0).saturating_sub(1);
                         column.child(
                             div()

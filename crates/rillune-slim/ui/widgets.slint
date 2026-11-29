@@ -41,6 +41,8 @@ export component IconButton inherits Rectangle {
     }
     accessible-role: button;
     accessible-label: label;
+    // Pressing it can change what it says; the tip under the pointer says it too.
+    changed label => { if (ta.has-hover) { Tip.text = root.label; } }
     accessible-action-default => { clicked(); }
     background: filled ? (ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
         : ta.pressed ? Theme.pressed : ta.has-hover && enabled ? Theme.hover : transparent;

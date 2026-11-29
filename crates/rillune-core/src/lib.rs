@@ -3,6 +3,7 @@
 //! GPUI player and the lightweight classic window both sit on top of it.
 #![recursion_limit = "256"]
 pub mod audio;
+pub mod better;
 pub mod download;
 pub mod dsp;
 pub mod exclusive;
