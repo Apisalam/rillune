@@ -12,6 +12,7 @@ app="$stage/Rillune.app/Contents"
 rm -rf "$stage"
 mkdir -p "$app/MacOS" "$app/Resources"
 install -m 755 "$binary" "$app/MacOS/rillune"
+strip -x "$app/MacOS/rillune"
 set_dir=$(mktemp -d)/rillune.iconset
 mkdir -p "$set_dir"
 for size in 16 32 128 256; do
@@ -41,6 +42,8 @@ codesign --force --deep --sign - "$stage/Rillune.app"
 ln -s /Applications "$stage/Applications"
 out="dist/Rillune-$version.dmg"
 rm -f "$out"
-hdiutil create -volname Rillune -srcfolder "$stage" -ov -format UDZO "$out"
+# Left to itself hdiutil guesses the room needed, and guesses too little.
+size=$(($(du -sm "$stage" | cut -f1) + 60))
+hdiutil create -volname Rillune -srcfolder "$stage" -fs HFS+ -size "${size}m" -ov -format UDZO "$out"
 rm -rf "$stage"
 echo "wrote $out"
