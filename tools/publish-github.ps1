@@ -40,6 +40,19 @@ try {
     if (Invoke-Git status --porcelain --untracked-files=no) {
         throw 'Commit or stash your changes first: only committed work is published.'
     }
+    # The same checks CI makes, before anyone else can see the result.
+    $ErrorActionPreference = 'Continue'
+    $log = Join-Path ([IO.Path]::GetTempPath()) "rillune-publish-$PID.log"
+    $report = Join-Path ([IO.Path]::GetTempPath()) "rillune-publish-$PID.json"
+    & cmd /c "cargo test --workspace --release --locked > `"$log`" 2>&1"
+    if ($LASTEXITCODE -ne 0) { throw "Not published: the tests do not pass. See $log" }
+    foreach ($audit in '--verify-settings', '--verify-theme') {
+        & cmd /c "cargo run --release --locked -- $audit `"$report`" >> `"$log`" 2>&1"
+        if ($LASTEXITCODE -ne 0) { throw "Not published: $audit does not pass. See $log" }
+    }
+    Remove-Item -LiteralPath $log, $report -ErrorAction SilentlyContinue
+    $ErrorActionPreference = 'Stop'
+
     $version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"' |
         Select-Object -First 1).Matches[0].Groups[1].Value
     $remote = "https://github.com/$Repo.git"

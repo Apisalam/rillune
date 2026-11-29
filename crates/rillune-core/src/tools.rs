@@ -227,7 +227,7 @@ pub fn verified(path: &Path, want: &str) -> Result<()> {
     Ok(())
 }
 fn client() -> Result<reqwest::blocking::Client> {
-    Ok(reqwest::blocking::Client::builder()
+    Ok(crate::source::http::builder()
         .user_agent(AGENT)
         .timeout(Duration::from_secs(90))
         .build()?)

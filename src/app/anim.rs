@@ -24,7 +24,7 @@ impl PlayerApp {
     /// The classic skin with only the player and its playlist showing: nothing on
     /// screen wants Home, covers or lyrics, so none of them are fetched.
     pub(super) fn classic_bare(&self) -> bool {
-        crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Amp && !self.amp_lib
+        crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Amp
     }
     /// Whether anything on screen shows lyrics.
     pub(super) fn wants_lyrics(&self) -> bool {

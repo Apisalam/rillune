@@ -7,7 +7,7 @@ publish = false
 license = "MIT"
 
 [workspace]
-members = ["crates/rillune-core", "crates/rillune-lite", "crates/rillune-slim"]
+members = ["crates/rillune-core", "crates/rillune-lite", "crates/rillune-slim", "crates/rillune-mobile"]
 
 [dependencies]
 rillune-core = { path = "crates/rillune-core" }

@@ -6,7 +6,7 @@ mod desktop;
 mod dialogs;
 mod sidebar;
 mod square;
-mod stats;
+use rillune_core::stats;
 mod stats_view;
 mod imagecache;
 mod import_view;
@@ -24,7 +24,6 @@ mod row_menu;
 mod search;
 mod settings_view;
 mod shell;
-mod skins;
 mod vizlayer;
 mod system;
 mod updates;
@@ -323,7 +322,6 @@ pub struct PlayerApp {
     /// media library pane, and whether the clock counts down.
     amp_eq: bool,
     amp_pl: bool,
-    amp_lib: bool,
     amp_remaining: bool,
     /// The row picked in the playlist editor or the column view.
     amp_selected: Option<usize>,
@@ -1143,7 +1141,6 @@ impl PlayerApp {
             // playlist. The equaliser and the media library are a press away.
             amp_eq: false,
             amp_pl: true,
-            amp_lib: false,
             amp_remaining: false,
             amp_selected: None,
             amp_scroll: UniformListScrollHandle::new(),
@@ -3653,9 +3650,8 @@ impl Render for PlayerApp {
             });
         let skin = crate::theme::skin(&self.settings.theme);
         match skin {
-            crate::theme::Skin::Amp => root = root.child(self.amp_shell(cx)),
             crate::theme::Skin::Columns => root = root.child(self.columns_shell(cx)),
-            crate::theme::Skin::Rillune => {}
+            crate::theme::Skin::Rillune | crate::theme::Skin::Amp => {}
         }
         if skin == crate::theme::Skin::Rillune {
         root = root.child(self.header(cx));

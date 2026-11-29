@@ -1,0 +1,28 @@
+<#
+    Builds the phone app: the player core for each kind of phone, then the app around it.
+
+    .\tools\build-mobile.ps1 [-Abi arm64-v8a] [-Debug]
+#>
+param([string]$Abi = 'arm64-v8a', [switch]$Debug)
+$ErrorActionPreference = 'Stop'
+$root = Split-Path -Parent $PSScriptRoot
+$target = @{ 'arm64-v8a' = 'android-arm64'; 'armeabi-v7a' = 'android-arm'; 'x86_64' = 'android-x64' }[$Abi]
+if (-not $target) { throw "No such phone: $Abi" }
+if (-not $env:ANDROID_HOME) { throw 'Set ANDROID_HOME to the Android SDK.' }
+if (-not $env:ANDROID_NDK_HOME) { throw 'Set ANDROID_NDK_HOME to the NDK inside it.' }
+# The C++ part of the sound code comes with its own standard library.
+$env:CXXSTDLIB = 'c++_static'
+Push-Location $root
+try {
+    # Only the phone being built for: a package with every kind is twice the size.
+    Remove-Item -Recurse -Force mobile/android/app/src/main/jniLibs -ErrorAction SilentlyContinue
+    $ErrorActionPreference = 'Continue'
+    & cmd /c "cargo ndk -t $Abi -P 26 -o mobile/android/app/src/main/jniLibs build --release -p rillune-mobile"
+    if ($LASTEXITCODE -ne 0) { throw 'The player core did not build.' }
+    Push-Location mobile
+    $kind = if ($Debug) { '--debug' } else { '--release' }
+    & cmd /c "flutter build apk $kind --target-platform $target"
+    $code = $LASTEXITCODE
+    Pop-Location
+    if ($code -ne 0) { throw 'The app did not build.' }
+} finally { Pop-Location }

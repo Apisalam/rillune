@@ -284,7 +284,7 @@ impl Api {
         Self {
             key: key.trim().to_string(),
             secret: secret.trim().to_string(),
-            client: reqwest::blocking::Client::builder()
+            client: crate::source::http::builder()
                 .user_agent(concat!("Rillune/", env!("CARGO_PKG_VERSION")))
                 .timeout(Duration::from_secs(15))
                 .build()

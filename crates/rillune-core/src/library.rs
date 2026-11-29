@@ -208,7 +208,7 @@ pub fn thumbnail(track: &Track, dir: &Path, ticket: &Ticket) -> Result<Option<Pa
     if older.is_file() {
         return Ok(Some(older));
     }
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::source::http::builder()
         .timeout(Duration::from_secs(8))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

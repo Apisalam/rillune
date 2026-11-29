@@ -64,4 +64,20 @@ jobs:
       - name: Check rillune-core and rillune-lite for Android
         env:
           ANDROID_NDK_HOME: ${{ steps.ndk.outputs.ndk-path }}
-        run: cargo ndk -t arm64-v8a check -p rillune-core -p rillune-lite --locked
+        run: cargo ndk -t arm64-v8a -P 26 check -p rillune-core -p rillune-lite -p rillune-mobile --locked
+
+  phone:
+    name: Phone app
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Flutter
+        run: |
+          git clone --depth 1 --branch 3.50.1 https://github.com/flutter/flutter.git "$RUNNER_TEMP/flutter"
+          echo "$RUNNER_TEMP/flutter/bin" >> "$GITHUB_PATH"
+      - name: Check and test
+        working-directory: mobile
+        run: |
+          flutter pub get --enforce-lockfile
+          flutter analyze
+          flutter test

@@ -16,13 +16,13 @@ use std::{
 
 /// One song's plays as the history knows them.
 #[derive(Clone, Debug, Default, PartialEq)]
-pub(crate) struct Heard {
+pub struct Heard {
     pub count: u32,
     pub last: i64,
 }
 
 /// Every song's play count and last play, from the library's history table.
-pub(crate) fn history(database: &Path) -> HashMap<String, Heard> {
+pub fn history(database: &Path) -> HashMap<String, Heard> {
     let Ok(connection) = rusqlite::Connection::open_with_flags(
         database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -48,7 +48,7 @@ pub(crate) fn history(database: &Path) -> HashMap<String, Heard> {
 }
 
 /// The play log beside the library.
-pub(crate) fn log_path(data: &Path) -> PathBuf {
+pub fn log_path(data: &Path) -> PathBuf {
     data.join("plays.sqlite")
 }
 
@@ -64,7 +64,7 @@ fn open_log(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
 }
 
 /// Write down that a song was played to the end, now.
-pub(crate) fn log_play(path: &Path, id: &str, at: i64) {
+pub fn log_play(path: &Path, id: &str, at: i64) {
     match open_log(path) {
         Ok(connection) => {
             if let Err(error) =
@@ -78,7 +78,7 @@ pub(crate) fn log_play(path: &Path, id: &str, at: i64) {
 }
 
 /// Plays per song since `since` (Unix seconds), from the log.
-pub(crate) fn logged_since(path: &Path, since: i64) -> HashMap<String, u32> {
+pub fn logged_since(path: &Path, since: i64) -> HashMap<String, u32> {
     if !path.is_file() {
         return HashMap::new();
     }
@@ -95,7 +95,7 @@ pub(crate) fn logged_since(path: &Path, since: i64) -> HashMap<String, u32> {
 }
 
 /// When the log started, if it has anything in it.
-pub(crate) fn log_start(path: &Path) -> Option<i64> {
+pub fn log_start(path: &Path) -> Option<i64> {
     if !path.is_file() {
         return None;
     }
@@ -107,7 +107,7 @@ pub(crate) fn log_start(path: &Path) -> Option<i64> {
 }
 
 /// The ranges the Stats page offers, with how far back each reaches.
-pub(crate) const RANGES: [(&str, Option<i64>); 3] = [
+pub const RANGES: [(&str, Option<i64>); 3] = [
     ("4 weeks", Some(28 * 86_400)),
     ("6 months", Some(182 * 86_400)),
     ("All time", None),
@@ -115,7 +115,7 @@ pub(crate) const RANGES: [(&str, Option<i64>); 3] = [
 
 /// Plays per song inside a range ending `now`: the log where it reaches, and for
 /// the time before the log began, the history's count for songs last played then.
-pub(crate) fn counts_in_range(
+pub fn counts_in_range(
     history: &HashMap<String, Heard>,
     logged: &HashMap<String, u32>,
     log_start: Option<i64>,
@@ -145,7 +145,7 @@ pub(crate) fn counts_in_range(
 }
 
 /// The top `limit` ids by count, ties broken by id so the order is stable.
-pub(crate) fn top(counts: &HashMap<String, u32>, limit: usize) -> Vec<(String, u32)> {
+pub fn top(counts: &HashMap<String, u32>, limit: usize) -> Vec<(String, u32)> {
     let mut ranked: Vec<(String, u32)> = counts
         .iter()
         .filter(|(_, n)| **n > 0)
@@ -157,7 +157,7 @@ pub(crate) fn top(counts: &HashMap<String, u32>, limit: usize) -> Vec<(String, u
 }
 
 /// Song counts summed per artist, given each song's artist.
-pub(crate) fn by_artist(
+pub fn by_artist(
     counts: &HashMap<String, u32>,
     artist_of: &dyn Fn(&str) -> Option<String>,
 ) -> HashMap<String, u32> {
@@ -172,10 +172,10 @@ pub(crate) fn by_artist(
 
 /// What the Stats page shows for one range.
 #[derive(Clone, Debug, Default)]
-pub(crate) struct Report {
+pub struct Report {
     pub range: String,
     /// The top songs with their plays.
-    pub songs: Vec<(rillune_core::model::Track, u32)>,
+    pub songs: Vec<(crate::model::Track, u32)>,
     /// The top artists: name, plays, a cover from one of their songs.
     pub artists: Vec<(String, u32, Option<PathBuf>)>,
     pub plays: u32,
@@ -187,7 +187,7 @@ pub(crate) struct Report {
 }
 
 /// Build the report for a range from the library and the play log.
-pub(crate) fn report(data: &Path, range: &str, now: i64) -> Report {
+pub fn report(data: &Path, range: &str, now: i64) -> Report {
     let database = data.join("library.sqlite");
     let log = log_path(data);
     let heard = history(&database);
@@ -196,7 +196,7 @@ pub(crate) fn report(data: &Path, range: &str, now: i64) -> Report {
     let logged = reach.map(|r| logged_since(&log, now - r)).unwrap_or_default();
     let counts = counts_in_range(&heard, &logged, start, now, reach);
     // The songs themselves, read once from the catalogue for the ids that count.
-    let mut songs: HashMap<String, rillune_core::model::Track> = HashMap::new();
+    let mut songs: HashMap<String, crate::model::Track> = HashMap::new();
     if let Ok(connection) = rusqlite::Connection::open_with_flags(
         &database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
@@ -206,7 +206,7 @@ pub(crate) fn report(data: &Path, range: &str, now: i64) -> Report {
             if let Ok(rows) = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
                 for (id, data) in rows.flatten() {
                     if counts.contains_key(&id)
-                        && let Ok(track) = serde_json::from_str::<rillune_core::model::Track>(&data)
+                        && let Ok(track) = serde_json::from_str::<crate::model::Track>(&data)
                     {
                         songs.insert(id, track);
                     }

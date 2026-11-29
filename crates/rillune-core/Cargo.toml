@@ -37,6 +37,9 @@ global-hotkey = "0.7"
 # feature the crate does not compile, so it is not optional.
 souvlaki = { version = "0.9.3", default-features = false, features = ["use_zbus"] }
 
+[target.'cfg(target_os = "android")'.dependencies]
+webpki-root-certs = "1"
+
 [target.'cfg(windows)'.dependencies]
 # Exclusive-mode output (exclusive.rs): rodio's mixer straight into a WASAPI
 # exclusive stream. `windows` is the version wasapi itself uses, for its error codes.

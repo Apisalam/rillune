@@ -8,3 +8,11 @@
 /--verify-theme.data/
 /tools/rustup-init.exe
 /evidence/*.data/
+
+# The phone app: what its builds leave behind, and everything about its signing key.
+mobile/build/
+mobile/.dart_tool/
+mobile/android/app/src/main/jniLibs/
+mobile/android/key.properties
+*.jks
+*.keystore

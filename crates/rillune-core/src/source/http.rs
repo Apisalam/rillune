@@ -7,10 +7,21 @@ use std::{io::Read, sync::OnceLock, time::Duration};
 /// The browser Google is told it is talking to for page and catalogue requests.
 pub const BROWSER: &str = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/147.0.0.0 Safari/537.36";
 
+/// A client to build on. On Android the system's own verifier needs a Java side the
+/// core does not have, so the roots browsers trust come with the app.
+pub fn builder() -> reqwest::blocking::ClientBuilder {
+    let builder = reqwest::blocking::Client::builder();
+    #[cfg(target_os = "android")]
+    let builder = builder.tls_certs_only(
+        webpki_root_certs::TLS_SERVER_ROOT_CERTS.iter().filter_map(|c| reqwest::Certificate::from_der(c).ok()),
+    );
+    builder
+}
+
 pub fn client() -> &'static reqwest::blocking::Client {
     static CLIENT: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     CLIENT.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        crate::source::http::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(15))
             .pool_idle_timeout(Duration::from_secs(90))
@@ -26,7 +37,7 @@ pub fn client() -> &'static reqwest::blocking::Client {
 pub fn media() -> &'static reqwest::blocking::Client {
     static MEDIA: OnceLock<reqwest::blocking::Client> = OnceLock::new();
     MEDIA.get_or_init(|| {
-        reqwest::blocking::Client::builder()
+        crate::source::http::builder()
             .connect_timeout(Duration::from_secs(8))
             .timeout(Duration::from_secs(45))
             .pool_idle_timeout(Duration::from_secs(90))

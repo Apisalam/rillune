@@ -39,7 +39,7 @@ pub struct Release {
     pub notes: String,
     /// The release's page, for systems where Rillune does not install itself.
     pub page: String,
-    /// The Windows installer, when the release has one.
+    /// The file to install on this kind of machine, when the release has one.
     pub installer: Option<Asset>,
     /// The installer's SHA-256, published as `<installer>.sha256`.
     pub checksum: Option<Asset>,
@@ -74,12 +74,19 @@ pub fn newer(candidate: &str, running: &str) -> bool {
 }
 
 fn client(timeout: Duration) -> Result<reqwest::blocking::Client> {
-    reqwest::blocking::Client::builder()
+    crate::source::http::builder()
         .connect_timeout(Duration::from_secs(10))
         .timeout(timeout)
         .user_agent(concat!("Rillune/", env!("CARGO_PKG_VERSION")))
         .build()
         .context("could not start the update check")
+}
+
+/// Whether a release's file is the one to install here: the installer on Windows,
+/// the app package on a phone.
+fn wanted(name: &str, phone: bool) -> bool {
+    let name = name.to_ascii_lowercase();
+    if phone { name.ends_with(".apk") } else { name.ends_with(".exe") && name.contains("setup") }
 }
 
 /// Read GitHub's description of a release.
@@ -102,13 +109,7 @@ fn parse(release: &serde_json::Value) -> Option<Release> {
                 .collect()
         })
         .unwrap_or_default();
-    let installer = assets
-        .iter()
-        .find(|a| {
-            let name = a.name.to_ascii_lowercase();
-            name.ends_with(".exe") && name.contains("setup")
-        })
-        .cloned();
+    let installer = assets.iter().find(|a| wanted(&a.name, cfg!(target_os = "android"))).cloned();
     let checksum = installer.as_ref().and_then(|i| {
         let wanted = format!("{}.sha256", i.name).to_ascii_lowercase();
         assets.iter().find(|a| a.name.to_ascii_lowercase() == wanted).cloned()
@@ -155,7 +156,7 @@ fn expected_hash(text: &str) -> Option<String> {
 /// Download the release's installer into `dir`, check its size and SHA-256, and
 /// return where it is. `progress` hears the bytes so far and the total.
 pub fn download(release: &Release, dir: &Path, mut progress: impl FnMut(u64, u64)) -> Result<PathBuf> {
-    let installer = release.installer.as_ref().context("this release has no Windows installer")?;
+    let installer = release.installer.as_ref().context("this release has nothing to install here")?;
     let checksum = release
         .checksum
         .as_ref()
@@ -277,6 +278,18 @@ mod tests {
         assert_eq!(release.version, "0.3.0");
         assert_eq!(release.installer.unwrap().url, "https://x/exe");
         assert_eq!(release.checksum.unwrap().url, "https://x/sha");
+    }
+
+    #[test]
+    fn each_kind_of_machine_takes_its_own_file() {
+        for (name, phone, desktop) in [
+            ("Rillune-Setup-0.3.0.exe", false, true),
+            ("Rillune-0.3.0.apk", true, false),
+            ("Rillune-0.3.0.apk.sha256", false, false),
+            ("rillune_0.3.0_amd64.deb", false, false),
+        ] {
+            assert_eq!((wanted(name, true), wanted(name, false)), (phone, desktop), "{name}");
+        }
     }
 
     #[test]

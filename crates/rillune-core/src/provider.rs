@@ -1080,7 +1080,7 @@ fn spotify_playlist(url: &url::Url, ticket: &Ticket) -> Result<Vec<Track>> {
         id.len() == 22 && id.bytes().all(|b| b.is_ascii_alphanumeric()),
         "Invalid playlist ID"
     );
-    let client = reqwest::blocking::Client::builder()
+    let client = crate::source::http::builder()
         .timeout(Duration::from_secs(15))
         .redirect(reqwest::redirect::Policy::none())
         .build()?;

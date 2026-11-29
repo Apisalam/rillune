@@ -7,7 +7,9 @@
 //! current panel reads (GNOME needs the AppIndicator extension). Both hand what was
 //! pressed to the app as an [`Action`].
 
-use super::{Action, send};
+use super::Action;
+#[cfg(any(windows, target_os = "linux"))]
+use super::send;
 
 /// The menu, in order: the id each entry reports and the words it shows.
 pub const MENU: [(&str, &str); 5] = [

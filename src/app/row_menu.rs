@@ -25,6 +25,7 @@ pub(super) enum RowAction {
     Album,
     Download,
     Link,
+    Tidal,
     Block,
     Details,
 }
@@ -32,12 +33,17 @@ pub(super) enum RowAction {
 /// them: what can be done with the song, where it leads, and what takes it away.
 pub(super) fn row_actions(place: RowPlace) -> Vec<Vec<RowAction>> {
     use RowAction::*;
-    let leads = vec![Artist, Album, Download, Link];
+    let leads = vec![Artist, Album, Download, Link, Tidal];
     match place {
         RowPlace::Queue => vec![vec![Like, Playlist], leads, vec![Leave, Details]],
         RowPlace::Playlist => vec![vec![Next, Queue, Like, Playlist], leads, vec![Leave, Block, Details]],
         _ => vec![vec![Next, Queue, Like, Playlist], leads, vec![Block, Details]],
     }
+}
+/// Where TIDAL has the song, when it came from there.
+pub(super) fn tidal_link(track: &Track) -> Option<String> {
+    let host = url::Url::parse(&track.location).ok().and_then(|u| u.host_str().map(str::to_owned)).unwrap_or_default();
+    (host == "tidal.com" || host.ends_with(".tidal.com")).then(|| track.location.clone())
 }
 /// Whether the song has what the item needs: an artist to go to, a file to save.
 pub(super) fn row_offers(action: RowAction, track: &Track) -> bool {
@@ -46,6 +52,7 @@ pub(super) fn row_offers(action: RowAction, track: &Track) -> bool {
         RowAction::Album => !track.album.trim().is_empty(),
         RowAction::Download => !track.is_local(),
         RowAction::Link => track.location.starts_with("https://"),
+        RowAction::Tidal => tidal_link(track).is_some(),
         _ => true,
     }
 }
@@ -61,6 +68,7 @@ pub(super) fn row_icon(action: RowAction, liked: bool) -> &'static str {
         RowAction::Album => "albums",
         RowAction::Download => "download",
         RowAction::Link => "share",
+        RowAction::Tidal => "forward",
         RowAction::Block => "volume-off",
         RowAction::Details => "more",
     }
@@ -84,6 +92,7 @@ pub(super) fn row_label(action: RowAction, liked: bool, blocked: bool) -> &'stat
         RowAction::Album => "Go to album",
         RowAction::Download => "Download",
         RowAction::Link => "Copy link",
+        RowAction::Tidal => "Open in TIDAL",
         RowAction::Leave => "Remove from here",
         RowAction::Block => {
             if blocked {
@@ -166,6 +175,11 @@ impl PlayerApp {
                 cx.write_to_clipboard(ClipboardItem::new_string(track.location.clone()));
                 self.say("Link copied.", ToastKind::Success, cx);
             }
+            RowAction::Tidal => {
+                if let Some(link) = tidal_link(track) {
+                    cx.open_url(&link);
+                }
+            }
             RowAction::Details => self.modal = Modal::Track(track.clone()),
         }
         cx.notify();
@@ -192,6 +206,9 @@ mod tests {
         let file = crate::model::Track { source: "Local".into(), artist: "A".into(), ..Default::default() };
         assert!(row_offers(RowAction::Artist, &file) && !row_offers(RowAction::Album, &file));
         assert!(!row_offers(RowAction::Download, &file) && !row_offers(RowAction::Link, &file));
+        let at = |location: &str| crate::model::Track { location: location.into(), ..Default::default() };
+        assert!(row_offers(RowAction::Tidal, &at("https://tidal.com/browse/track/1")));
+        assert!(!row_offers(RowAction::Tidal, &at("https://nottidal.com/track/1")));
         assert_eq!(row_label(RowAction::Like, false, false), "Like");
         assert_eq!(row_label(RowAction::Like, true, false), "Unlike");
         assert_eq!(row_label(RowAction::Block, false, false), "Block this song");

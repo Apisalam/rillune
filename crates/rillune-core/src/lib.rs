@@ -19,6 +19,7 @@ pub mod provider;
 pub mod recommend;
 pub mod source;
 pub mod spectrum;
+pub mod stats;
 pub mod store;
 pub mod stream;
 pub mod theme;
