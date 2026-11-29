@@ -1,0 +1,77 @@
+# Builds what Windows cannot: the Linux packages and the macOS disk image. Runs when a
+# release is published and attaches them to it; started by hand, it only keeps them as
+# artifacts of the run.
+name: Release
+
+on:
+  release:
+    types: [published]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  linux:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libfreetype-dev libfontconfig-dev libvulkan-dev libdbus-1-dev desktop-file-utils file
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --profile dist --locked
+      - name: .deb and AppImage
+        run: |
+          mkdir -p target/release && cp target/dist/rillune target/release/rillune
+          CARGO_TARGET_DIR="$PWD/target" SKIP_BUILD=1 bash tools/package-linux.sh
+          BINARY=target/dist/rillune bash tools/package-appimage.sh
+          cd dist && for f in *.deb *.AppImage; do sha256sum "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux
+          path: |
+            dist/*.deb*
+            dist/*.AppImage*
+      - if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/*.deb* dist/*.AppImage* --clobber
+
+  macos:
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: x86_64-apple-darwin, aarch64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Build for both kinds of Mac
+        run: |
+          cargo build --profile dist --locked --target aarch64-apple-darwin
+          cargo build --profile dist --locked --target x86_64-apple-darwin
+      - name: .dmg
+        run: |
+          lipo -create -output target/rillune-universal \
+            target/aarch64-apple-darwin/dist/rillune target/x86_64-apple-darwin/dist/rillune
+          BINARY=target/rillune-universal bash tools/package-macos.sh
+          cd dist && for f in *.dmg; do shasum -a 256 "$f" > "$f.sha256"; done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: macos
+          path: dist/*.dmg*
+      - if: github.event_name == 'release'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: gh release upload "$TAG" dist/*.dmg* --clobber

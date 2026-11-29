@@ -699,7 +699,7 @@ mod tests {
             ("artist", "an artist with no picture"),
             ("albums", "a record with no picture"),
             ("note", "a playlist with no picture"),
-            ("files", "add-folder"),
+            ("import", "add-files"),
             ("settings", "the gear"),
         ];
         let mut drawn: Vec<&str> = Vec::new();
