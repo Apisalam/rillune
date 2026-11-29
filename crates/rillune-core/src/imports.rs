@@ -201,7 +201,41 @@ pub fn apple_playlist_page(html: &str) -> (String, Vec<Track>) {
             }
         }
     }
-    (name, tracks)
+    // The description for search engines names no artists; the page's own data does.
+    let full = apple_page_data(html);
+    (name, if full.len() >= tracks.len() && !full.is_empty() { full } else { tracks })
+}
+
+/// The songs in the data Apple's page draws itself from.
+fn apple_page_data(html: &str) -> Vec<Track> {
+    fn walk(v: &Value, found: &mut Vec<Track>) {
+        match v {
+            Value::Object(o) => {
+                let text = |k: &str| o.get(k).and_then(Value::as_str).unwrap_or_default();
+                if !text("artistName").is_empty() && !text("title").is_empty() && o.contains_key("duration") {
+                    let album = v["tertiaryLinks"][0]["title"].as_str().unwrap_or_default();
+                    let art = v["artwork"]["dictionary"]["url"].as_str().unwrap_or_default();
+                    let art = art.replace("{w}", "600").replace("{h}", "600").replace("{c}", "bb").replace("{f}", "jpg");
+                    let seconds = v["duration"].as_f64().unwrap_or_default() / 1000.;
+                    found.extend(song("Apple Music", "", text("title"), text("artistName"), album, seconds, &art));
+                    return;
+                }
+                o.values().for_each(|v| walk(v, found));
+            }
+            Value::Array(list) => list.iter().for_each(|v| walk(v, found)),
+            _ => {}
+        }
+    }
+    let mut found = Vec::new();
+    let data = html
+        .split_once("id=\"serialized-server-data\"")
+        .and_then(|(_, rest)| rest.split_once('>'))
+        .and_then(|(_, rest)| rest.split_once("</script>"))
+        .and_then(|(data, _)| serde_json::from_str::<Value>(data.trim()).ok());
+    if let Some(data) = data {
+        walk(&data, &mut found);
+    }
+    found
 }
 
 /// `PT3M45S` as seconds.
@@ -540,6 +574,9 @@ mod file_tests {
         assert_eq!((t[0].title.as_str(), t[0].isrc.as_str(), t[0].duration), ("Hello, \"you\"", "USX1", 200.));
         let (_, t) = read("b.csv", "Title;Artist\nOne;A\nTwo;B\n").unwrap();
         assert_eq!((t.len(), t[1].artist.as_str()), (2, "B"));
+        let page = r#"<script type="application/json" id="serialized-server-data">{"data":[{"items":[{"title":"One","artistName":"A","duration":61000,"tertiaryLinks":[{"title":"Rec"}]}]}]}</script>"#;
+        let (_, t) = apple_playlist_page(page);
+        assert_eq!((t[0].artist.as_str(), t[0].album.as_str(), t[0].duration), ("A", "Rec", 61.));
         assert!(read("c.csv", "a,b\n1,2\n").is_err());
         assert!(read("a.txt", "").is_err());
     }
