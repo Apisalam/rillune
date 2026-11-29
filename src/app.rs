@@ -3117,6 +3117,10 @@ impl PlayerApp {
         cx.notify();
     }
     fn import_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        for folder in paths.iter().filter(|p| p.is_dir()) {
+            self.settings.watch(folder);
+        }
+        self.save();
         self.importer.submit(library::Scan {
             paths,
             database: self.data.join("library.sqlite"),
@@ -3125,6 +3129,43 @@ impl PlayerApp {
         self.importing = true;
         self.wake(cx);
         cx.notify();
+    }
+    /// Every few minutes the folders the listener added are read again, quietly: only
+    /// files that are new or changed cost anything.
+    pub(super) fn watch_folders(&self, cx: &mut Context<Self>) {
+        if std::env::var_os("RILLUNE_PROBE_FRAME").is_some() {
+            return;
+        }
+        cx.spawn(async move |this, cx| {
+            let mut pause = Duration::from_secs(10);
+            loop {
+                cx.background_executor().timer(pause).await;
+                pause = Duration::from_secs(5 * 60);
+                let Ok(scan) = this.update(cx, |app, _| {
+                    (!app.importing).then(|| library::Scan {
+                        paths: app.settings.watched_now(),
+                        database: app.data.join("library.sqlite"),
+                        covers: app.data.join("covers"),
+                    })
+                }) else {
+                    return;
+                };
+                let Some(scan) = scan.filter(|s| !s.paths.is_empty()) else { continue };
+                let found = cx
+                    .background_executor()
+                    .spawn(async move { library::scan(scan, &crate::work::Ticket::detached()).map(|(_, new, _)| new).unwrap_or_default() })
+                    .await;
+                if found > 0 {
+                    rillune_core::better::forget();
+                    let _ = this.update(cx, |app, cx| {
+                        app.refresh();
+                        app.say(format!("{found} new {} in your folders", if found == 1 { "song" } else { "songs" }), ToastKind::Success, cx);
+                        cx.notify();
+                    });
+                }
+            }
+        })
+        .detach();
     }
     /// The accent the palette is built around: the listener's own, or the colour of
     /// the cover on show when they asked for that.
@@ -4248,6 +4289,7 @@ pub fn run() -> anyhow::Result<()> {
                 },
             )
             .expect("open native window");
+            crate::OPENED.store(true, std::sync::atomic::Ordering::Relaxed);
             cx.activate(true);
         });
     Ok(())

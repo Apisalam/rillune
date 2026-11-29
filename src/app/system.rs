@@ -115,6 +115,7 @@ impl PlayerApp {
         self.apply_hotkeys();
         self.apply_discord();
         self.check_updates_soon(cx);
+        self.watch_folders(cx);
 
         let fields = [
             (self.system.discord_id.clone(), 0),

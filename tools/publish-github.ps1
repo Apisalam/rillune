@@ -104,8 +104,21 @@ try {
         $sumFile = "$setup.sha256"
         # As sha256sum writes it, so it can be checked by hand too.
         [IO.File]::WriteAllText($sumFile, "$hash  $(Split-Path -Leaf $setup)`n")
-        if (-not $Notes) { $Notes = "Rillune $version" }
-        & gh release create $tag $setup $sumFile --repo $Repo --target $commit --title "Rillune $version" --notes $Notes
+        $files = @($setup, $sumFile)
+        # The phone app, when tools\build-mobile.ps1 made one signed with the real key.
+        $apk = Join-Path $root "dist\Rillune-$version.apk"
+        if (Test-Path -LiteralPath $apk) {
+            $apkHash = (Get-FileHash -Algorithm SHA256 -LiteralPath $apk).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$apk.sha256", "$apkHash  $(Split-Path -Leaf $apk)`n")
+            $files += $apk, "$apk.sha256"
+        }
+        $written = Join-Path $root "packaging\release-$version.md"
+        if (-not $Notes -and (Test-Path -LiteralPath $written)) {
+            & gh release create $tag @files --repo $Repo --target $commit --title "Rillune $version" --notes-file $written
+        } else {
+            if (-not $Notes) { $Notes = "Rillune $version" }
+            & gh release create $tag @files --repo $Repo --target $commit --title "Rillune $version" --notes $Notes
+        }
         if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
         Write-Output "Released $tag with $(Split-Path -Leaf $setup) (sha256 $hash)."
     }

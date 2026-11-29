@@ -496,10 +496,19 @@ impl Player {
             // ---- files on the phone
             "scan" => {
                 let paths: Vec<PathBuf> = v["paths"].as_array().into_iter().flatten().filter_map(|p| p.as_str()).map(PathBuf::from).filter(|p| p.is_dir()).collect();
+                let settings = {
+                    let mut s = hold(&p.settings);
+                    paths.iter().for_each(|f| s.watch(f));
+                    s.clone()
+                };
+                hold(&p.store).save_state("settings", &settings)?;
+                // Asked for nothing in particular, the folders found before are read again.
+                let paths = if v["paths"].is_null() { settings.watched_now() } else { paths };
                 let (_, changed, failed) = library::scan(
                     library::Scan { paths, database: p.data.join("library.sqlite"), covers: p.data.join("covers") },
                     &ticket,
                 )?;
+                rillune_core::better::forget();
                 Ok(json!({"added": changed, "failed": failed, "count": hold(&p.store).count_kind("", "Local")?}))
             }
             // ---- what was played

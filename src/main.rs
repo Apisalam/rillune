@@ -23,6 +23,23 @@ fn main() {
         std::process::exit(1)
     }
 }
+/// The player's window is on screen; from then on a failure is not about opening it.
+pub static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// The main window needs a graphics driver. Where there is none that works (Linux in a
+/// virtual machine, a remote desktop), performance mode opens instead: it needs none.
+#[cfg(target_os = "linux")]
+fn open_without_a_driver() {
+    let normal = std::panic::take_hook();
+    std::panic::set_hook(Box::new(move |info| {
+        normal(info);
+        if !OPENED.load(std::sync::atomic::Ordering::Relaxed) && hand_over(Some("--slim")).is_ok() {
+            eprintln!("Rillune: the main window could not open here, so performance mode opens instead.");
+            std::process::exit(0);
+        }
+    }));
+}
+
 fn run() -> anyhow::Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     // One command makes the player show up in the applications grid, which is the
@@ -80,6 +97,8 @@ fn run() -> anyhow::Result<()> {
         }
         return Ok(());
     }
+    #[cfg(target_os = "linux")]
+    open_without_a_driver();
     let result = app::run();
     // Everything worth keeping is saved by now. Leave at once rather than wait on
     // audio and window threads tearing themselves down: a quit, or a hand-over to

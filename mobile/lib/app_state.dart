@@ -91,6 +91,8 @@ class App extends ChangeNotifier {
     await Core.it.start(dir);
     Core.it.states.listen(playing.take);
     settings = (await Core.it.call('settings') as Map).cast<String, dynamic>();
+    // What was bought or copied since the last time comes in by itself.
+    unawaited(Core.it.call('scan').then((got) => got['added'] as int > 0 ? changed() : null, onError: (_) {}));
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
     var paused = false;

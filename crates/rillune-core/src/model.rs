@@ -433,6 +433,8 @@ pub struct Settings {
     /// A DeepL API key. Without one, Google Translate's free endpoint is used.
     pub deepl_key: String,
     pub cache_mib: u64,
+    /// Folders whose new songs come into the library by themselves.
+    pub watched: Vec<String>,
     pub downloads: String,
     pub blocked_artists: Vec<String>,
     /// The knobs Riff keeps on the karaoke surface itself: how large the words
@@ -548,6 +550,7 @@ impl Default for Settings {
             auto_translate: false,
             deepl_key: String::new(),
             cache_mib: 512,
+            watched: Vec::new(),
             downloads: String::new(),
             blocked_artists: Vec::new(),
             karaoke_size: crate::theme::KARAOKE_SIZE_DEFAULT,
@@ -597,6 +600,20 @@ fn album_key(track: &Track) -> String {
 }
 
 impl Settings {
+    /// Keep an eye on a folder. One inside a watched folder is watched already.
+    pub fn watch(&mut self, folder: &Path) {
+        let inside = |a: &Path, b: &str| a.starts_with(Path::new(b));
+        if self.watched.iter().any(|w| inside(folder, w)) || self.watched.len() >= 50 {
+            return;
+        }
+        let new = folder.to_string_lossy().into_owned();
+        self.watched.retain(|w| !inside(Path::new(w), &new));
+        self.watched.push(new);
+    }
+    /// The watched folders that are there now (a stick may be out).
+    pub fn watched_now(&self) -> Vec<PathBuf> {
+        self.watched.iter().map(PathBuf::from).filter(|p| p.is_dir()).collect()
+    }
     /// How far a song's words are moved: for every song, and for this one.
     pub fn offset_for(&self, id: &str) -> f64 {
         self.lyrics_offset + self.lyrics_offsets.get(id).copied().unwrap_or_default()
@@ -1145,6 +1162,16 @@ impl Queue {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_folder_is_watched_once() {
+        let mut s = Settings::default();
+        for folder in ["music/flac", "music", "music/new", "other", "other"] {
+            s.watch(Path::new(folder));
+        }
+        assert_eq!(s.watched, ["music", "other"]);
+        assert!(s.watched_now().is_empty(), "neither is there");
+    }
 
     #[test]
     fn a_songs_words_are_moved_for_that_song_alone() {

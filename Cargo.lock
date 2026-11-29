@@ -6983,7 +6983,7 @@ dependencies = [
 
 [[package]]
 name = "rillune"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7019,7 +7019,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-core"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7051,7 +7051,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-lite"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "fontdue",
@@ -7064,7 +7064,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-mobile"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "jni 0.21.1",
@@ -7076,7 +7076,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-slim"
-version = "0.2.0"
+version = "0.3.0"
 dependencies = [
  "anyhow",
  "chrono",

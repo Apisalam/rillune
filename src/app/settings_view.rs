@@ -1476,10 +1476,23 @@ impl PlayerApp {
             vec![
                 self.item(
                     "This computer",
-                    Some("Songs and folders, in any format.".into()),
+                    Some(match self.settings.watched.len() {
+                        0 => "Songs and folders, in any format. New songs in a folder you add come in by themselves.".into(),
+                        1 => format!("Watching {} for new songs.", self.settings.watched[0]),
+                        n => format!("Watching {n} folders for new songs."),
+                    }),
                     div()
                         .flex()
                         .gap(px(8.))
+                        .when(!self.settings.watched.is_empty(), |row| {
+                            row.child(Button::new("settings-unwatch").ghost().small().label("Stop watching").on_click(
+                                cx.listener(|this, _, _, cx| {
+                                    this.settings.watched.clear();
+                                    this.save();
+                                    cx.notify();
+                                }),
+                            ))
+                        })
                         .child(Button::new("settings-add-folder").ghost().small().label("Add a folder").on_click(
                             cx.listener(|this, _, _, cx| this.ask_folder(cx, |this, p, cx| this.import_paths(vec![p], cx))),
                         ))
