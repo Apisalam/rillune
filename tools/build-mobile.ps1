@@ -19,6 +19,12 @@ try {
     $ErrorActionPreference = 'Continue'
     & cmd /c "cargo ndk -t $Abi -P 26 -o mobile/android/app/src/main/jniLibs build --profile dist -p rillune-mobile"
     if ($LASTEXITCODE -ne 0) { throw 'The player core did not build.' }
+    # FFmpeg as packaging/ffmpeg-android.sh makes it, and no other.
+    $ffmpeg = ".tools/ffmpeg-android/$Abi/libffmpeg.so"
+    if (-not (Test-Path $ffmpeg)) { throw "$ffmpeg is missing. The workflow FFmpeg builds it: packaging/ffmpeg-android.sh." }
+    $wanted = (Select-String -Path 'packaging/ffmpeg-android.sha256' -Pattern "^([0-9a-f]{64})  $Abi/").Matches[0].Groups[1].Value
+    if ((Get-FileHash $ffmpeg -Algorithm SHA256).Hash -ne $wanted) { throw "$ffmpeg is not the one this version was made with." }
+    Copy-Item $ffmpeg "mobile/android/app/src/main/jniLibs/$Abi/libffmpeg.so" -Force
     Push-Location mobile
     # The names only a debugger reads stay here, beside the package.
     $kind = if ($Debug) { '--debug' } else { '--release --split-debug-info=build/symbols' }

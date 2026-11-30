@@ -18,3 +18,5 @@ mobile/android/app/src/main/jniLibs/
 mobile/android/key.properties
 *.jks
 *.keystore
+/trailer/
+/.tools/

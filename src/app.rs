@@ -2933,7 +2933,8 @@ impl PlayerApp {
     }
     fn play_search(&mut self, index: usize, cx: &mut Context<Self>) {
         self.suggestions = false;
-        self.command(Command::Choose(self.results.clone(), index), cx);
+        let (tracks, index) = crate::recommend::found(self.results.clone(), index, self.settings.autoplay);
+        self.command(Command::Choose(tracks, index), cx);
     }
     fn like(&mut self, mut track: Track, cx: &mut Context<Self>) {
         track.liked = !self

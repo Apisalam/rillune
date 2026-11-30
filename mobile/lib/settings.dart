@@ -36,7 +36,7 @@ class _Page extends StatelessWidget {
 Widget flag(String key, String title, [String note = '', bool phone = false]) {
   final v = phone ? kept(key) : on(key);
   void flip() => phone ? App.it.keep(key, !v) : App.it.set(key, !v);
-  return Semantics(toggled: v, child: Entry(title, note: note, end: Flip(v, flip), onTap: flip));
+  return MergeSemantics(child: Semantics(toggled: v, child: Entry(title, note: note, end: Flip(v, flip), onTap: flip)));
 }
 
 const gap = SizedBox(height: 12);
@@ -258,10 +258,10 @@ Future<void> ownAccent(BuildContext context) async {
             slider: true,
             label: label,
             child: LayoutBuilder(
-              builder: (_, box) => GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onPanDown: (d) => to((d.localPosition.dx / box.maxWidth).clamp(0, 1)),
-                onPanUpdate: (d) => to((d.localPosition.dx / box.maxWidth).clamp(0, 1)),
+              builder: (_, box) => Grab(
+                down: (o) => to((o.dx / box.maxWidth).clamp(0, 1)),
+                move: (o, _) => to((o.dx / box.maxWidth).clamp(0, 1)),
+                end: (_) {},
                 child: SizedBox(
                   height: 48,
                   child: Stack(alignment: Alignment.centerLeft, children: [
@@ -366,7 +366,7 @@ class HomeSettings extends StatelessWidget {
                     name(k),
                     key: ValueKey(k),
                     lead: ReorderableDragStartListener(index: i, child: Semantics(label: 'Move', child: SizedBox(width: 34, height: 44, child: Center(child: Glyph('drag', size: 20, color: t.faint))))),
-                    end: Flip(!hidden.contains(k), () => App.it.keep('hidden', hidden.contains(k) ? [...hidden.where((h) => h != k)] : [...hidden, k])),
+                    end: Flip(!hidden.contains(k), () => App.it.keep('hidden', hidden.contains(k) ? [...hidden.where((h) => h != k)] : [...hidden, k]), label: 'Shown'),
                     onTap: () => App.it.keep('hidden', hidden.contains(k) ? [...hidden.where((h) => h != k)] : [...hidden, k]),
                   ),
               ],

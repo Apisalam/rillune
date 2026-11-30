@@ -105,7 +105,8 @@ class _SearchState extends State<SearchScreen> {
     focus.unfocus();
     final s = list[i];
     remember({'kind': 'Song', 'id': s.id, 'title': s.title, 'art': s.art, 'track': s});
-    App.it.play(list, i);
+    // The song alone: what suits it follows by itself.
+    App.it.settings['autoplay'] == false ? App.it.play(list, i) : App.it.play([s]);
   }
 
   // ---- before anything was written

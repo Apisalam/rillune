@@ -58,6 +58,31 @@ void main() {
     }
   });
 
+  testWidgets('what is moved reacts at once, and the sheet under it stands still', (tester) async {
+    final scroll = ScrollController(), seen = <Offset>[];
+    var ends = 0, twice = 0;
+    await tester.pumpWidget(app(SingleChildScrollView(
+      controller: scroll,
+      child: Column(children: [
+        Grab(down: seen.add, move: (o, _) => seen.add(o), end: (_) => ends++, twice: () => twice++, child: const SizedBox(width: 300, height: 300)),
+        const SizedBox(height: 2000),
+      ]),
+    )));
+    final g = await tester.startGesture(const Offset(400, 200));
+    await tester.pump();
+    expect(seen.length, 1, reason: 'touching is enough');
+    await g.moveBy(const Offset(0, -4));
+    await tester.pump();
+    expect(seen.length, 2, reason: 'four points up and it follows');
+    await g.moveBy(const Offset(0, -90));
+    await g.up();
+    await tester.pump();
+    expect([scroll.offset, ends, twice], [0, 1, 0]);
+    await tester.tapAt(const Offset(400, 100));
+    await tester.tapAt(const Offset(400, 100));
+    expect([ends, twice], [3, 1]);
+  });
+
   testWidgets('the dock shows the song, and only the places when there is none', (tester) async {
     await tester.pumpWidget(app(Scaffold(bottomNavigationBar: Dock(tab: 0, onTab: (_) {}))));
     expect(find.bySemanticsLabel('Play'), findsNothing);

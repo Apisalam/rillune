@@ -1,0 +1,4 @@
+Rillune comes with FFmpeg 9.1 (https://ffmpeg.org) and LAME 3.100 (https://lame.sourceforge.io), under the GNU Lesser General Public License, version 2.1, which follows. Both are unchanged, and run as a program of their own.
+
+Their source is at the addresses above. How they were built is packaging/ffmpeg-android.sh at github.com/Apisalam/rillune, with which they can be made again, changed and put in.
+

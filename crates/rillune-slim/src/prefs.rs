@@ -49,6 +49,11 @@ const KEYS: [(&str, &str); 19] = [
     ("Escape", "Close what is in front"),
 ];
 
+/// A key as it is called on this computer.
+fn here(key: &str) -> String {
+    if cfg!(target_os = "macos") { key.replace("Ctrl", "Cmd").replace("Alt", "Option") } else { key.to_owned() }
+}
+
 /// What a thread did while the window went on: told to it when it next looks.
 pub(crate) type Done = Box<dyn FnOnce(&AppWindow, &mut App) + Send>;
 
@@ -445,8 +450,8 @@ fn keys_page(app: &App) -> Groups {
     let caps = KEYS
         .chunks(2)
         .map(|two| Pref {
-            value: shared(two[0].0),
-            placeholder: shared(two.get(1).map_or("", |k| k.0)),
+            value: shared(&here(two[0].0)),
+            placeholder: shared(&here(two.get(1).map_or("", |k| k.0))),
             ..row("caps", "", two[0].1, two.get(1).map_or("", |k| k.1))
         })
         .collect();

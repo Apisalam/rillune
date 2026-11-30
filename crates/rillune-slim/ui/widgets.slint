@@ -429,7 +429,6 @@ export component SongRow inherits Rectangle {
     animate background { duration: Theme.t-hover; }
     ta := TouchArea {
         mouse-cursor: pointer;
-        double-clicked => { root.play(); }
         moved => {
             if (self.pressed && root.list != "" && (Lists.dragging || abs((self.mouse-y - self.pressed-y) / 1px) > 8 || abs((self.mouse-x - self.pressed-x) / 1px) > 8)) {
                 Lists.dragging = true;
@@ -446,6 +445,10 @@ export component SongRow inherits Rectangle {
                 Menu.x = self.absolute-position.x + self.mouse-x;
                 Menu.y = self.absolute-position.y + self.mouse-y;
                 root.more();
+            }
+            // One click plays it. Pulled somewhere, it was not a click.
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && !Lists.dragging && self.mouse-x >= 0 && self.mouse-y >= 0 && self.mouse-x < self.width && self.mouse-y < self.height) {
+                root.play();
             }
             if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) {
                 if (Lists.dragging && e.kind == PointerEventKind.up && Lists.drag-onto != "") { Lists.drop-on(root.list, root.index, Lists.drag-onto); }
@@ -699,7 +702,7 @@ export component TrackRow inherits Rectangle {
     opacity: Nav.arriving && root.index < 16 ? 0 : Lists.dragging && Lists.drag-from == root.index && Lists.drag-list == root.list ? 0.5 : 1;
     animate opacity { delay: Nav.arriving || root.index > 15 ? 0ms : root.index * 22ms; duration: Nav.arriving || root.index > 15 ? 0ms : 180ms; easing: ease-out; }
     ta := TouchArea {
-        double-clicked => { root.play(); }
+        mouse-cursor: pointer;
         moved => {
             if (self.pressed && (Lists.dragging || abs((self.mouse-y - self.pressed-y) / 1px) > 8 || abs((self.mouse-x - self.pressed-x) / 1px) > 8)) {
                 Lists.dragging = true;
@@ -721,6 +724,7 @@ export component TrackRow inherits Rectangle {
                     else if (Lists.drag-to >= 0) { Lists.shift(Lists.drag-from, Lists.drag-to); }
                 } else if (!e.modifiers.control && !e.modifiers.shift) {
                     Lists.choose(root.list, root.index, false, false);
+                    if (self.mouse-x >= 0 && self.mouse-y >= 0 && self.mouse-x < self.width && self.mouse-y < self.height) { root.play(); }
                 }
                 Lists.dragging = false;
                 Lists.drag-onto = "";
@@ -858,7 +862,8 @@ export component IdeaRow inherits Rectangle {
     accessible-action-default => { play(); }
     background: song.playing ? Theme.accent.transparentize(0.86) : ta.has-hover ? Theme.hover : transparent;
     ta := TouchArea {
-        double-clicked => { root.play(); }
+        mouse-cursor: pointer;
+        clicked => { root.play(); }
         pointer-event(e) => {
             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
                 Menu.x = self.absolute-position.x + self.mouse-x;

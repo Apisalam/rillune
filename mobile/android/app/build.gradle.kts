@@ -36,6 +36,8 @@ android {
     // let the app be installed where it cannot start.
     packaging {
         jniLibs {
+            // FFmpeg is a program: it has to be a file of its own once the app is installed.
+            useLegacyPackaging = true
             excludes += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
                 .filter { !file("src/main/jniLibs/$it").exists() }
                 .map { "lib/$it/**" }

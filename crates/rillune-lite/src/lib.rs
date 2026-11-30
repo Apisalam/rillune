@@ -467,15 +467,14 @@ impl Lite {
             }
             Hit::Analyzer => self.settings.amp_analyzer = !self.settings.amp_analyzer,
             Hit::Row(i) => {
+                // One click plays; the second of a double click does nothing more.
                 let double = self
                     .last_click
                     .is_some_and(|(at, row)| row == i && at.elapsed() < Duration::from_millis(400));
                 self.selected = Some(i);
-                if double {
+                self.last_click = Some((Instant::now(), i));
+                if !double {
                     self.command(Command::Select(i));
-                    self.last_click = None;
-                } else {
-                    self.last_click = Some((Instant::now(), i));
                 }
             }
             _ => {}

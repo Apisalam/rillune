@@ -1,0 +1,26 @@
+# Builds the FFmpeg that comes with the phone app. Runs when asked for.
+name: FFmpeg
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ffmpeg]
+
+permissions:
+  contents: read
+
+jobs:
+  ffmpeg:
+    name: ${{ matrix.abi }}
+    runs-on: ubuntu-24.04
+    strategy:
+      fail-fast: false
+      matrix:
+        abi: [arm64-v8a, x86_64]
+    steps:
+      - uses: actions/checkout@v4
+      - run: ANDROID_NDK_HOME=${ANDROID_NDK_LATEST_HOME:-$ANDROID_NDK_HOME} bash packaging/ffmpeg-android.sh ${{ matrix.abi }} out/${{ matrix.abi }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ffmpeg-${{ matrix.abi }}
+          path: out/${{ matrix.abi }}

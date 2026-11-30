@@ -5699,6 +5699,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "180788110936d59bab6bd83b6060ffdfffb3b922ba1396b312ae795e1de9d81d"
 dependencies = [
  "bitflags 2.13.2",
+ "libc",
  "objc2 0.6.5",
  "objc2-core-foundation",
 ]
@@ -7001,7 +7002,7 @@ dependencies = [
 
 [[package]]
 name = "rillune"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7038,7 +7039,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-core"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7073,7 +7074,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-lite"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "fastrand 2.5.0",
@@ -7087,7 +7088,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-mobile"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "fastrand 2.5.0",
@@ -7100,7 +7101,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-plugins"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "rillune-core",
@@ -7111,7 +7112,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-slim"
-version = "0.3.0"
+version = "0.3.1"
 dependencies = [
  "anyhow",
  "chrono",
@@ -8110,8 +8111,6 @@ dependencies = [
 [[package]]
 name = "softbuffer"
 version = "0.4.8"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "aac18da81ebbf05109ab275b157c22a653bb3c12cf884450179942f81bcbf6c3"
 dependencies = [
  "as-raw-xcb-connection",
  "bytemuck",
@@ -8123,6 +8122,7 @@ dependencies = [
  "objc2-core-foundation",
  "objc2-core-graphics",
  "objc2-foundation 0.3.2",
+ "objc2-io-surface",
  "objc2-quartz-core 0.3.2",
  "raw-window-handle",
  "redox_syscall 0.5.18",

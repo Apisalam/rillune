@@ -24,7 +24,7 @@ pub(crate) struct Welcome {
 /// new for someone who was here before this version.
 pub(crate) fn begin(ui: &AppWindow, app: &mut App) {
     let version = env!("CARGO_PKG_VERSION");
-    if std::env::var_os("RILLUNE_SLIM_SHOTS").is_some() || app.slim.seen == version {
+    if std::env::var_os("RILLUNE_SLIM_SHOTS").is_some() || part(&app.slim.seen) == part(version) {
         return;
     }
     let known = app.store.count().unwrap_or(0) > 0 || !app.store.history().unwrap_or_default().is_empty();
@@ -195,4 +195,9 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         app.welcome.then = if app.welcome.then == what.as_str() { String::new() } else { what.to_string() };
         g.set_then(shared(&app.welcome.then));
     });
+}
+
+/// What is new is told of a new version, and not again of one that only mends it: 0.3 of 0.3.1.
+fn part(version: &str) -> &str {
+    version.rsplit_once('.').map_or(version, |(part, _)| part)
 }

@@ -147,6 +147,8 @@ struct App {
     jump_back: Rc<SongModel>,
     found_local: Rc<SongModel>,
     found_online: Rc<SongModel>,
+    /// The row that was clicked last, and when.
+    pressed: Option<(String, usize, Instant)>,
     up_next: Rc<SongModel>,
     /// What would suit the playlist that is open, or what a search for it found.
     ideas: Rc<SongModel>,
@@ -189,6 +191,8 @@ struct App {
     /// What was going on when the window last came to rest, since when, and whether what
     /// could go has gone.
     resting: ((usize, Page, usize), Instant, bool),
+    /// Whether what was freed since has gone back to the system.
+    given: bool,
     sizes: covers::Sizes,
     /// The picture at the head of the list that is open.
     head: Option<PathBuf>,
@@ -1145,7 +1149,10 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         player.set_sweep(sweep);
     }
     let nav = ui.global::<Nav>();
-    let lyrics_visible = nav.get_page() == Page::Lyrics || (nav.get_panel_shown() && app.slim.panel && ui.get_roomy());
+    let lyrics_visible = nav.get_page() == Page::Lyrics || nav.get_panel_visible();
+    if nav.get_apple() && nav.get_full_screen() != ui.window().is_fullscreen() {
+        nav.set_full_screen(ui.window().is_fullscreen());
+    }
     st.playing && active.is_some() && lyrics_visible
 }
 
@@ -1295,11 +1302,18 @@ fn zoom(ui: &AppWindow, percent: u32) {
 fn rest(ui: &AppWindow, app: &mut App) {
     use slint::winit_030::WinitWindowAccessor;
     const AFTER: Duration = Duration::from_secs(60);
+    const SOON: Duration = Duration::from_secs(5);
     let (n, _) = app.covers.borrow().kept();
     let seen = ui.window().with_winit_window(|w| w.has_focus() && !w.is_minimized().unwrap_or(false)).unwrap_or(true);
     let stirred = (n, app.view.page, app.last_track.len());
     if app.resting.0 != stirred {
         app.resting = (stirred, Instant::now(), false);
+        app.given = false;
+    }
+    // Loading a page or a search leaves much behind that is free. Soon after it goes back.
+    if !app.given && app.resting.1.elapsed() >= SOON {
+        app.given = true;
+        rillune_core::memory::give_back();
     }
     let wait = if seen { AFTER * 2 } else { AFTER };
     if app.resting.2 || app.resting.1.elapsed() < wait {
@@ -1452,9 +1466,13 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     let resume = std::mem::take(&mut queue.resume_playing);
     let engine = Engine::new(settings.clone(), queue, data.join("audio-cache"));
 
+    rillune_core::memory::thrift();
     frame::backend()?;
     let ui = AppWindow::new()?;
+    // What the start needed and nothing else does.
+    slint::Timer::single_shot(Duration::from_secs(15), rillune_core::memory::give_back);
     ui.set_frameless(frame::FRAMELESS);
+    ui.global::<Nav>().set_apple(cfg!(target_os = "macos"));
     let held = Rc::new(RefCell::new(Covers::default()));
     held.borrow_mut().set_scale(ui.window().scale_factor());
     held.borrow_mut().dir = data.join("covers");
@@ -1488,6 +1506,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         jump_back: SongModel::new(held.clone(), covers::TILE),
         found_local: SongModel::new(held.clone(), covers::ROW),
         found_online: SongModel::new(held.clone(), covers::ROW),
+        pressed: None,
         up_next: SongModel::new(held.clone(), covers::ROW),
         ideas: SongModel::new(held.clone(), covers::ROW),
         covers: held,
@@ -1520,6 +1539,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         worn: None,
         wearing: None,
         resting: ((0, Page::Home, 0), Instant::now(), false),
+        given: false,
         sizes: covers::Sizes::default(),
         head: None,
         art_of: None,
@@ -1896,7 +1916,16 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             let _ = app.engine.send(Command::Select(index));
             return;
         }
-        let tracks = app.model(list.as_str()).tracks();
+        // The second click of a double click plays nothing again.
+        let now = (list.to_string(), i, Instant::now());
+        if app.pressed.replace(now.clone()).is_some_and(|(l, n, t)| l == now.0 && n == i && t.elapsed() < Duration::from_millis(450)) {
+            return;
+        }
+        let mut tracks = app.model(list.as_str()).tracks();
+        let mut i = i;
+        if list.starts_with("found-") {
+            (tracks, i) = rillune_core::recommend::found(tracks, i, app.settings.autoplay);
+        }
         if i < tracks.len() {
             let (kind, key) = if matches!(list.as_str(), "songs") { home::here(&app) } else { Default::default() };
             home::start(&mut app, &kind, &key, tracks, i);

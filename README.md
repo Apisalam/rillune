@@ -41,7 +41,7 @@ YouTube Music, your own server, concerts in FLAC and your own files, in one calm
 | ⏯️&nbsp;**It remembers** | Jump back into a playlist, a mix or an album at the very second you left it. |
 | 🎚️&nbsp;**It bends sound** | Equaliser, speed, pitch, reverb, echo, drive. Slowed + reverb in one press, on any song. |
 | 🎤&nbsp;**It sings along** | Words that light up as they are sung, full screen, translated under each line if you like. |
-| 💾&nbsp;**It keeps** | Download any song as it is, or as FLAC or WAV (and MP3, AAC or Opus on a computer), with your effects baked in and cut where you want. |
+| 💾&nbsp;**It keeps** | Download any song as it is, or as FLAC, WAV, MP3, AAC or Opus, with your effects baked in and cut where you want. |
 | 🪶&nbsp;**It is light** | No browser inside. About 30 to 60 MB of memory on a computer, and a performance mode that needs less. |
 | 🔒&nbsp;**It is yours** | No account, no ads, no telemetry. Your library stays on your device. |
 
@@ -90,7 +90,7 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 - **Covers are objects.** A playlist is a fan of its covers, a mix fills the screen, a record slides out of its sleeve.
 - **The moon.** It sets with the sleep timer, waits with you, and counts your hours.
 - **Space.** Reverb and echo on one pad, beside a speed dial with ticks.
-- **Downloads without extras.** As it is, FLAC or WAV, into `Music/Rillune`, going on in the background.
+- **Downloads** as they are, or as FLAC, MP3, AAC, Opus or WAV, into `Music/Rillune`, going on in the background. **FFmpeg is inside**, so whatever you have plays.
 - **Outside the app.** Lock screen, notifications, five widgets, two quick tiles, and any playlist link shared to it.
 - **In the car.** Android Auto: where you stopped, your mixes, your playlists, and "play ..." by voice. Headsets and car radios over Bluetooth.
 - **Phones, large text, sideways, tablets.** All of them.
@@ -115,7 +115,7 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 | **Your music server** | Navidrome, Jellyfin and other Subsonic servers, in the files' own quality | Your own server's |
 | **Internet Archive** | Concerts and public-domain recordings in FLAC | None |
 | **SoundCloud** | Search and playback, on the computer | None |
-| **Your own files** | MP3, FLAC, WAV, M4A, OGG and Opus. New songs in folders you add come in by themselves (in the window from 0.3.1 on) | None |
+| **Your own files** | MP3, FLAC, WAV, M4A, OGG and Opus. New songs in folders you add come in by themselves | None |
 | **Playlist links** | Spotify, Deezer, Apple Music and YouTube Music, and SoundCloud on the computer; M3U, PLS, XSPF, CSV and JSON files | None, for public ones |
 
 **The best copy plays.** When a song is also in your files or on your server, that is what you hear.
@@ -139,7 +139,8 @@ New versions come to you: Rillune looks here twice a day (you can turn it off) a
 in a press after checking its SHA-256.
 
 On a computer, Rillune fetches yt-dlp and FFmpeg the first time they are needed and checks their checksums, or uses your
-own copies.
+own copies. The phone app has a small FFmpeg of its own inside, built from the project's signed source by
+[`packaging/ffmpeg-android.sh`](packaging/ffmpeg-android.sh).
 
 <details>
 <summary><b>What has been tried, and what has not</b></summary>
@@ -147,10 +148,10 @@ own copies.
 
 - **Windows** is where Rillune is made and tested most.
 - **Linux** packages are built and started on GitHub's machines, on Ubuntu.
-- **macOS** has been built and started on GitHub's machines, and not yet tried by hand on a Mac.
-- **Android** has been tested on an emulator with Android 15: phones small and large, sideways, tablets, large text, the widgets and tiles. Not yet on real phones, on older versions, or with a screen reader.
+- **macOS** is built and started on GitHub's machines, and has been used by hand on one Mac.
+- **Android** has been tested on emulators with Android 8 and Android 15: phones small and large, sideways, tablets, large text, the widgets and tiles, and what a screen reader is told. Not yet on many real phones.
 - **Android Auto** has been tried with a program that asks what a car asks, and not yet in a car. Android Auto hides apps that do not come from Google Play until you turn on *Unknown sources* in its developer settings.
-- **The phone package of 0.3.0 was replaced** on 30 November 2026, twice. If you have an earlier one, install it again from the release: FLAC files saved with the first one have no tags or cover, and play under *Where you stopped* did not go back to what you pressed.
+- **The phone app 0.3.0** ends on Android 8 to 12 as soon as a song plays. 0.3.1 does not.
 - **Televisions and speakers** are tested against emulated devices only, so they are called experimental.
 
 Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).
@@ -213,7 +214,7 @@ You need [Flutter](https://flutter.dev), the Android SDK, NDK 27 and `cargo inst
 | `crates/rillune-slim` | The window, drawn with Slint's software renderer |
 | `crates/rillune-lite` | The Classic window, drawn with winit and softbuffer |
 | `crates/rillune-mobile`, `mobile/` | The phone app: the core behind four C functions, and a Flutter interface |
-| `vendor/` | GPUI and gpui-component with a few fixes; see `vendor/gpui/PATCH.md` |
+| `vendor/` | Libraries with a few fixes; a `PATCH.md` in them says which |
 | `packaging/`, `tools/` | Installers, notes, build and measurement scripts |
 
 </details>
@@ -235,11 +236,10 @@ Installed copies find the release within twelve hours, or straight away with **S
 
 ## Thanks
 
-[Slint](https://slint.dev) (royalty-free licence), [GPUI](https://www.gpui.rs/) and
-[gpui-component](https://github.com/longbridge/gpui-component), [Flutter](https://flutter.dev),
-[rodio](https://github.com/RustAudio/rodio) and [Symphonia](https://github.com/pdeljanov/Symphonia), and the
-[Inter](https://rsms.me/inter/) typeface (SIL Open Font Licence).
-All notices: [packaging/third-party.txt](packaging/third-party.txt).
+[Slint](https://slint.dev) (royalty-free licence) draws the window, [GPUI](https://www.gpui.rs/) draws Columns and
+[Flutter](https://flutter.dev) the phone app. [Symphonia](https://github.com/pdeljanov/Symphonia) and
+[FFmpeg](https://ffmpeg.org) (LGPL 2.1) read the music, [rodio](https://github.com/RustAudio/rodio) plays it. The typeface is
+[Inter](https://rsms.me/inter/) (SIL Open Font Licence). [All notices](packaging/third-party.txt).
 
 <div align="center">
 <br>

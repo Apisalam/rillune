@@ -360,7 +360,7 @@ void openCard(BuildContext context, Map c, List<Track> songs) {
   final track = (c['track'] as Map?)?.cast<String, dynamic>();
   if (track != null) {
     final at = songs.indexWhere((t) => t.id == track.id);
-    at >= 0 ? App.it.play(songs, at) : App.it.play([track]);
+    at >= 0 && App.it.settings['autoplay'] == false ? App.it.play(songs, at) : App.it.play([track]);
   } else {
     Navigator.of(context).push(page(Place.remote('${c['id']}', '${c['title']}', round: c['kind'] == 'Artist')));
   }

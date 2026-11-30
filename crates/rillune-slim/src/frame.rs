@@ -1,6 +1,7 @@
 //! The window without the system's frame: Rillune's own top bar moves it, its edges
-//! resize it, and the system still gives it its shadow and rounded corners. macOS
-//! keeps its own frame, whose buttons sit where its listeners look for them.
+//! resize it, and the system still gives it its shadow and rounded corners. On macOS the
+//! three buttons stay, where its listeners look for them, and the rest of its bar is
+//! Rillune's: the window reaches up behind them.
 
 use crate::{AppWindow, Nav};
 use slint::{
@@ -37,7 +38,13 @@ fn dress(attributes: WindowAttributes) -> WindowAttributes {
         use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
         attributes.with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round)
     }
-    #[cfg(not(windows))]
+    #[cfg(target_os = "macos")]
+    {
+        use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
+        // The first click of a window that was behind another does what it was for.
+        attributes.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true).with_accepts_first_mouse(true)
+    }
+    #[cfg(not(any(windows, target_os = "macos")))]
     attributes
 }
 
@@ -105,7 +112,7 @@ pub fn listen(ui: &AppWindow) {
                     }
                     EventResult::PreventDefault
                 }
-                MouseButton::Left if FRAMELESS && !window.is_fullscreen() && nav.get_on_bar() => {
+                MouseButton::Left if !window.is_fullscreen() && nav.get_on_bar() => {
                     if pressed.take().is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
                         toggle_maximized(&ui);
                     } else {

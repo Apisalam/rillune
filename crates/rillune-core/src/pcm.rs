@@ -156,7 +156,8 @@ impl Pcm {
     pub fn new(ffmpeg: &Path, input: Input, duration: f64, rate: u32, clock: Clock) -> Result<(Self, DecoderTask)> {
         anyhow::ensure!(
             ffmpeg.is_file(),
-            "FFmpeg is required for this audio format. Choose its path in Settings."
+            "{}",
+            if cfg!(target_os = "android") { "This recording cannot be read. It may be damaged." } else { "FFmpeg is required for this audio format. Choose its path in Settings." }
         );
         let rate = if RATES.contains(&rate) { rate } else { 48_000 };
         let (send, receiver) = flume::bounded(32);
@@ -477,6 +478,14 @@ fn run(
             let began = at;
             at += frames as f64 / f64::from(rate);
             let Input::Stream(stream, renew) = &mut input else {
+                // Ended without a word: the system stopped it, as a phone may. It goes on
+                // from where it was.
+                if !ok && said.trim().is_empty() && tries < TRIES {
+                    tries = if frames > u64::from(rate) { 1 } else { tries + 1 };
+                    continue;
+                }
+                // FFmpeg's own words for a file that is no music help nobody.
+                anyhow::ensure!(ok || frames > 0 || at > 0., "This recording cannot be read. It may be damaged.");
                 anyhow::ensure!(ok, "{}", if said.trim().is_empty() { "FFmpeg could not decode this recording" } else { said.trim() });
                 break;
             };
@@ -702,6 +711,25 @@ mod tests {
         assert!(!web.contains("crypto"), "nothing protected is opened");
         s.seekable = false;
         assert!(words(&Input::Stream(s, None), 3.).contains("-i https://example.com/a.flac -ss 3.000000"));
+    }
+
+    #[test]
+    fn a_file_that_is_no_music_says_so_in_plain_words() {
+        let ffmpeg = crate::provider::Tools::discover("", "").ffmpeg;
+        if !ffmpeg.is_file() {
+            eprintln!("skipped: FFmpeg is not installed here");
+            return;
+        }
+        let path = std::env::temp_dir().join(format!("rillune-no-music-{}.mp3", std::process::id()));
+        std::fs::write(&path, b"no music at all ".repeat(4000)).unwrap();
+        let (pcm, _task) = Pcm::new(&ffmpeg, Input::File(path.clone()), 0., 0, Clock::default()).unwrap();
+        let until = Instant::now() + Duration::from_secs(20);
+        while pcm.error().lock().unwrap().is_empty() && Instant::now() < until {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        let said = pcm.error().lock().unwrap().clone();
+        let _ = std::fs::remove_file(&path);
+        assert_eq!(said, "This recording cannot be read. It may be damaged.");
     }
 
     #[test]

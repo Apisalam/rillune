@@ -32,6 +32,72 @@ pub fn give_back() {
         // Only the allocator's own free pages are given back.
         unsafe { malloc_trim(0) };
     }
+    #[cfg(target_os = "linux")]
+    unmap();
+    #[cfg(target_os = "macos")]
+    {
+        unsafe extern "C" {
+            fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;
+        }
+        // Of every zone, as much as there is.
+        unsafe { malloc_zone_pressure_relief(std::ptr::null_mut(), 0) };
+    }
+}
+
+/// The parts of a listing like `/proc/self/smaps` that are read from a file and hold nothing
+/// of one's own: where each begins, and how long it is.
+#[cfg(any(target_os = "linux", test))]
+fn only_read(smaps: &str) -> Vec<(usize, usize)> {
+    let mut found = Vec::new();
+    let mut part: Option<(usize, usize)> = None;
+    for line in smaps.lines() {
+        let mut words = line.split_whitespace();
+        let Some(first) = words.next() else { continue };
+        if let Some((from, to)) = first.split_once('-')
+            && let (Ok(from), Ok(to)) = (usize::from_str_radix(from, 16), usize::from_str_radix(to, 16))
+        {
+            let may = words.next().unwrap_or_default();
+            let file = words.nth(3).unwrap_or_default();
+            part = (matches!(may, "r--p" | "r-xp") && file.starts_with('/')).then_some((from, to - from));
+        } else if first == "Anonymous:" && words.next() == Some("0") {
+            found.extend(part.take());
+        }
+    }
+    found
+}
+
+/// The program's own file is mapped, and most of it was read for the start alone. It is let go
+/// of; what is needed again comes back from the system's cache, without the disk.
+#[cfg(target_os = "linux")]
+fn unmap() {
+    unsafe extern "C" {
+        fn madvise(at: *mut std::ffi::c_void, len: usize, advice: i32) -> i32;
+    }
+    const DONTNEED: i32 = 4;
+    let Ok(smaps) = std::fs::read_to_string("/proc/self/smaps") else { return };
+    for (at, len) in only_read(&smaps) {
+        // SAFETY: these pages are as the file has them, so that reading them anew is the same.
+        unsafe { madvise(at as *mut _, len, DONTNEED) };
+    }
+}
+
+/// Once, before the threads begin. Every thread on Linux may get a heap of its own, each of
+/// which keeps what it once took: two are enough, and what is large goes straight back.
+pub fn thrift() {
+    #[cfg(all(target_os = "linux", target_env = "gnu"))]
+    {
+        unsafe extern "C" {
+            fn mallopt(what: i32, value: i32) -> i32;
+        }
+        const ARENAS: i32 = -8;
+        const FROM_THE_SYSTEM: i32 = -3;
+        const TRIM: i32 = -1;
+        unsafe {
+            mallopt(ARENAS, 2);
+            mallopt(FROM_THE_SYSTEM, 128 * 1024);
+            mallopt(TRIM, 256 * 1024);
+        }
+    }
 }
 
 pub fn asked_for() -> bool {
@@ -42,4 +108,28 @@ pub fn asked_for() -> bool {
 /// The places in the core that keep things, each with how many.
 pub fn kept() -> Vec<(&'static str, usize)> {
     vec![("better", crate::better::kept()), ("streams", crate::stream::kept()), ("lyrics asked", crate::lyrics::kept())]
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn only_what_is_as_the_file_has_it_is_let_go_of() {
+        let smaps = "5000-7000 r--p 00000000 08:01 11 /usr/bin/rillune
+Rss: 8 kB
+Anonymous:             0 kB
+7000-9000 r-xp 00002000 08:01 11 /usr/bin/rillune
+Anonymous:             0 kB
+9000-a000 r--p 00004000 08:01 11 /usr/bin/rillune
+Anonymous:             4 kB
+a000-b000 rw-p 00005000 08:01 11 /usr/bin/rillune
+Anonymous:             0 kB
+b000-c000 rw-p 00000000 00:00 0 [heap]
+Anonymous:             0 kB
+c000-d000 r--s 00000000 00:01 12 /dev/shm/x
+Anonymous:             0 kB
+d000-e000 r--p 00000000 00:00 0
+Anonymous:             0 kB
+";
+        assert_eq!(super::only_read(smaps), [(0x5000, 0x2000), (0x7000, 0x2000)]);
+    }
 }

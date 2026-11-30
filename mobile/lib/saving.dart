@@ -52,6 +52,15 @@ class _SaveState extends State<_Save> {
     await tellAdded(got as Map, 1);
   }
 
+  /// About how large the file will be: as much of the song as is kept, as fast as it plays.
+  String size(Map f) {
+    final part = whole > 0 ? ((to - from) / whole).clamp(0.0, 1.0) : 1.0;
+    final speed = sound ? (widget.about['speed'] as num? ?? 1).toDouble() : 1.0;
+    final bytes = (f['bytes'] as num? ?? 0) * part / (speed > 0 ? speed : 1);
+    final mb = bytes / (1 << 20);
+    return mb >= 1024 ? '${(mb / 1024).toStringAsFixed(1)} GB' : mb >= 10 ? '${mb.round()} MB' : mb >= .1 ? '${mb.toStringAsFixed(1)} MB' : '${(bytes / 1024).ceil()} KB';
+  }
+
   @override
   Widget build(BuildContext context) {
     final t = context.tone, s = widget.song;
@@ -69,7 +78,7 @@ class _SaveState extends State<_Save> {
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 2, children: [
               Text('${f['name']}', maxLines: 1, style: t.t1.copyWith(color: on ? t.onBox : null)),
               Text('${f['note']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(fontSize: 12, height: 1.3, color: on ? t.onBox : null)),
-              Text('${f['size']}', style: t.h3.merge(t.digits).copyWith(color: on ? t.onBox : t.faint)),
+              Text(size(f), style: t.h3.merge(t.digits).copyWith(color: on ? t.onBox : t.faint)),
             ]),
           ),
         ),
@@ -77,7 +86,7 @@ class _SaveState extends State<_Save> {
     }
 
     final formats = mapsOf(widget.about['formats']);
-    final size = '${formats.firstWhere((f) => f['key'] == format, orElse: () => formats.first)['size']}';
+    final about = size(formats.firstWhere((f) => f['key'] == format, orElse: () => formats.first));
     Widget tick(String key, String label) => Choice(label, icon: o[key] == false ? null : 'check', on: o[key] != false, soft: true, onTap: () => setState(() => o[key] = o[key] == false));
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 2, 16, 16),
@@ -93,7 +102,7 @@ class _SaveState extends State<_Save> {
           ),
         ]),
         if (widget.about['have'] != null && (widget.about['have'] as Map)['stage'] == 'done') Text((widget.about['have'] as Map)['format'] == 'As it is' ? 'You have it already.' : 'You have it already, as ${(widget.about['have'] as Map)['format']}.', style: t.t2.copyWith(color: t.lit)),
-        IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [for (final f in formats) kind(f)])),
+        for (var i = 0; i < formats.length; i += 3) IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [for (final f in formats.skip(i).take(3)) kind(f)])),
         Segments(const ['As the song was made', 'With my sound'], sound ? 'With my sound' : 'As the song was made', (v) => setState(() => sound = v == 'With my sound')),
         if (sound) Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text('${widget.about['sound']}', style: t.t2)),
         if (whole > 4)
@@ -111,9 +120,9 @@ class _SaveState extends State<_Save> {
               ]),
             ]),
           ),
-        if (changed && format == 'same') Text('A changed song is made anew, so it becomes FLAC.', style: t.t2),
+        if (changed && format == 'same') Text(formats.length > 3 ? 'A changed song is made anew, in the format it has.' : 'A changed song is made anew, so it becomes FLAC.', style: t.t2),
         Wrap(spacing: 8, runSpacing: 8, children: [tick('cover', 'Cover'), tick('tags', 'Tags'), tick('lyrics', 'Lyrics')]),
-        Big('Download, about $size', save, on: true, icon: 'download', height: 58),
+        Big('Download, about $about', save, on: true, icon: 'download', height: 58),
       ]),
     );
   }
@@ -143,7 +152,7 @@ class _CutLineState extends State<CutLine> {
         value: '${(widget.from * 100).round()}%',
         onIncrease: () => step(true, .01),
         onDecrease: () => step(true, -.01),
-        child: GestureDetector(
+        child: Pulled(
           behavior: HitTestBehavior.opaque,
           onHorizontalDragStart: (d) {
             final x = d.localPosition.dx / w;

@@ -139,7 +139,30 @@ export global Nav {
     in property <bool> can-back;
     in property <bool> can-forward;
     in-out property <bool> sidebar-expanded: true;
+    // On macOS the system's three buttons stand in the window's top left corner, except in
+    // full screen, where they go with its bar.
+    in property <bool> apple;
+    in property <bool> full-screen;
+    out property <length> lights: apple && !full-screen ? 70px : 0px;
     in-out property <bool> panel-shown: true;
+    // In a narrow window the panel steps aside until it is asked for; the sidebar folds for it.
+    in-out property <bool> panel-asked;
+    property <bool> folded-for-it;
+    out property <bool> panel-visible: panel-shown && (window-width >= 1200px || panel-asked);
+    public function turn-panel() {
+        if (root.panel-visible) {
+            root.panel-shown = false;
+            root.panel-asked = false;
+            if (root.folded-for-it) { root.sidebar-expanded = true; root.folded-for-it = false; }
+        } else {
+            root.panel-shown = true;
+            if (root.window-width < 1200px) {
+                root.panel-asked = true;
+                root.folded-for-it = root.sidebar-expanded;
+                root.sidebar-expanded = false;
+            }
+        }
+    }
     in-out property <string> panel-tab: "lyrics"; // "lyrics" or "queue"
     // Your Library: what the chips chose, the three songs heard last, and Liked Songs.
     in-out property <string> library-filter: "playlists";

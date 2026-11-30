@@ -1,1 +1,1 @@
-<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/ic_*"/>
+<resources xmlns:tools="http://schemas.android.com/tools" tools:keep="@drawable/ic_*,@drawable/audio_service_*"/>

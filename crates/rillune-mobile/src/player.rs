@@ -182,7 +182,7 @@ impl Player {
         unsafe { std::env::set_var("RILLUNE_DATA_DIR", &dir) };
         let store = Store::open(&dir.join("library.sqlite"))?;
         let mut settings: Settings = store.state("settings").unwrap_or_default();
-        // A phone has no FFmpeg, and AAC is what plays without it.
+        // AAC plays without FFmpeg, whose own process costs a phone more.
         settings.quality = "Medium".into();
         let mut queue: Queue = store.state("queue").unwrap_or_default();
         queue.tracks.truncate(5000);

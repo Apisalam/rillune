@@ -1,0 +1,62 @@
+# Shows the window on a Mac and on Linux, and measures it there. Runs when asked for.
+name: Look
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [look]
+
+jobs:
+  look:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg build-essential pkg-config cmake clang libclang-dev \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libfreetype-dev libfontconfig-dev libvulkan-dev libdbus-1-dev \
+            xvfb openbox xdotool imagemagick sqlite3
+      - name: Mac tools
+        if: runner.os == 'macOS'
+        run: brew install cliclick
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: look
+      # As it is shipped, except that linking is quicker.
+      - run: |
+          mkdir -p apps
+          cargo build --profile dist --locked && cp target/dist/rillune apps/system
+          ls -l apps
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: Look at it
+        timeout-minutes: 15
+        continue-on-error: true
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then
+            Xvfb :9 -screen 0 1600x1000x24 & export DISPLAY=:9; sleep 2; openbox & sleep 2
+            ldconfig -p | grep -E "libX11|libxkbcommon-x11" | head
+          fi
+          if [ "$RUNNER_OS" = macOS ]; then
+            # As it is opened from Finder: what its description says has to arrive.
+            BINARY=apps/system bash tools/package-macos.sh
+            hdiutil attach dist/*.dmg -mountpoint /tmp/rl -nobrowse && cp -R /tmp/rl/Rillune.app /Applications/
+            BUNDLE=/Applications/Rillune.app bash .github/look/look.sh "$PWD/apps/system" "$PWD/look/opened"
+          else
+            bash .github/look/look.sh "$PWD/apps/system" "$PWD/look/plain"
+          fi
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: look-${{ matrix.os }}
+          path: look

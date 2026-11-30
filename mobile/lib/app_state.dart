@@ -442,7 +442,8 @@ class Controls extends BaseAudioHandler with SeekHandler {
         MediaControl.custom(androidIcon: 'drawable/ic_download', label: 'Download', name: 'download'),
       ],
       systemActions: const {MediaAction.seek, MediaAction.setShuffleMode, MediaAction.setRepeatMode, MediaAction.playFromMediaId, MediaAction.playFromSearch},
-      androidCompactActionIndices: const [1, 2, 3],
+      // Up to Android 12, counted without Like and Download: naming one that is not there ends the app.
+      androidCompactActionIndices: const [0, 1, 2],
       processingState: p.loading ? AudioProcessingState.buffering : AudioProcessingState.ready,
       playing: p.playing,
       updatePosition: Duration(milliseconds: (p.position * 1000).round()),

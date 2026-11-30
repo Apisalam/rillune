@@ -162,7 +162,7 @@ class _SoundState extends State<_Sound> {
           child: Column(children: [
             Row(children: [
               Expanded(child: Text('Pitch separately', style: t.t1.copyWith(fontWeight: FontWeight.w500))),
-              Semantics(toggled: !linked, label: 'Pitch separately', child: Flip(!linked, () => put({'linked': !linked}))),
+              Flip(!linked, () => put({'linked': !linked}), label: 'Pitch separately'),
             ]),
             if (!linked) _knob(t, 'Pitch', 'pitch', -12, 12, (v) => v.abs() < .05 ? 'As it is' : '${v > 0 ? '+' : ''}${v.toStringAsFixed(1)} st', 0),
             _knob(t, 'Drive', 'distortion', 0, 1, percent),
@@ -170,7 +170,7 @@ class _SoundState extends State<_Sound> {
             _knob(t, 'Crossfade', 'crossfade', 0, 12, (v) => v < .25 ? 'Off' : '${v.toStringAsFixed(1)} s'),
             Row(children: [
               Expanded(child: Text('Even loudness', style: t.t1.copyWith(fontWeight: FontWeight.w500))),
-              Semantics(toggled: s['normalize'] == true, label: 'Even loudness', child: Flip(s['normalize'] == true, () => put({'normalize': s['normalize'] != true}))),
+              Flip(s['normalize'] == true, () => put({'normalize': s['normalize'] != true}), label: 'Even loudness'),
             ]),
             const SizedBox(height: 12),
             Row(spacing: 8, children: [
@@ -242,21 +242,18 @@ class _CurveState extends State<_Curve> {
       return Semantics(
         label: 'Equaliser',
         value: [for (final (i, g) in widget.gains.indexed) if (g != 0) '${widget.names[i]} hertz ${g.toStringAsFixed(0)} decibels'].join(', '),
-        child: GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onPanDown: (d) => setState(() => held = ((d.localPosition.dx - pad) / w * 9).round().clamp(0, 9)),
-          onPanUpdate: (d) => widget.live(at(d.localPosition)),
-          onPanEnd: (_) {
-            setState(() => held = null);
-            widget.put(last);
+        child: Grab(
+          down: (o) {
+            HapticFeedback.selectionClick();
+            setState(() => held = ((o.dx - pad) / w * 9).round().clamp(0, 9));
+            widget.live(at(o));
           },
-          onPanCancel: () => setState(() => held = null),
-          onTapUp: (d) {
-            held = ((d.localPosition.dx - pad) / w * 9).round().clamp(0, 9);
-            widget.put(at(d.localPosition));
+          move: (o, _) => widget.live(at(o)),
+          end: (o) {
+            widget.put(at(o));
             setState(() => held = null);
           },
-          onDoubleTap: () => widget.put(List.filled(10, 0.0)),
+          twice: () => widget.put(List.filled(10, 0.0)),
           child: CustomPaint(size: box.biggest, painter: _CurvePainter(widget.gains, widget.names, held, t.accent, t.panel, t.faint, t.text.withValues(alpha: .13), pad, foot)),
         ),
       );
@@ -338,26 +335,26 @@ class _DialState extends State<_Dial> {
       onIncrease: () => step(.05),
       onDecrease: () => step(-.05),
       child: LayoutBuilder(
-        builder: (_, box) => GestureDetector(
-          behavior: HitTestBehavior.opaque,
-          onVerticalDragDown: (_) {},
-          onPanStart: (d) {
+        builder: (_, box) => Grab(
+          down: (_) {
+            HapticFeedback.selectionClick();
             from = angle(widget.speed);
             turned = 0;
+            value = widget.speed;
           },
-          onPanUpdate: (d) {
+          move: (at, by) {
             // Round the middle, as a dial is turned; and sideways, as a thumb moves.
-            final c = Offset(box.maxWidth / 2, 82), o = d.localPosition - c;
+            final c = Offset(box.maxWidth / 2, 82), o = at - c;
             final r = math.max(o.distance, 30);
-            turned = turned! + (o.dx * d.delta.dy - o.dy * d.delta.dx) / (r * r) * 180 / math.pi;
+            turned = turned! + (o.dx * by.dy - o.dy * by.dx) / (r * r) * 180 / math.pi;
             var v = of((from! + turned!).clamp(-135, 135));
             v = (v - 1).abs() < .02 ? 1 : (v * 100).round() / 100;
             if (v == 1 && value != 1) HapticFeedback.selectionClick();
             value = v;
             widget.live(v);
           },
-          onPanEnd: (_) => widget.put(value),
-          onDoubleTap: () => widget.put(1),
+          end: (_) => widget.put(value),
+          twice: () => widget.put(1),
           child: Container(
             decoration: BoxDecoration(color: t.tile, borderRadius: t.r(28)),
             child: Column(mainAxisAlignment: MainAxisAlignment.center, spacing: 4, children: [
@@ -437,13 +434,11 @@ class _Pad extends StatelessWidget {
                 f(a, b);
               }
 
-              return GestureDetector(
-                behavior: HitTestBehavior.opaque,
-                onPanDown: (d) => to(d.localPosition, live),
-                onPanUpdate: (d) => to(d.localPosition, live),
-                onPanEnd: (_) => put(x, y),
-                onTapUp: (d) => to(d.localPosition, put),
-                onDoubleTap: () => put(0, 0),
+              return Grab(
+                down: (o) => to(o, live),
+                move: (o, _) => to(o, live),
+                end: (o) => to(o, put),
+                twice: () => put(0, 0),
                 child: Container(
                   decoration: BoxDecoration(color: t.panel, borderRadius: t.r(20), gradient: t.plain ? null : RadialGradient(center: Alignment(c.dx / box.maxWidth * 2 - 1, c.dy / box.maxHeight * 2 - 1), radius: .9, colors: [Color.lerp(t.panel, t.accent, .34)!, t.panel])),
                   clipBehavior: Clip.antiAlias,
@@ -494,6 +489,7 @@ class _SleepState extends State<SleepScreen> {
   DateTime at = DateTime.now();
   double? pulled;
   double sum = 0;
+  bool moved = false;
 
   @override
   void initState() {
@@ -573,20 +569,23 @@ class _SleepState extends State<SleepScreen> {
                       decreasedValue: (left ?? 0) < 600 ? 'Off' : '${((left ?? 0) ~/ 60 - 5).clamp(5, 90)} min',
                       onIncrease: () => to('${((left ?? 0) ~/ 60 + 5).clamp(5, 90)}'),
                       onDecrease: () => (left ?? 0) < 600 ? to('off') : to('${((left ?? 0) ~/ 60 - 5).clamp(5, 90)}'),
-                      child: GestureDetector(
-                        behavior: HitTestBehavior.opaque,
-                        onPanStart: (_) {
+                      child: Grab(
+                        down: (_) {
                           sum = (left ?? 0) / 60;
-                          setState(() => pulled = sum.clamp(0, 90));
+                          moved = false;
                         },
-                        onPanUpdate: (d) {
-                          final c = Offset(side / 2, side / 2), o = d.localPosition - c, r = math.max(o.distance, 40);
-                          sum = (sum + (o.dx * d.delta.dy - o.dy * d.delta.dx) / (r * r) / (2 * math.pi) * 90).clamp(0, 90);
+                        move: (at, by) {
+                          final c = Offset(side / 2, side / 2), o = at - c, r = math.max(o.distance, 40);
+                          sum = (sum + (o.dx * by.dy - o.dy * by.dx) / (r * r) / (2 * math.pi) * 90).clamp(0, 90);
                           final v = (sum / 5).round() * 5.0;
+                          if (!moved && (v - (left ?? 0) / 60).abs() < 3) return;
+                          moved = true;
                           if (v != pulled) HapticFeedback.selectionClick();
                           setState(() => pulled = v);
                         },
-                        onPanEnd: (_) {
+                        end: (_) {
+                          // Only touched, it changes nothing.
+                          if (!moved || pulled == null) return;
                           to(pulled! < 1 ? 'off' : '${pulled!.round()}');
                           Future<void>.delayed(const Duration(milliseconds: 500), () => mounted ? setState(() => pulled = null) : null);
                         },

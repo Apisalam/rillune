@@ -33,6 +33,8 @@ cat > "$app/Info.plist" <<PLIST
 <key>CFBundlePackageType</key><string>APPL</string>
 <key>CFBundleShortVersionString</key><string>$version</string>
 <key>CFBundleVersion</key><string>$version</string>
+<!-- One pool of memory instead of one for every core, and what is freed goes back at once. Measured: 57 MB without, 18 MB with. -->
+<key>LSEnvironment</key><dict><key>MallocSpaceEfficient</key><string>1</string></dict>
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 <key>NSHighResolutionCapable</key><true/>

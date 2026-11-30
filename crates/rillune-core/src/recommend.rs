@@ -115,6 +115,15 @@ impl Listening {
     }
 }
 
+/// What to play when a song is chosen among search results: the song alone, and what suits
+/// it follows by itself. Only where nothing follows do the other results.
+pub fn found(results: Vec<Track>, index: usize, autoplay: bool) -> (Vec<Track>, usize) {
+    match results.get(index) {
+        Some(track) if autoplay => (vec![track.clone()], 0),
+        _ => (results, index),
+    }
+}
+
 pub fn now() -> i64 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
@@ -508,6 +517,14 @@ mod tests {
             .collect()
     }
     const DAY: i64 = 86_400;
+    #[test]
+    fn a_found_song_plays_alone_and_what_suits_it_follows() {
+        let all = vec![song("a", "Ada"), song("b", "Bo"), song("c", "Cy")];
+        let (list, at) = found(all.clone(), 1, true);
+        assert_eq!((list.len(), list[at].id.as_str()), (1, "b"));
+        assert_eq!(found(all.clone(), 1, false).1, 1);
+        assert_eq!(found(all, 9, true).0.len(), 3);
+    }
     const NOW: i64 = 1_800_000_000;
     fn heard(id: &str, artist: &str, days_ago: i64, plays: u32, skips: u32) -> Heard {
         Heard { track: song(id, artist), at: NOW - days_ago * DAY, plays, skips }

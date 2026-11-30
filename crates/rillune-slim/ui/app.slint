@@ -101,7 +101,7 @@ export component AppWindow inherits Window {
 
     // Below 1200 the now playing panel steps aside for the page.
     out property <bool> roomy: self.width >= 1200px;
-    property <bool> panel: Nav.panel-shown && Prefs.panel && root.roomy;
+    property <bool> panel: Nav.panel-visible;
     // The desktop's light or dark setting, for the System colour mode.
     out property <bool> system-dark: Palette.color-scheme != ColorScheme.light;
     callback system-scheme-changed();
@@ -155,7 +155,7 @@ export component AppWindow inherits Window {
                 if (e.text == "m" || e.text == "M") { Player.mute(); return accept; }
                 if (e.text == "h" || e.text == "H") { Player.cycle-shuffle(); return accept; }
                 if (e.text == "r" || e.text == "R") { Player.cycle-repeat(); return accept; }
-                if (e.text == "l" || e.text == "L") { Nav.panel-shown = !Nav.panel-shown; return accept; }
+                if (e.text == "l" || e.text == "L") { Nav.turn-panel(); return accept; }
                 if (e.text == "f" || e.text == "F") { Nav.navigate(Page.lyrics); return accept; }
             }
             reject
@@ -250,7 +250,7 @@ export component AppWindow inherits Window {
                 mouse-cursor: ew-resize;
                 moved => {
                     // Pushed against the side it closes.
-                    if (self.pressed && root.width - parent.x - self.mouse-x < 170px) { Nav.panel-shown = false; Nav.pulled(); }
+                    if (self.pressed && root.width - parent.x - self.mouse-x < 170px) { Nav.turn-panel(); Nav.pulled(); }
                     else if (self.pressed) { Nav.panel-wide = clamp(root.width - parent.x - self.mouse-x - 12px, 260px, Nav.panel-room); }
                 }
                 pointer-event(e) => {

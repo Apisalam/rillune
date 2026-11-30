@@ -1268,8 +1268,10 @@ impl PlayerApp {
         row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.columns.focus.focus(window);
             let modifiers = event.modifiers();
-            this.columns_select(index, modifiers.control || modifiers.platform, modifiers.shift, &order);
-            if event.click_count() >= 2 {
+            let several = modifiers.control || modifiers.platform;
+            this.columns_select(index, several, modifiers.shift, &order);
+            // One click plays. With Ctrl or Shift it only chooses.
+            if !several && !modifiers.shift && event.click_count() <= 1 {
                 this.columns_play(index, cx);
             }
             cx.notify();

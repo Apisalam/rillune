@@ -295,7 +295,18 @@ impl Inner {
         let played = rillune_core::better::find(t, true).unwrap_or_else(|| t.clone());
         let cache = self.data.join("audio-cache");
         let Some(path) = provider::kept(&played, &cache).or_else(|| provider::kept(t, &cache)) else { return Ok(Value::Null) };
-        let levels = bare::outline(&path, OUTLINE, &|| *hold(&self.more.outlined) != t.id)?;
+        let wanted = || *hold(&self.more.outlined) == t.id;
+        let levels = match bare::outline(&path, OUTLINE, &|| !wanted()) {
+            Ok(l) => l,
+            // What the player's own decoders cannot read, FFmpeg can.
+            Err(e) => {
+                let ffmpeg = self.tools().ffmpeg;
+                if !wanted() || !ffmpeg.is_file() {
+                    return Err(e);
+                }
+                render::outline(&ffmpeg, &path, OUTLINE)?
+            }
+        };
         let bytes: Vec<u8> = levels.iter().map(|l| (l * 100.).round().clamp(0., 100.) as u8).collect();
         let _ = std::fs::create_dir_all(&dir);
         let _ = std::fs::write(&file, &bytes);
@@ -744,14 +755,15 @@ impl Inner {
                 "download_about" => {
                     let t: Track = serde_json::from_value(v["track"].clone())?;
                     let s = hold(&self.settings).clone();
-                    let formats: Vec<Value> = ["same", "flac", "wav"]
+                    let formats: Vec<Value> = if self.tools().ffmpeg.is_file() { &["same", "flac", "mp3-320", "aac-256", "opus-160", "wav"][..] } else { &["same", "flac", "wav"] }
                         .iter()
                         .map(|k| {
                             let f = render::format(k);
-                            json!({"key": f.key, "name": f.name, "note": f.note, "size": storage::size(render::estimate(&t, &Options { format: f.key.into(), ..Options::default() }))})
+                            let bytes = render::estimate(&t, &Options { format: f.key.into(), ..Options::default() });
+                            json!({"key": f.key, "name": f.name, "note": f.note, "bytes": bytes})
                         })
                         .collect();
-                    Ok(json!({"may": render::may(&t).err(), "formats": formats, "sound": render::Shape::now(&s).words(), "have": self.transfers(|d| d.of(&t.id))?.as_ref().map(item)}))
+                    Ok(json!({"may": render::may(&t).err(), "formats": formats, "sound": render::Shape::now(&s).words(), "speed": s.speed, "have": self.transfers(|d| d.of(&t.id))?.as_ref().map(item)}))
                 }
                 // ---- what was played
                 "stats" => {
@@ -953,7 +965,7 @@ mod tests {
         call(&p, json!({"do": "download_turn", "to": "pause"}));
         assert_eq!(call(&p, json!({"do": "downloads"}))["items"][0]["stage"], "paused");
         let about = call(&p, json!({"do": "download_about", "track": song("a", "Zebra", "Ada", 100.)}));
-        assert!(about["may"].is_null() && about["formats"].as_array().unwrap().len() == 3, "{about}");
+        assert!(about["may"].is_null() && about["formats"].as_array().unwrap().len() == if p.0.tools().ffmpeg.is_file() { 6 } else { 3 }, "{about}");
         call(&p, json!({"do": "download_turn", "to": "remove", "id": list["items"][0]["id"]}));
         assert_eq!(call(&p, json!({"do": "downloads"}))["items"], json!([]));
 

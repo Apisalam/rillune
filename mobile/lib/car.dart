@@ -97,7 +97,8 @@ class Car {
         });
       case 'found' when p.length == 2 && _found[p[1]] != null:
         final songs = _found.values.toList();
-        await App.it.ask('play', {'tracks': songs, 'index': songs.indexWhere((t) => t.id == p[1])});
+        final t = _found[p[1]]!;
+        await App.it.ask('play', App.it.settings['autoplay'] == false ? {'tracks': songs, 'index': songs.indexOf(t)} : {'tracks': [t], 'index': 0});
       default:
         throw 'That is not here any more.';
     }
@@ -144,6 +145,6 @@ class Car {
     }
     final songs = (await _look(words)).take(30).toList();
     if (songs.isEmpty) throw 'Nothing was found for $words.';
-    await App.it.ask('play', {'tracks': songs, 'index': 0});
+    await App.it.ask('play', {'tracks': App.it.settings['autoplay'] == false ? songs : [songs.first], 'index': 0});
   }
 }

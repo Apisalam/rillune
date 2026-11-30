@@ -1,6 +1,7 @@
 import 'dart:async';
 
 import 'package:audio_service/audio_service.dart';
+import 'package:flutter/foundation.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
@@ -27,6 +28,11 @@ Future<void> main() async {
   PaintingBinding.instance.imageCache.maximumSizeBytes = 48 << 20;
   PaintingBinding.instance.imageCache.maximumSize = 260;
   SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
+  LicenseRegistry.addLicense(() async* {
+    final own = rootBundle.loadString;
+    yield LicenseEntryWithLineBreaks(const ['FFmpeg', 'LAME'], await own('assets/FFmpeg.txt') + await own('assets/LGPL-2.1.txt'));
+    yield LicenseEntryWithLineBreaks(const ['Opus'], await own('assets/Opus.txt'));
+  });
   String? failed;
   try {
     App.it.look(PlatformDispatcherBrightness.now);
@@ -152,7 +158,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     if (!App.it.ready) return;
     if (App.it.phone['welcomed'] != true) {
       await Navigator.of(context).push(page<void>(const WelcomeScreen()));
-    } else if (version.isNotEmpty && App.it.phone['seen'] != version) {
+    } else if (version.isNotEmpty && '${App.it.phone['seen']}'.split('.').take(2).join('.') != version.split('.').take(2).join('.')) {
       await App.it.act('phone_set', {'values': {'seen': version}});
       App.it.phone['seen'] = version;
       if (mounted) await whatIsNew(context);

@@ -1,7 +1,7 @@
 name: rillune
 description: "Rillune, the music player, on a phone."
 publish_to: 'none'
-version: 0.3.0+4
+version: 0.3.1+6
 
 environment:
   sdk: ^3.14.0
@@ -23,6 +23,10 @@ dev_dependencies:
 
 flutter:
   uses-material-design: true
+  assets:
+    - assets/FFmpeg.txt
+    - assets/LGPL-2.1.txt
+    - assets/Opus.txt
 
   fonts:
     - family: Inter

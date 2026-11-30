@@ -415,7 +415,7 @@ export component Sidebar inherits Rectangle {
                         horizontal-stretch: 1;
                     }
                     Text {
-                        text: "Ctrl ,";
+                        text: Nav.apple ? "\u{2318} ," : "Ctrl ,";
                         font-size: 11px;
                         font-weight: 500;
                         color: Theme.outline;
@@ -644,9 +644,10 @@ export component TopBar inherits Rectangle {
             width: Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail;
             spacing: 10px;
             // Over the rail the mark stands in its middle.
-            padding-left: Nav.sidebar-expanded ? 8px : (Metrics.rail - 40px) / 2;
+            padding-left: Nav.lights > 0 ? Nav.lights : Nav.sidebar-expanded ? 8px : (Metrics.rail - 40px) / 2;
             alignment: start;
-            Rectangle {
+            // Over the rail there is no room for it beside the system's buttons.
+            if Nav.lights == 0 || Nav.sidebar-expanded: Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: 40px;
                 height: self.width;
@@ -707,7 +708,7 @@ export component TopBar inherits Rectangle {
             y: (parent.height - self.height) / 2;
             width: clamp(root.width * 0.33, 180px, root.width < 1200px ? max(180px, root.width - (Nav.sidebar-expanded ? Nav.drawer-shown : 100px) - 386px) : 480px);
             height: 48px;
-            hint: "Ctrl K";
+            hint: Nav.apple ? "\u{2318} K" : "Ctrl K";
             placeholder: "What do you want to play?";
             focus-request: Lists.focus-search;
             text <=> Lists.query;
@@ -1478,9 +1479,9 @@ export component PlayBar inherits Rectangle {
             BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.lyrics;
-                active: Nav.panel-shown;
-                label: Nav.panel-shown ? "Hide the side panel" : "Show the side panel";
-                clicked => { Nav.panel-shown = !Nav.panel-shown; }
+                active: Nav.panel-visible;
+                label: Nav.panel-visible ? "Hide the side panel" : "Show the side panel";
+                clicked => { Nav.turn-panel(); }
             }
             BarButton {
                 y: (parent.height - self.height) / 2;

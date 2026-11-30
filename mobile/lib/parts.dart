@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/gestures.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -369,7 +370,7 @@ class _TideState extends State<Tide> with SingleTickerProviderStateMixin {
         decreasedValue: widget.label?.call((share - .05).clamp(0, 1)),
         onIncrease: () => widget.onSeek!((share + .05).clamp(0, 1)),
         onDecrease: () => widget.onSeek!((share - .05).clamp(0, 1)),
-        child: GestureDetector(
+        child: Pulled(
           behavior: HitTestBehavior.opaque,
           onTapDown: (d) => to(d.localPosition.dx, w),
           onTapUp: (_) => leave(),
@@ -487,7 +488,7 @@ class _LineState extends State<Line> {
       onIncrease: () => step(.05),
       onDecrease: () => step(-.05),
       child: LayoutBuilder(
-        builder: (_, box) => GestureDetector(
+        builder: (_, box) => Pulled(
           behavior: HitTestBehavior.opaque,
           onHorizontalDragStart: (_) => setState(() => held = true),
           onHorizontalDragUpdate: (d) => widget.onChanged(at(d.localPosition.dx, box.maxWidth)),
@@ -718,12 +719,15 @@ class Head extends StatelessWidget {
 }
 
 class Choice extends StatelessWidget {
-  const Choice(this.label, {super.key, this.on = false, required this.onTap, this.icon, this.soft = false, this.height = 37});
+  const Choice(this.label, {super.key, this.on = false, required this.onTap, this.icon, this.soft = false, this.height = 37, this.room = 0});
   final String label;
   final bool on, soft;
   final VoidCallback? onTap;
   final String? icon;
   final double height;
+
+  /// How much more than is seen of it can be pressed, above and below.
+  final double room;
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
@@ -732,15 +736,18 @@ class Choice extends StatelessWidget {
       onTap: onTap,
       on: on,
       label: label,
-      child: AnimatedContainer(
-        duration: t.quick,
-        constraints: BoxConstraints(minHeight: height),
-        padding: const EdgeInsets.symmetric(horizontal: 15),
-        decoration: BoxDecoration(color: on ? (soft ? t.box : t.accent) : t.tile, borderRadius: BorderRadius.circular(height)),
-        child: Row(mainAxisSize: MainAxisSize.min, spacing: 7, children: [
-          if (icon != null) Glyph(icon!, size: 16, color: ink),
-          Text(label, style: t.t1.copyWith(fontSize: 14, color: ink, fontWeight: on ? FontWeight.w600 : FontWeight.w500)),
-        ]),
+      child: Padding(
+        padding: EdgeInsets.symmetric(vertical: room),
+        child: AnimatedContainer(
+          duration: t.quick,
+          constraints: BoxConstraints(minHeight: height),
+          padding: const EdgeInsets.symmetric(horizontal: 15),
+          decoration: BoxDecoration(color: on ? (soft ? t.box : t.accent) : t.tile, borderRadius: BorderRadius.circular(height)),
+          child: Row(mainAxisSize: MainAxisSize.min, spacing: 7, children: [
+            if (icon != null) Glyph(icon!, size: 16, color: ink),
+            Text(label, style: t.t1.copyWith(fontSize: 14, color: ink, fontWeight: on ? FontWeight.w600 : FontWeight.w500)),
+          ]),
+        ),
       ),
     );
   }
@@ -750,10 +757,10 @@ Widget choices(List<String> names, String on, void Function(String) tap, {double
       height: 44,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
-        padding: EdgeInsets.symmetric(horizontal: pad, vertical: 3.5),
+        padding: EdgeInsets.symmetric(horizontal: pad),
         itemCount: names.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (_, i) => Choice(names[i], on: names[i] == on, onTap: () => tap(names[i])),
+        itemBuilder: (_, i) => Choice(names[i], on: names[i] == on, onTap: () => tap(names[i]), room: 3.5),
       ),
     );
 
@@ -790,14 +797,18 @@ class Big extends StatelessWidget {
 }
 
 class Flip extends StatelessWidget {
-  const Flip(this.on, this.onTap, {super.key});
+  const Flip(this.on, this.onTap, {super.key, this.label});
   final bool on;
+
+  /// What it switches, for whoever does not see it. Without one, what it stands in says it.
+  final String? label;
   final VoidCallback? onTap;
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
-    return GestureDetector(
+    final seen = GestureDetector(
       onTap: onTap,
+      excludeFromSemantics: true,
       child: AnimatedContainer(
         duration: t.quick,
         width: 46,
@@ -807,6 +818,7 @@ class Flip extends StatelessWidget {
         child: AnimatedAlign(duration: t.quick, curve: Tone.ease, alignment: on ? Alignment.centerRight : Alignment.centerLeft, child: Container(width: 21, height: 21, decoration: BoxDecoration(color: on ? t.onAccent : t.faint, shape: BoxShape.circle))),
       ),
     );
+    return label == null ? seen : Semantics(toggled: on, label: label, onTap: onTap, child: seen);
   }
 }
 
@@ -1149,3 +1161,69 @@ Future<bool> sure(BuildContext context, String title, String note, String yes, {
     true;
 
 Route<T> page<T>(Widget child) => MaterialPageRoute(builder: (_) => child);
+
+/// What is moved under the finger, taken hold of as soon as it is touched: the sheet it is
+/// in does not scroll instead. It tells where the finger is, and when it is lifted.
+class Grab extends StatefulWidget {
+  const Grab({super.key, required this.down, required this.move, required this.end, this.twice, required this.child});
+  final void Function(Offset at) down, end;
+  final void Function(Offset at, Offset by) move;
+  final VoidCallback? twice;
+  final Widget child;
+  @override
+  State<Grab> createState() => _GrabState();
+}
+
+class _AtOnce extends PanGestureRecognizer {
+  @override
+  void addAllowedPointer(PointerDownEvent event) {
+    super.addAllowedPointer(event);
+    resolve(GestureDisposition.accepted);
+  }
+}
+
+class _GrabState extends State<Grab> {
+  Offset at = Offset.zero;
+  double gone = 0;
+  DateTime? tapped;
+
+  @override
+  Widget build(BuildContext context) => RawGestureDetector(
+        behavior: HitTestBehavior.opaque,
+        gestures: {
+          _AtOnce: GestureRecognizerFactoryWithHandlers<_AtOnce>(_AtOnce.new, (r) => r
+            ..dragStartBehavior = DragStartBehavior.down
+            ..gestureSettings = const DeviceGestureSettings(touchSlop: 1)
+            ..onStart = (d) {
+              gone = 0;
+              widget.down(at = d.localPosition);
+            }
+            ..onUpdate = (d) {
+              gone += d.delta.distance;
+              widget.move(at = d.localPosition, d.delta);
+            }
+            ..onEnd = (_) {
+              widget.end(at);
+              final now = DateTime.now(), tap = gone < 8;
+              if (tap && tapped != null && now.difference(tapped!).inMilliseconds < 320) {
+                tapped = null;
+                widget.twice?.call();
+              } else {
+                tapped = tap ? now : null;
+              }
+            }),
+        },
+        child: widget.child,
+      );
+}
+
+/// Controls that are pulled in one direction inside something that scrolls in the other: a
+/// short pull is enough.
+class Pulled extends GestureDetector {
+  Pulled({super.key, super.behavior, super.onHorizontalDragStart, super.onHorizontalDragUpdate, super.onHorizontalDragEnd, super.onHorizontalDragCancel, super.onTapDown, super.onTapUp, super.child});
+  @override
+  Widget build(BuildContext context) => MediaQuery(
+        data: MediaQuery.of(context).copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: 4)),
+        child: Builder(builder: (c) => super.build(c)),
+      );
+}
