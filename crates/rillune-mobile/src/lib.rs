@@ -5,6 +5,7 @@
 //! Calls that reach the network block, so the app makes them off its own drawing
 //! thread. `rl_wait` blocks until something changed and answers with what plays.
 
+mod more;
 mod player;
 
 use player::Player;
@@ -33,6 +34,17 @@ pub fn start(dir: &str) -> Value {
         let _ = PLAYER.set(p);
         json!(true)
     }))
+}
+
+/// Something has moved that nobody waits for: whoever waits is told.
+fn woken() {
+    with(|p| p.raise());
+}
+/// Work on the player that runs.
+fn with(work: impl FnOnce(&player::Inner)) {
+    if let Some(p) = PLAYER.get() {
+        work(&p.0);
+    }
 }
 
 pub fn call(text: &str) -> Value {

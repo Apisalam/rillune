@@ -1,0 +1,439 @@
+import 'dart:async';
+
+import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
+
+import 'app_state.dart';
+import 'pages.dart';
+import 'parts.dart';
+import 'saving.dart';
+import 'tone.dart';
+
+/// Which song is on and whether it plays. Rows listen to this, and not to the clock.
+final current = () {
+  final v = ValueNotifier<(String, bool)>(('', false));
+  App.it.playing.addListener(() => v.value = (App.it.playing.track?.id ?? '', App.it.playing.playing));
+  return v;
+}();
+
+/// A song in a list: press to play, hold for several, swipe to queue it.
+class SongRow extends StatelessWidget {
+  const SongRow(this.track, {super.key, required this.onTap, this.number, this.end, this.note, this.ticked, this.onHold, this.list, this.covers = true, this.swipe = true, this.size = 52});
+  final Track track;
+  final VoidCallback onTap;
+  final VoidCallback? onHold;
+  final int? number;
+  final Widget? end;
+  final String? note;
+  final bool? ticked;
+
+  /// The playlist it stands in, and where, so that it can be taken out of it.
+  final (int, int, VoidCallback)? list;
+  final bool covers, swipe;
+  final double size;
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    final row = ValueListenableBuilder(
+      valueListenable: current,
+      builder: (context, now, _) {
+        final on = now.$1 == track.id && track.id.isNotEmpty;
+        final gap = 8.0 * t.density.clamp(.6, 1.5);
+        return AnimatedContainer(
+          duration: t.quick,
+          color: ticked == true ? t.box.withValues(alpha: .75) : t.box.withValues(alpha: 0),
+          padding: EdgeInsets.fromLTRB(16, gap, 2, gap),
+          child: Row(children: [
+            if (ticked != null)
+              Padding(
+                padding: const EdgeInsets.only(right: 13),
+                child: AnimatedContainer(
+                  duration: t.quick,
+                  width: 27,
+                  height: 27,
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(shape: BoxShape.circle, color: ticked! ? t.accent : t.accent.withValues(alpha: 0), border: ticked! ? null : Border.all(color: t.high, width: 2)),
+                  child: ticked! ? Glyph('check', size: 16, color: t.onAccent) : null,
+                ),
+              ),
+            if (number != null) SizedBox(width: 34, child: on ? Align(alignment: Alignment.centerLeft, child: Bars(on: now.$2)) : Text('$number', style: t.t2.merge(t.digits))),
+            if (covers) ...[
+              Stack(children: [
+                Cover(track.art, size: size),
+                if (on && number == null) Positioned.fill(child: Container(alignment: Alignment.center, decoration: BoxDecoration(color: const Color(0x99000000), borderRadius: t.r(12)), child: Bars(on: now.$2, color: Colors.white))),
+              ]),
+              const SizedBox(width: 13),
+            ],
+            Expanded(
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 1, children: [
+                Text(track.title.isEmpty ? 'Untitled' : track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(color: on ? t.lit : null)),
+                Row(spacing: 5, children: [
+                  if (track.local) Glyph('downloaded', size: 13, color: t.lit),
+                  if (track.liked && note == null) Glyph('liked', size: 12, color: t.lit),
+                  Flexible(child: Text(note ?? (track.artist.isEmpty ? 'Unknown artist' : track.artist), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
+                ]),
+              ]),
+            ),
+            end ?? Tap('more', 'More', () => songMenu(context, track, list: list), size: 20, color: t.muted),
+          ]),
+        );
+      },
+    );
+    final pressed = Press(onTap: onTap, onHold: onHold ?? () => songMenu(context, track, list: list), small: .985, child: row);
+    if (!swipe || ticked != null) return pressed;
+    return Dismissible(
+      key: ValueKey('swipe ${track.id} $number ${list?.$2}'),
+      direction: DismissDirection.startToEnd,
+      dismissThresholds: const {DismissDirection.startToEnd: .28},
+      movementDuration: const Duration(milliseconds: 160),
+      confirmDismiss: (_) async {
+        HapticFeedback.lightImpact();
+        unawaited(queueNext([track]));
+        return false;
+      },
+      background: Container(
+        color: t.box,
+        padding: const EdgeInsets.only(left: 24),
+        alignment: Alignment.centerLeft,
+        child: Row(spacing: 10, children: [Glyph('next', color: t.onBox), Text('Play next', style: t.t1.copyWith(color: t.onBox))]),
+      ),
+      child: pressed,
+    );
+  }
+}
+
+Future<void> queueNext(List<Track> list) async {
+  if (await App.it.act('queue_next', {'tracks': list}) != null) App.it.say(list.length == 1 ? '${list.first.title} plays next' : '${plural(list.length, 'song')} play next');
+}
+
+Future<void> queueLast(List<Track> list) async {
+  if (await App.it.act('queue_add', {'tracks': list}) != null) App.it.say(list.length == 1 ? 'Added to the queue' : '${plural(list.length, 'song')} added to the queue');
+}
+
+Future<void> startRadio(Track t) async {
+  App.it.say('Looking for songs like it…');
+  final list = await App.it.act('radio', {'track': t});
+  if (list != null) await App.it.play(tracksOf(list));
+}
+
+class _Quick extends StatelessWidget {
+  const _Quick(this.icon, this.label, this.onTap, {this.on = false});
+  final String icon, label;
+  final bool on;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    final ink = on ? t.onBox : t.text;
+    return Expanded(
+      child: Press(
+        label: label,
+        onTap: () {
+          Navigator.pop(context);
+          onTap();
+        },
+        child: Container(
+          height: 80,
+          decoration: BoxDecoration(color: on ? t.box : t.tile, borderRadius: t.r(22)),
+          child: Column(mainAxisAlignment: MainAxisAlignment.center, spacing: 7, children: [
+            Glyph(icon, size: 24, color: ink),
+            Text(label, maxLines: 1, textScaler: TextScaler.noScaling, style: t.h3.copyWith(color: ink)),
+          ]),
+        ),
+      ),
+    );
+  }
+}
+
+/// Everything that can be done with a song.
+Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? list, bool mix = false, bool playing = false}) {
+  final at = context;
+  return sheet<void>(
+    context,
+    (c) {
+      final t = c.tone;
+      return SingleChildScrollView(
+        padding: const EdgeInsets.only(bottom: 14),
+        child: Column(mainAxisSize: MainAxisSize.min, children: [
+          SizedBox(
+            height: 186,
+            child: Stack(alignment: Alignment.topCenter, clipBehavior: Clip.none, children: [
+              Positioned(top: 4, width: 106, height: 106, child: Halo(s.art, size: 120, strength: .6)),
+              Column(children: [
+                const SizedBox(height: 4),
+                DecoratedBox(decoration: BoxDecoration(borderRadius: t.r(24), boxShadow: t.shadow(.6)), child: Cover(s.art, size: 106, radius: 24)),
+                const SizedBox(height: 12),
+                Padding(padding: const EdgeInsets.symmetric(horizontal: 24), child: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2)),
+                Padding(
+                  padding: const EdgeInsets.symmetric(horizontal: 24),
+                  child: Text([s.artist, if (s.seconds > 0) clock(s.seconds)].where((x) => x.isNotEmpty).join(', '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2),
+                ),
+              ]),
+            ]),
+          ),
+          Padding(
+            padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
+            child: Row(spacing: 8, children: [
+              _Quick(s.liked ? 'liked' : 'like', s.liked ? 'Liked' : 'Like', () => App.it.like(s), on: s.liked),
+              _Quick('next', 'Next', () => queueNext([s])),
+              _Quick('queue', 'Queue', () => queueLast([s])),
+              if (!s.local) _Quick('download', 'Download', () => saveSheet(at, s)),
+            ]),
+          ),
+          Act('new-playlist', 'Add to a playlist', () => addSheet(at, [s])),
+          if (!s.local && App.it.settings['offline'] != true) Act('radio', 'Start radio', () => startRadio(s)),
+          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(Place.artist(s.artist.split(', ').first))),
+          if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(Place.album(s.album, s.artist))),
+          Act('info', 'Song details', () => details(at, s), note: s.quality),
+          Act('share', 'Share', () => shareSong(s)),
+          if (list != null) ...[
+            Act('trash', 'Remove from this playlist', () async {
+              if (await App.it.act('playlist_drop', {'id': list.$1, 'places': [list.$2]}) == null) return;
+              App.it.changed();
+              App.it.say('Removed', 'Undo', () => undoList(list.$1));
+              list.$3();
+            }),
+          ],
+          if (!playing)
+            Act('thumbs-down', 'Not for me', () async {
+              if (await App.it.act('mix_refuse', {'track': s}) != null) {
+                App.it.say('${s.title} will not be in your mixes');
+                App.it.changed();
+              }
+            }),
+        ]),
+      );
+    },
+  );
+}
+
+Future<void> undoList(int id) async {
+  if (await App.it.act('playlist_undo', {'id': id}) != null) App.it.changed();
+}
+
+void shareSong(Track s) {
+  final link = '${s['location'] ?? ''}';
+  App.it.share(['${s.title}${s.artist.isEmpty ? '' : ' by ${s.artist}'}', if (link.startsWith('https://')) link].join('\n'));
+}
+
+Future<void> details(BuildContext context, Track s) => sheet<void>(context, title: 'Song details', (c) {
+      final t = c.tone;
+      final size = (s['size'] as num? ?? 0) / (1 << 20);
+      return SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(22, 0, 22, 20),
+        child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 12, children: [
+          for (final (name, value) in [
+            ('Title', s.title),
+            ('Artist', s.artist),
+            ('Album', s.album),
+            ('Length', s.seconds > 0 ? clock(s.seconds) : ''),
+            ('Sound', s.quality),
+            ('Plays from', s.place),
+            if (size > 0) ('Size', '${size.toStringAsFixed(1)} MB'),
+            if (s.local) ('File', '${s['location'] ?? ''}'),
+          ])
+            if (value.isNotEmpty) Row(crossAxisAlignment: CrossAxisAlignment.start, children: [SizedBox(width: 104, child: Text(name, style: t.t2)), Expanded(child: SelectableText(value, style: t.t1))]),
+        ]),
+      );
+    });
+
+/// Songs into a playlist.
+Future<void> addSheet(BuildContext context, List<Track> songs) async {
+  final all = await App.it.act('playlists');
+  if (all == null || !context.mounted) return;
+  final lists = mapsOf(all['playlists']);
+  Future<void> add(int id, String name) async {
+    final n = await App.it.act('playlist_add_all', {'id': id, 'tracks': songs});
+    if (n is! int) return;
+    App.it.changed();
+    n == 0 ? App.it.say('Already in $name') : App.it.say(songs.length == 1 ? 'Added to $name' : '${plural(n, 'song')} added to $name', 'Undo', () => undoList(id));
+  }
+
+  await sheet<void>(
+    context,
+    title: songs.length == 1 ? 'Add to a playlist' : 'Add ${plural(songs.length, 'song')} to',
+    (c) => ListView(
+      shrinkWrap: true,
+      padding: const EdgeInsets.only(bottom: 12),
+      children: [
+        Entry('New playlist', lead: const Plate('add', size: 50, on: true), end: const SizedBox(), onTap: () async {
+          Navigator.pop(c);
+          final name = await askName(context, 'New playlist', 'My playlist', button: 'Create');
+          if (name == null) return;
+          final id = await App.it.act('playlist_save', {'name': name});
+          if (id is int) await add(id, name);
+        }),
+        for (final p in lists)
+          Entry('${p['name']}', note: plural((p['count'] as num).toInt(), 'song'), lead: Cover(pictureOf(p), size: 50, icon: 'playlists'), end: const SizedBox(), onTap: () {
+            Navigator.pop(c);
+            add((p['id'] as num).toInt(), '${p['name']}');
+          }),
+      ],
+    ),
+  );
+}
+
+/// The picture a playlist was given, or that of its first song.
+String pictureOf(Map p) {
+  final own = (App.it.phone['pictures'] as Map? ?? const {})['${p['id']}'];
+  return own == null ? '${p['thumbnail'] ?? ''}' : '$own';
+}
+
+/// A row of cards that scrolls sideways.
+class Shelf extends StatelessWidget {
+  const Shelf(this.title, this.cards, {super.key, this.onMore, this.width = 146, this.lines = 1, this.note = ''});
+  final String title, note;
+  final List<Widget> cards;
+  final VoidCallback? onMore;
+  final double width;
+  final int lines;
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    final scale = MediaQuery.textScalerOf(context).scale(100) / 100;
+    return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(16, 0, 6, 4),
+        child: ConstrainedBox(
+          constraints: const BoxConstraints(minHeight: 44),
+          child: Row(children: [
+            Expanded(child: Semantics(header: true, child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2))),
+            if (onMore != null)
+              Press(onTap: onMore, label: 'Show all of $title', child: Padding(padding: const EdgeInsets.all(12), child: Text('Show all', style: t.t2.copyWith(fontWeight: FontWeight.w600))))
+            else if (note.isNotEmpty)
+              Padding(padding: const EdgeInsets.only(right: 10), child: Text(note, style: t.t2)),
+          ]),
+        ),
+      ),
+      SizedBox(
+        height: width + 8 + (20 + 18 * lines) * scale + 2,
+        child: ListView.separated(scrollDirection: Axis.horizontal, physics: const BouncingScrollPhysics(), padding: const EdgeInsets.symmetric(horizontal: 16), itemCount: cards.length, separatorBuilder: (_, _) => const SizedBox(width: 14), itemBuilder: (_, i) => cards[i]),
+      ),
+    ]);
+  }
+}
+
+class CardOf extends StatelessWidget {
+  const CardOf(this.name, this.note, this.picture, this.onTap, {super.key, this.width = 146, this.middle = false, this.onHold, this.lines = 1});
+  final String name, note;
+  final Widget picture;
+  final VoidCallback onTap;
+  final VoidCallback? onHold;
+  final double width;
+  final bool middle;
+  final int lines;
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    return Press(
+      onTap: onTap,
+      onHold: onHold,
+      child: SizedBox(
+        width: width,
+        child: Column(crossAxisAlignment: middle ? CrossAxisAlignment.center : CrossAxisAlignment.start, children: [
+          picture,
+          const SizedBox(height: 8),
+          if (name.isNotEmpty) Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t1.copyWith(fontSize: 14)),
+          if (note.isNotEmpty) Text(note, maxLines: name.isEmpty ? lines + 1 : lines, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t2),
+        ]),
+      ),
+    );
+  }
+}
+
+/// A card of the service: a song plays, anything else opens.
+Widget serviceCard(BuildContext context, Map c, List<Track> songs, {double width = 146}) {
+  final kind = '${c['kind']}', track = (c['track'] as Map?)?.cast<String, dynamic>(), round = kind == 'Artist';
+  return CardOf(
+    '${c['title']}',
+    '${c['subtitle'] ?? ''}'.isEmpty ? kind : '${c['subtitle']}',
+    Cover('${c['thumbnail']}', size: width, radius: 20, round: round, icon: round ? 'artist' : 'note'),
+    () => openCard(context, c, songs),
+    width: width,
+    middle: round,
+    onHold: track == null ? null : () => songMenu(context, track),
+  );
+}
+
+void openCard(BuildContext context, Map c, List<Track> songs) {
+  final track = (c['track'] as Map?)?.cast<String, dynamic>();
+  if (track != null) {
+    final at = songs.indexWhere((t) => t.id == track.id);
+    at >= 0 ? App.it.play(songs, at) : App.it.play([track]);
+  } else {
+    Navigator.of(context).push(page(Place.remote('${c['id']}', '${c['title']}', round: c['kind'] == 'Artist')));
+  }
+}
+
+List<Track> songsOf(Iterable<Map> cards) => tracksOf([for (final c in cards) if (c['track'] != null) c['track']]);
+
+Widget serviceShelf(BuildContext context, Map s) {
+  final cards = mapsOf(s['cards']), songs = songsOf(cards);
+  return Shelf(
+    '${s['title']}',
+    [for (final c in cards) serviceCard(context, c, songs)],
+    onMore: cards.length < 4 ? null : () => Navigator.of(context).push(page(AllCards('${s['title']}', cards))),
+  );
+}
+
+/// A whole shelf, as a grid.
+class AllCards extends StatelessWidget {
+  const AllCards(this.title, this.cards, {super.key});
+  final String title;
+  final List<Map> cards;
+  @override
+  Widget build(BuildContext context) => Sheet(slivers: [
+        one(Head(title)),
+        SliverLayoutBuilder(builder: (context, box) {
+          final n = (box.crossAxisExtent / 190).round().clamp(2, 6);
+          final w = (box.crossAxisExtent - 32 - 14 * (n - 1)) / n;
+          return SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            sliver: SliverGrid.builder(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 14, mainAxisSpacing: 16, mainAxisExtent: w + 52 * MediaQuery.textScalerOf(context).scale(100) / 100),
+              itemCount: cards.length,
+              itemBuilder: (_, i) => serviceCard(context, cards[i], songsOf(cards), width: w),
+            ),
+          );
+        }),
+      ]);
+}
+
+/// Something is asked for, and again when it failed.
+class Asked<T> extends StatefulWidget {
+  const Asked(this.ask, this.build, {super.key, this.waiting = const Waiting(), this.fill = true});
+  final Future<T> Function() ask;
+  final Widget Function(BuildContext, T) build;
+  final Widget waiting;
+  final bool fill;
+  @override
+  State<Asked<T>> createState() => _AskedState<T>();
+}
+
+class _AskedState<T> extends State<Asked<T>> {
+  T? got;
+  String? error;
+  @override
+  void initState() {
+    super.initState();
+    ask();
+  }
+
+  Future<void> ask() async {
+    setState(() => error = null);
+    try {
+      final g = await widget.ask();
+      if (mounted) setState(() => got = g);
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) => got != null
+      ? widget.build(context, got as T)
+      : error != null
+          ? Failed(error!, ask)
+          : widget.waiting;
+}

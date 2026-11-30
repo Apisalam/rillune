@@ -1,208 +1,245 @@
 <div align="center">
 
-<img src="assets/hicolor/256x256/apps/rillune.png" width="96" alt="Rillune logo">
+<img src="assets/hicolor/256x256/apps/rillune.png" width="104" alt="">
 
 # Rillune
 
-**A fast, native music player for Windows, Linux, macOS and Android, written in Rust.**
+### Music, the way you like it.
 
-YouTube Music, your own music server, the Internet Archive, SoundCloud and your own
-files, with synced lyrics, playlists made for you every day, a sound lab and three designs.
+A free, native music player for **Windows, Linux, macOS and Android**.<br>
+YouTube Music, your own server, concerts in FLAC and your own files, in one calm window.
 
-[Download for Windows](https://github.com/Apisalam/rillune/releases/latest) ·
-[Linux](#linux) ·
-[macOS](#macos) ·
-[Android](#android) ·
-[Build from source](#build-from-source)
+[![Release](https://img.shields.io/github/v/release/Apisalam/rillune?style=flat-square&label=release&color=a49fe0&labelColor=16151c)](https://github.com/Apisalam/rillune/releases/latest)
+[![Downloads](https://img.shields.io/github/downloads/Apisalam/rillune/total?style=flat-square&color=a49fe0&labelColor=16151c)](https://github.com/Apisalam/rillune/releases)
+[![Licence](https://img.shields.io/badge/licence-MIT-a49fe0?style=flat-square&labelColor=16151c)](LICENSE)
+[![Made with Rust](https://img.shields.io/badge/made%20with-Rust-a49fe0?style=flat-square&labelColor=16151c&logo=rust&logoColor=white)](#build-it-yourself)
+[![No account, no ads, no tracking](https://img.shields.io/badge/account%2C%20ads%2C%20tracking-none-a49fe0?style=flat-square&labelColor=16151c)](#your-data-stays-yours)
+
+<a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/Windows-Download-7a76c9?style=for-the-badge&labelColor=16151c" alt="Download for Windows" height="38"></a>
+<a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/Android-Download-7a76c9?style=for-the-badge&labelColor=16151c&logo=android&logoColor=white" alt="Download for Android" height="38"></a>
+<a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/Linux-Download-7a76c9?style=for-the-badge&labelColor=16151c&logo=linux&logoColor=white" alt="Download for Linux" height="38"></a>
+<a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/macOS-Download-7a76c9?style=for-the-badge&labelColor=16151c&logo=apple&logoColor=white" alt="Download for macOS" height="38"></a>
+
+<br><br>
+
+<picture>
+  <source media="(prefers-color-scheme: light)" srcset="docs/hero-light.webp">
+  <img src="docs/hero-dark.webp" alt="Rillune's window with Home and the words of the song that plays, and the phone app with its player and Home" width="100%">
+</picture>
+
+<sub>The real apps. The music in the pictures is made up, covers and all.</sub>
 
 </div>
 
----
+<br>
 
-## Why Rillune
+## Why you will like it
 
-- **Native and light.** No browser engine inside. The window is built with
-  [Slint](https://slint.dev) and drawn on the processor: about 30 to 60 MB of memory with
-  every detail on, and less in performance mode, which turns the shadows, washes and motion
-  off. The Classic window needs about 20 MB.
-- **A Home of your own.** What you were in, with where you stopped; six mixes a day from
-  what you play, at the time you play it; what is new to you, what you could not stop
-  playing, what you have not heard for long; new records by your artists. All made on your
-  computer, kept for the day, and yours to save.
-- **Plays from where the music is.** YouTube Music is the default source, with search,
-  Home shelves, artist, album and playlist pages, and radio for autoplay. Navidrome,
-  Jellyfin and other Subsonic servers, the Internet Archive and SoundCloud work too, and
-  your own files, FLAC among them, with exclusive mode on Windows.
-- **Plays the best copy.** A song from a streaming service plays from your own file or
-  your server instead when the same recording is there. New songs in the folders you
-  add come in by themselves.
-- **Downloads.** Any song as it is, or as FLAC, MP3, AAC, Opus or WAV, with your effects
-  and cut where you want it, with its cover, tags and words.
-- **Plays on your other devices.** Televisions and speakers that know DLNA or Google Cast,
-  with your effects and crossfades (experimental).
-- **Lyrics that follow the song.** Synced lyrics from LRCLIB and the services, with a
-  word-by-word sweep, a full-screen lyrics view, and karaoke.
-- **A sound lab.** A 10-band equaliser, speed, pitch, echo, reverb, distortion,
-  crossfade and presets (Slowed + reverb, Nightcore, Bass boost and more), plus
-  volume normalisation.
-- **Make it yours.** Three designs (Rillune, Classic, and Columns with a layout editor),
-  light and dark, one accent everywhere, rows, corners, sizes, a theme gallery and your own
-  saved themes. A mini player that stays over the other windows.
-- **Fits into your desktop.** Discord Rich Presence, Last.fm scrobbling, media keys and
-  global shortcuts, a tray icon, taskbar buttons and a sleep timer.
-- **Updates itself.** Rillune checks this repository's releases twice a day and, on
-  Windows and Android, installs a new version in one click.
+|  |  |
+|---|---|
+| 🌙&nbsp;**It knows your day** | Six mixes every morning, from what you play and when you play it. What you could not stop playing, what you loved and forgot, and songs you have never heard. |
+| ⏯️&nbsp;**It remembers** | Jump back into a playlist, a mix or an album at the very second you left it. |
+| 🎚️&nbsp;**It bends sound** | Equaliser, speed, pitch, reverb, echo, drive. Slowed + reverb in one press, on any song. |
+| 🎤&nbsp;**It sings along** | Words that light up as they are sung, full screen, translated under each line if you like. |
+| 💾&nbsp;**It keeps** | Download any song as it is, or as FLAC or WAV (and MP3, AAC or Opus on a computer), with your effects baked in and cut where you want. |
+| 🪶&nbsp;**It is light** | No browser inside. About 30 to 60 MB of memory on a computer, and a performance mode that needs less. |
+| 🔒&nbsp;**It is yours** | No account, no ads, no telemetry. Your library stays on your device. |
 
-## Install
+<br>
 
-### Windows
+## On your computer
 
-1. Download **`Rillune-Setup-<version>.exe`** from the
-   [latest release](https://github.com/Apisalam/rillune/releases/latest).
-2. Run it. It installs for your user only, so there is no administrator prompt, and it
-   takes a few seconds.
-3. Rillune opens when it is done. It is in the Start Menu from then on.
+<table>
+<tr>
+<td width="50%"><img src="docs/window-mix.webp" alt="A mix made for you today, opened as a playlist"><br><br><b>Mixes, made overnight</b><br>Each one tells you why it exists. Keep the ones you love as playlists; say <i>not for me</i> and they learn.</td>
+<td width="50%"><img src="docs/window-lyrics.webp" alt="Full-screen lyrics with a line lit word by word"><br><br><b>Lyrics worth a whole screen</b><br>Word by word, with bars that follow the music. From LRCLIB and the services, or from your own files.</td>
+</tr>
+<tr>
+<td><img src="docs/window-sound.webp" alt="The Sound Lab with its equaliser, speed dial and effects"><br><br><b>The Sound Lab</b><br>A ten-band curve you draw, a speed dial, reverb, echo and drive with their own ranges, crossfade, and presets you save.</td>
+<td><img src="docs/window-stats.webp" alt="The Stats page with top artists and songs"><br><br><b>Your listening, in numbers</b><br>Plays, hours, top artists and top songs for four weeks, six months or all time. Counted on your computer, for your eyes.</td>
+</tr>
+<tr>
+<td><img src="docs/window-look.webp" alt="Settings, with three designs, themes, accents and corners"><br><br><b>Make it yours</b><br>Light and dark, one accent everywhere, themes, corners, rows and sizes. Three designs: Rillune, <b>Columns</b> that you lay out yourself, and a late-90s <b>Classic</b>.</td>
+<td><img src="docs/window-light-mix.webp" alt="The same window in light mode, in soft peach"><br><br><b>Light mode that is actually soft</b><br>Peach instead of glare, on every page, in every menu.</td>
+</tr>
+</table>
 
-Windows 10 or 11, 64-bit. The download is about 19 MB and the installed app about 70 MB.
+And besides: playlists with undo and suggestions, a queue you can edit, imports from Spotify, Deezer, Apple Music,
+SoundCloud and YouTube Music links, a mini player, exclusive mode on Windows, Discord Rich Presence, Last.fm, media keys
+and global shortcuts, a sleep timer, and playing on televisions and speakers (DLNA and Google Cast, experimental).
 
-Updates arrive by themselves: when a new version is out, Rillune says so, and
-**Settings → About → Install** downloads it, checks it against the SHA-256 published
-with the release, and restarts into the new version. Uninstalling from Windows
-Settings removes the app and keeps your library, in case you come back.
+<br>
 
-### Linux
+## On your phone
 
-From the [latest release](https://github.com/Apisalam/rillune/releases/latest):
+<div align="center">
+<img src="docs/phone.webp" alt="Five screens of the phone app: Home, a mix, the player with the song's own waveform, lyrics, and stats around a moon" width="100%">
+</div>
 
-- **`rillune_<version>_amd64.deb`** for Debian, Ubuntu and Mint: `sudo apt install ./rillune_*_amd64.deb`
-- **`Rillune-<version>-x86_64.AppImage`** for anything else: make it executable and run it.
+<br>
 
-Or build it, for your user only, with no root needed:
+<table>
+<tr>
+<td width="300" align="center"><img src="docs/player.webp" width="270" alt="The phone app moving: Home, the player coming up, and the words lighting up as they are sung"></td>
+<td>
 
-```sh
-git clone https://github.com/Apisalam/rillune && cd rillune
-tools/setup-linux.sh      # build dependencies (asks for sudo once)
-tools/install-linux.sh    # builds Rillune and adds it to your applications
-```
+### The same engine, drawn for a hand
 
-The window is drawn on the processor and needs no graphics driver. Columns needs a working
-Vulkan driver.
+- **The tide.** The song's own waveform is the slider. Pull it, and hear where you land.
+- **One dock.** What plays and where you are, in one floating object. Swipe it for the next song, pull it up for the player.
+- **Covers are objects.** A playlist is a fan of its covers, a mix fills the screen, a record slides out of its sleeve.
+- **The moon.** It sets with the sleep timer, waits with you, and counts your hours.
+- **Space.** Reverb and echo on one pad, beside a speed dial with ticks.
+- **Downloads without extras.** As it is, FLAC or WAV, into `Music/Rillune`, going on in the background.
+- **Outside the app.** Lock screen, notifications, five widgets, two quick tiles, and any playlist link shared to it.
+- **Phones, large text, sideways, tablets.** All of them.
 
-### macOS
+</td>
+</tr>
+</table>
 
-Open **`Rillune-<version>.dmg`** and drag Rillune to Applications. It is not signed by
-Apple, so the first time use right-click → Open. It has been built and started on
-GitHub's machines, and not yet tried by hand on a Mac.
+<div align="center">
+<img src="docs/phone-more.webp" alt="The phone app in light mode, the Sound Lab, and the sleep timer with its moon" width="100%">
+<br><br>
+<img src="docs/widgets.webp" alt="Home-screen widgets: a player with the waveform, a ring, a mix, and a bar" width="100%">
+</div>
 
-### Android
+<br>
 
-Download **`Rillune-<version>.apk`** on the phone and open it (Android asks once to allow
-it). Android 8 or later, 64-bit. The same engine as the desktop: streaming, your files,
-your server, synced lyrics, the equaliser, Smart Shuffle, stats and imports, with
-lock-screen and headset controls. It looks for new versions here and installs them after
-checking their SHA-256.
+## Where the music comes from
 
-On first run Rillune downloads yt-dlp and FFmpeg if they are missing, and verifies their
-checksums. You can point it at your own copies in Settings → Music and services instead.
-
-## Sources
-
-| Source | What works | Sign-in |
+| Source | What you get | Sign-in |
 |---|---|---|
-| **YouTube Music** | Search, Home, artists, albums, playlists, radio, lyrics; Low to Max quality | None |
-| **SoundCloud** | Search and playback | None |
-| **Your music server** | Navidrome, Jellyfin and other Subsonic servers, in the files' own quality, FLAC included | Your own server's |
+| **YouTube Music** | Search, Home, artists, albums, playlists, radio and lyrics | None |
+| **Your music server** | Navidrome, Jellyfin and other Subsonic servers, in the files' own quality | Your own server's |
 | **Internet Archive** | Concerts and public-domain recordings in FLAC | None |
-| **Local files** | MP3, FLAC, WAV, M4A/AAC, OGG and Opus, with embedded covers | None |
-| **Playlist import** | Spotify, Deezer, Apple Music, YouTube Music and SoundCloud links; M3U, PLS, XSPF, CSV and JSON files | None for public playlists |
+| **SoundCloud** | Search and playback, on the computer | None |
+| **Your own files** | MP3, FLAC, WAV, M4A, OGG and Opus. Folders you add are looked through by themselves | None |
+| **Playlist links** | Spotify, Deezer, Apple Music and YouTube Music, and SoundCloud on the computer; M3U, PLS, XSPF, CSV and JSON files | None, for public ones |
 
-Streams protected by DRM are refused, never decrypted. Spotify is used for playlists
-only; its audio is never played.
+**The best copy plays.** When a song is also in your files or on your server, that is what you hear.
+Streams protected by DRM are refused, never decrypted. Spotify is read for playlists only; its audio is never played.
 
-## Three designs
+<br>
 
-| Design | For | How |
+## Get it
+
+Everything is on the [latest release](https://github.com/Apisalam/rillune/releases/latest), each file with its SHA-256.
+
+| | File | Good to know |
 |---|---|---|
-| **Rillune** (default) | Everything. Performance mode, for weaker machines, is a switch in its settings | Start Rillune |
-| **Columns** | Your own layout of lists, side by side | Settings → Look → Columns |
-| **Classic** | A compact late-90s style player with an LCD clock, spectrum and playlist editor | Settings → Look → Classic, or `rillune --lite` |
+| **Windows** 10 and 11 | `Rillune-Setup-<version>.exe` | Installs for you alone, no administrator needed, in a few seconds. About 19 MB. |
+| **Android** 8 and later, 64-bit | `Rillune-<version>.apk` | Open it on the phone; Android asks once to allow it. About 32 MB. |
+| **Debian, Ubuntu, Mint** | `rillune_<version>_amd64.deb` | `sudo apt install ./rillune_*_amd64.deb` |
+| **Any other Linux** | `Rillune-<version>-x86_64.AppImage` | Make it executable and run it. |
+| **macOS** | `Rillune-<version>.dmg` | Not signed by Apple: the first time, right-click and choose Open. |
 
-Switching windows carries the queue, the position and the play state across, so the
-music does not stop.
+New versions come to you: Rillune looks here twice a day (you can turn it off) and, on Windows and Android, installs one
+in a press after checking its SHA-256.
 
-## Discord Rich Presence
+On a computer, Rillune fetches yt-dlp and FFmpeg the first time they are needed and checks their checksums, or uses your
+own copies.
 
-Settings → Music and services → Discord. Your profile then shows the song, the artist, the
-cover, a clock running to the end of the song, and a **Listen** button.
+<details>
+<summary><b>What has been tried, and what has not</b></summary>
+<br>
 
-## Your data
+- **Windows** is where Rillune is made and tested most.
+- **Linux** packages are built and started on GitHub's machines, on Ubuntu.
+- **macOS** has been built and started on GitHub's machines, and not yet tried by hand on a Mac.
+- **Android** has been tested on an emulator with Android 15, in many sizes, and not yet on many real phones.
+- **Televisions and speakers** are tested against emulated devices only, so they are called experimental.
 
-Everything stays on your computer: the library, likes, playlists, history, settings and
-the audio cache live in a SQLite database under `%LOCALAPPDATA%\Rillune-GPUI` on Windows
-and `~/.local/share` on Linux. Rillune has no account, no telemetry and no analytics.
-The only network requests go to the music services you use, LRCLIB for lyrics, and
-GitHub for the update check (which can be turned off). While music plays on a television or
-speaker, that device alone fetches it from a small server on your computer, at an address
-nobody can guess.
+Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).
 
-## Build from source
+</details>
+
+<br>
+
+## Your data stays yours
+
+The library, likes, playlists, history, settings and cache live in a database on your device:
+`%LOCALAPPDATA%\Rillune-GPUI` on Windows, `~/.local/share` on Linux, and the app's own storage on Android.
+
+Rillune talks to the music services you use, the lyrics services, and GitHub for updates. Nothing else: no account, no
+telemetry, no analytics. While music plays on a television or speaker, that device alone fetches it from a small server on
+your computer, at an address nobody can guess.
+
+<br>
+
+## Build it yourself
+
+<details>
+<summary><b>Windows, Linux and macOS</b></summary>
+<br>
 
 You need Rust (stable) and, on Linux, the packages `tools/setup-linux.sh` installs.
 
 ```sh
+git clone https://github.com/Apisalam/rillune && cd rillune
 cargo build --release          # target/release/rillune
 cargo test --workspace         # the test suite
+tools/install-linux.sh         # Linux: adds it to your applications, no root needed
 ```
 
-To build the Windows installer, install [Inno Setup 6](https://jrsoftware.org/isinfo.php),
-then run:
+The Windows installer needs [Inno Setup 6](https://jrsoftware.org/isinfo.php): `.\tools\package-windows.ps1`.
+The window is drawn on the processor and needs no graphics driver; Columns needs a working Vulkan driver on Linux.
 
-```powershell
-.\tools\package-windows.ps1    # dist\Rillune-Setup-<version>.exe
-```
+</details>
 
-The phone app needs [Flutter](https://flutter.dev), the Android SDK and NDK 27, and
-`cargo install cargo-ndk`:
+<details>
+<summary><b>Android</b></summary>
+<br>
+
+You need [Flutter](https://flutter.dev), the Android SDK, NDK 27 and `cargo install cargo-ndk`:
 
 ```powershell
 .\tools\build-mobile.ps1     # mobile\build\app\outputs\flutter-apk\app-release.apk
 ```
 
-The installer is built from a size-optimised profile (`cargo build --profile dist`).
+</details>
 
-### Project layout
+<details>
+<summary><b>How it is put together</b></summary>
+<br>
 
 | Path | What it is |
 |---|---|
 | `src/` | The program, and the Columns design, drawn with GPUI and gpui-component |
-| `crates/rillune-core` | The player itself, with no UI: audio engine, library, sources, lyrics, integrations, updates |
+| `crates/rillune-core` | The player itself, with no interface: audio engine, library, sources, lyrics, mixes, downloads, devices, updates |
 | `crates/rillune-slim` | The window, drawn with Slint's software renderer |
-| `crates/rillune-lite` | The Classic window, drawn on the CPU with winit and softbuffer |
+| `crates/rillune-lite` | The Classic window, drawn with winit and softbuffer |
 | `crates/rillune-mobile`, `mobile/` | The phone app: the core behind four C functions, and a Flutter interface |
 | `vendor/` | GPUI and gpui-component with a few fixes; see `vendor/gpui/PATCH.md` |
-| `packaging/` | The Windows installer script and the Linux desktop entry |
-| `tools/` | Build, packaging and measurement scripts |
+| `packaging/`, `tools/` | Installers, notes, build and measurement scripts |
 
-## Releasing
+</details>
+
+<details>
+<summary><b>Releasing</b></summary>
+<br>
 
 1. Raise `version` in `Cargo.toml`.
 2. Run `.\tools\package-windows.ps1`.
-3. Run `.\tools\publish-github.ps1 -Release`. It publishes the code, creates the tag and
-   the GitHub release, and uploads the installer with its `.sha256`.
+3. Run `.\tools\publish-github.ps1 -Release`. It tests, publishes the code, makes the tag and the release, and uploads
+   the installer with its `.sha256`.
 
-Installed copies find the release within twelve hours, or straight away with
-**Settings → About → Check now**.
+Installed copies find the release within twelve hours, or straight away with **Settings → About → Check now**.
 
-## Credits
+</details>
 
-- Built with [GPUI](https://www.gpui.rs/) and
-  [gpui-component](https://github.com/longbridge/gpui-component),
-  [Slint](https://slint.dev) (royalty-free licence),
-  [rodio](https://github.com/RustAudio/rodio) and
-  [Symphonia](https://github.com/pdeljanov/Symphonia).
-- The [Inter](https://rsms.me/inter/) typeface is under the SIL Open Font Licence.
-- Notices of the open-source work in Rillune: [packaging/third-party.txt](packaging/third-party.txt).
+<br>
 
-## Licence
+## Thanks
 
-MIT. See [LICENSE](LICENSE).
+[Slint](https://slint.dev) (royalty-free licence), [GPUI](https://www.gpui.rs/) and
+[gpui-component](https://github.com/longbridge/gpui-component), [Flutter](https://flutter.dev),
+[rodio](https://github.com/RustAudio/rodio) and [Symphonia](https://github.com/pdeljanov/Symphonia), and the
+[Inter](https://rsms.me/inter/) typeface (SIL Open Font Licence).
+All notices: [packaging/third-party.txt](packaging/third-party.txt).
+
+<div align="center">
+<br>
+<sub>MIT licence · made by <a href="https://github.com/Apisalam">Apisalam</a></sub>
+<br><br>
+</div>

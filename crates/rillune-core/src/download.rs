@@ -467,6 +467,10 @@ fn newest(dir: &Path, before: &HashSet<String>, stem: &str, id: &str) -> Option<
 /// Read the finished file the way an imported file is read, keep its play
 /// counts, and put its cover art in the cover cache.
 pub(crate) fn index_track(path: &Path, database: &Path, covers: &Path) -> Result<model::Track> {
+    // Two that finish at the same moment take turns: one that found the library busy
+    // would not be in it.
+    static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let canonical = path.canonicalize()?;
     let mut track = model::Track::local(&canonical)?;
     let store = Store::open(database)?;

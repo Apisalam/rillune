@@ -1,40 +1,126 @@
+import 'dart:async';
+
 import 'package:audio_service/audio_service.dart';
-import 'package:material_ui/material_ui.dart';
 import 'package:flutter/services.dart';
+import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_state.dart';
-import 'playing.dart';
-import 'screens.dart';
-import 'widgets.dart';
+import 'find.dart';
+import 'home.dart';
+import 'imports.dart';
+import 'library.dart';
+import 'lyrics.dart';
+import 'pages.dart';
+import 'parts.dart';
+import 'player.dart';
+import 'saving.dart';
+import 'settings.dart';
+import 'sound.dart';
+import 'tone.dart';
+import 'welcome.dart';
 
-void main() async {
+Future<void> main() async {
   WidgetsFlutterBinding.ensureInitialized();
-  SystemChrome.setSystemUIOverlayStyle(const SystemUiOverlayStyle(statusBarColor: Colors.transparent, systemNavigationBarColor: Tone.ground, statusBarIconBrightness: Brightness.light));
-  // Covers are decoded at the size they are drawn; this many of them is plenty.
-  PaintingBinding.instance.imageCache
-    ..maximumSizeBytes = 24 << 20
-    ..maximumSize = 200;
+  // Decoded covers do not pile up: what is on the screen, and a little around it.
+  PaintingBinding.instance.imageCache.maximumSizeBytes = 48 << 20;
+  PaintingBinding.instance.imageCache.maximumSize = 260;
+  SystemChrome.setEnabledSystemUIMode(SystemUiMode.edgeToEdge);
   String? failed;
   try {
+    App.it.look(PlatformDispatcherBrightness.now);
     final dir = await getApplicationSupportDirectory();
     await App.it.start('${dir.path}/rillune');
+    version = '${((await App.it.here('version')) ?? '')}';
     await AudioService.init(
       builder: Controls.new,
-      config: const AudioServiceConfig(androidNotificationChannelId: 'app.rillune.player.playing', androidNotificationChannelName: 'Playing', androidStopForegroundOnPause: true),
+      config: const AudioServiceConfig(androidNotificationChannelId: 'app.rillune.player.playing', androidNotificationChannelName: 'Playing', androidNotificationIcon: 'drawable/ic_rillune', androidStopForegroundOnPause: true),
     );
+    Now.it;
   } catch (e) {
     failed = '$e';
   }
-  runApp(MaterialApp(
-    title: 'Rillune',
-    theme: theme(),
-    debugShowCheckedModeBanner: false,
-    home: failed == null ? const Shell() : Scaffold(body: Nothing(Icons.error_outline, 'Rillune could not start', failed)),
-  ));
+  runApp(Rillune(failed: failed));
 }
 
-/// The three places, each with its own way back, under what plays.
+class PlatformDispatcherBrightness {
+  static Brightness get now => WidgetsBinding.instance.platformDispatcher.platformBrightness;
+}
+
+class Rillune extends StatefulWidget {
+  const Rillune({super.key, this.failed, this.home});
+  final String? failed;
+  final Widget? home;
+  @override
+  State<Rillune> createState() => _RilluneState();
+}
+
+class _RilluneState extends State<Rillune> with WidgetsBindingObserver {
+  @override
+  void initState() {
+    super.initState();
+    WidgetsBinding.instance.addObserver(this);
+    didChangeAccessibilityFeatures();
+    App.it.look(PlatformDispatcherBrightness.now);
+  }
+
+  @override
+  void dispose() {
+    WidgetsBinding.instance.removeObserver(this);
+    super.dispose();
+  }
+
+  @override
+  void didChangePlatformBrightness() => App.it.look(PlatformDispatcherBrightness.now);
+  @override
+  void didChangeAccessibilityFeatures() => App.it.noMotion(WidgetsBinding.instance.platformDispatcher.accessibilityFeatures.disableAnimations);
+  @override
+  void didHaveMemoryPressure() => PaintingBinding.instance.imageCache.clear();
+
+  @override
+  Widget build(BuildContext context) => ValueListenableBuilder(
+        valueListenable: App.it.tone,
+        builder: (context, tone, _) {
+          final bars = (tone.light ? SystemUiOverlayStyle.dark : SystemUiOverlayStyle.light).copyWith(statusBarColor: Colors.transparent, systemNavigationBarColor: Colors.transparent, systemNavigationBarContrastEnforced: false, systemNavigationBarIconBrightness: tone.light ? Brightness.dark : Brightness.light);
+          return Look(
+            tone: tone,
+            child: MaterialApp(
+              title: 'Rillune',
+              theme: tone.theme,
+              themeAnimationDuration: tone.moves ? const Duration(milliseconds: 260) : Duration.zero,
+              debugShowCheckedModeBanner: false,
+              builder: (context, child) {
+                final media = MediaQuery.of(context);
+                return AnnotatedRegion(
+                  value: bars,
+                  child: MediaQuery(
+                    data: media.copyWith(textScaler: Sized((media.textScaler.scale(14) / 14 * tone.size).clamp(.8, 1.7))),
+                    child: DefaultTextStyle(style: tone.body, child: child!),
+                  ),
+                );
+              },
+              home: widget.home ?? (widget.failed == null ? const Shell() : Material(color: tone.page, child: Nothing('Rillune could not start', widget.failed!, icon: 'alert'))),
+            ),
+          );
+        },
+      );
+}
+
+/// Small text grows as much as was asked for, and what is large already grows less.
+class Sized extends TextScaler {
+  const Sized(this.by);
+  final double by;
+  @override
+  double scale(double fontSize) => fontSize * (by <= 1 ? by : 1 + (by - 1) * ((36 - fontSize) / 18).clamp(.1, 1));
+  @override
+  double get textScaleFactor => by;
+  @override
+  bool operator ==(Object other) => other is Sized && other.by == by;
+  @override
+  int get hashCode => by.hashCode;
+}
+
+/// The three places, each with its own way back, under the dock.
 class Shell extends StatefulWidget {
   const Shell({super.key});
   @override
@@ -44,6 +130,7 @@ class Shell extends StatefulWidget {
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int tab = 0;
   final keys = [for (var i = 0; i < 3; i++) GlobalKey<NavigatorState>()];
+  final messenger = GlobalKey<ScaffoldMessengerState>();
   final opened = {0};
 
   @override
@@ -55,6 +142,50 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       Navigator.of(context).popUntil((r) => r.isFirst);
       keys[tab].currentState?.push(page(child));
     };
+    App.it.onAsked = asked;
+    WidgetsBinding.instance.addPostFrameCallback((_) => greet());
+  }
+
+  /// The first steps once, and what is new once after an update.
+  Future<void> greet() async {
+    if (!App.it.ready) return;
+    if (App.it.phone['welcomed'] != true) {
+      await Navigator.of(context).push(page<void>(const WelcomeScreen()));
+    } else if (version.isNotEmpty && App.it.phone['seen'] != version) {
+      await App.it.act('phone_set', {'values': {'seen': version}});
+      App.it.phone['seen'] = version;
+      if (mounted) await whatIsNew(context);
+    }
+  }
+
+  /// What was asked for from outside: a shortcut, a widget, a link that was shared.
+  Future<void> asked(String what) async {
+    if (!mounted) return;
+    if (what.startsWith('http')) return App.it.open(ImportScreen(link: what));
+    switch (what) {
+      case 'search':
+        go(1);
+        WidgetsBinding.instance.addPostFrameCallback((_) => keys[1].currentState?.push(page(const SearchScreen(opened: true))));
+      case 'liked':
+        App.it.open(Place.liked());
+      case 'downloads':
+        App.it.open(const DownloadsScreen());
+      case 'player':
+        openPlayer(context);
+      case 'words':
+        openPlayer(context, words: true);
+      case 'mix':
+        final mixes = mapsOf(await App.it.act('mixes', {'offset': DateTime.now().timeZoneOffset.inSeconds}));
+        if (mixes.isNotEmpty) App.it.open(Place.mix(mixes.first.cast<String, dynamic>()));
+      case 'sleep':
+        await Navigator.of(context).push(page<void>(const SleepScreen()));
+      case 'play_liked':
+        final songs = tracksOf(await App.it.act('songs_of', {'kind': 'liked'}));
+        if (songs.isNotEmpty) await App.it.play(songs..shuffle(), 0, ('liked', '', 'Liked Songs', ''));
+      case 'play_mix':
+        final mixes = mapsOf(await App.it.act('mixes', {'offset': DateTime.now().timeZoneOffset.inSeconds}));
+        if (mixes.isNotEmpty) await App.it.play(tracksOf(mixes.first['tracks']), 0, ('mix', '${mixes.first['key']}', '${mixes.first['title']}', ''));
+    }
   }
 
   @override
@@ -70,50 +201,128 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   }
 
   void say() {
-    final text = App.it.message.value;
-    if (text == null || !mounted) return;
+    final m = App.it.message.value;
+    if (m == null || !mounted) return;
     App.it.message.value = null;
+    final bottom = dockRoom(context) - MediaQuery.viewPaddingOf(context).bottom + 4;
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
-      ..showSnackBar(SnackBar(content: Text(text), duration: const Duration(seconds: 3)));
+      ..showSnackBar(SnackBar(
+        content: Text(m.$1),
+        duration: Duration(seconds: m.$2 == null ? 3 : 5),
+        margin: EdgeInsets.fromLTRB(14, 0, 14, bottom),
+        action: m.$2 == null ? null : SnackBarAction(label: m.$2!, onPressed: m.$3!),
+        persist: false,
+      ));
+  }
+
+  void go(int i) {
+    // A second press on the tab you are on goes back to its first page.
+    if (i == tab) keys[i].currentState?.popUntil((r) => r.isFirst);
+    setState(() {
+      opened.add(i);
+      tab = i;
+    });
   }
 
   @override
-  Widget build(BuildContext context) => PopScope(
-        canPop: false,
-        onPopInvokedWithResult: (popped, _) async {
-          if (popped) return;
-          if (await keys[tab].currentState!.maybePop()) return;
-          if (tab != 0) return setState(() => tab = 0);
-          SystemNavigator.pop();
-        },
-        child: Scaffold(
-          body: IndexedStack(index: tab, children: [
-            for (final (i, screen) in const [HomeScreen(), SearchScreen(), LibraryScreen()].indexed)
-              opened.contains(i) ? Navigator(key: keys[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => Scaffold(body: screen))) : const SizedBox(),
-          ]),
-          bottomNavigationBar: Column(mainAxisSize: MainAxisSize.min, children: [
-            const MiniPlayer(),
-            NavigationBar(
-              height: 64,
-              backgroundColor: Tone.ground,
-              indicatorColor: Tone.chosen,
-              selectedIndex: tab,
-              onDestinationSelected: (i) {
-                // A second press on the tab you are on goes back to its first page.
-                if (i == tab) keys[i].currentState?.popUntil((r) => r.isFirst);
-                setState(() {
-                  opened.add(i);
-                  tab = i;
-                });
-              },
-              destinations: const [
-                NavigationDestination(icon: Icon(Icons.home_outlined), selectedIcon: Icon(Icons.home), label: 'Home'),
-                NavigationDestination(icon: Icon(Icons.search), label: 'Search'),
-                NavigationDestination(icon: Icon(Icons.library_music_outlined), selectedIcon: Icon(Icons.library_music), label: 'Your Library'),
-              ],
+  Widget build(BuildContext context) {
+    final t = context.tone, big = wide(context), low = MediaQuery.sizeOf(context).height < 560;
+    final places = IndexedStack(
+      index: tab,
+      children: [
+        for (final (i, screen) in const [HomeScreen(), SearchScreen(), LibraryScreen()].indexed)
+          opened.contains(i) ? TickerMode(enabled: i == tab, child: Navigator(key: keys[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => screen))) : const SizedBox(),
+      ],
+    );
+    return PopScope(
+      canPop: false,
+      onPopInvokedWithResult: (popped, _) async {
+        if (popped) return;
+        if (await keys[tab].currentState!.maybePop()) return;
+        if (tab != 0) return setState(() => tab = 0);
+        SystemNavigator.pop();
+      },
+      child: Scaffold(
+        resizeToAvoidBottomInset: false,
+        backgroundColor: big ? t.ground : t.page,
+        body: Stack(children: [
+          if (!big)
+            Positioned.fill(child: places)
+          else
+            Positioned.fill(
+              child: SafeArea(
+                bottom: false,
+                child: Padding(
+                  padding: const EdgeInsets.fromLTRB(0, 10, 10, 0),
+                  child: Row(children: [
+                    SizedBox(
+                      width: 84,
+                      child: Column(children: [
+                        SizedBox(height: low ? 2 : 8),
+                        if (!low) ...const [Mark(size: 46), SizedBox(height: 22)],
+                        for (final (i, (icon, name)) in Dock.places.indexed)
+                          Press(
+                            label: name,
+                            on: i == tab,
+                            onTap: () => go(i),
+                            child: Padding(
+                              padding: EdgeInsets.only(bottom: low ? 8 : 18),
+                              child: Column(spacing: 4, children: [
+                                AnimatedContainer(duration: t.quick, width: 58, height: 40, alignment: Alignment.center, decoration: BoxDecoration(color: i == tab ? t.box : t.box.withValues(alpha: 0), borderRadius: BorderRadius.circular(20)), child: Glyph(icon, size: 23, color: i == tab ? t.onBox : t.muted)),
+                                if (!low) Text(name, textScaler: TextScaler.noScaling, style: t.h3.copyWith(color: i == tab ? t.onBox : t.muted)),
+                              ]),
+                            ),
+                          ),
+                        if (!low) const Spacer(),
+                        if (!low) Press(label: 'Downloads', onTap: () => App.it.open(const DownloadsScreen()), child: Padding(padding: const EdgeInsets.only(bottom: 130), child: Glyph('downloaded', size: 24, color: t.muted))),
+                      ]),
+                    ),
+                    Expanded(child: ClipRRect(borderRadius: t.r(34), child: MediaQuery.removePadding(context: context, removeTop: true, child: places))),
+                    if (MediaQuery.sizeOf(context).width >= 1080) const _Side(),
+                  ]),
+                ),
+              ),
             ),
-          ]),
-        ),
+          if (MediaQuery.viewInsetsOf(context).bottom < 80) Positioned(left: 0, right: 0, bottom: 0, child: ValueListenableBuilder(valueListenable: App.it.hidden, builder: (_, off, dock) => IgnorePointer(ignoring: off, child: AnimatedSlide(offset: Offset(0, off ? 1.2 : 0), duration: t.calm, curve: Tone.ease, child: dock)), child: Dock(tab: tab, onTab: go))),
+        ]),
+      ),
+    );
+  }
+}
+
+/// On a tablet, what plays stands at the right, as in the window.
+class _Side extends StatelessWidget {
+  const _Side();
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: App.it.playing,
+        builder: (context, _) {
+          final t = context.tone, s = App.it.playing.track;
+          if (s == null) return const SizedBox();
+          return Container(
+            width: 320,
+            margin: const EdgeInsets.only(left: 10, bottom: 112),
+            padding: const EdgeInsets.all(22),
+            decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [t.washPanel, t.washFoot]), borderRadius: t.r(34)),
+            clipBehavior: Clip.antiAlias,
+            child: Column(children: [
+              SizedBox(
+                height: 284,
+                child: Stack(alignment: Alignment.center, clipBehavior: Clip.none, children: [
+                  SizedBox.square(dimension: 276, child: Halo(s.art, size: 270)),
+                  Press(onTap: () => openPlayer(context), label: 'Open the player', child: DecoratedBox(decoration: BoxDecoration(borderRadius: t.r(30), boxShadow: t.shadow()), child: Cover(large(s.art), size: 276, radius: 30))),
+                ]),
+              ),
+              const SizedBox(height: 14),
+              Row(children: [
+                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2), Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)])),
+                Heart(s, size: 24),
+              ]),
+              const SizedBox(height: 6),
+              const Expanded(child: LyricsView(compact: true, size: 20)),
+            ]),
+          );
+        },
       );
 }

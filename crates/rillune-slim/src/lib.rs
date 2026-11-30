@@ -1177,6 +1177,7 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
     let st = app.engine.state();
     devices::look(ui, app, &st);
     home::step(app);
+    import::step(app);
     while let Some(rillune_core::seek::Found { query, tracks: found, more }) = app.seek.next() {
         let lists = ui.global::<Lists>();
         if query != lists.get_query().as_str() {
@@ -1215,7 +1216,7 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
     {
         app.imports = None;
         let note = match result {
-            Ok((added, _, _)) => format!("Added {}.", plural(added, "song")),
+            Ok((_, added, _)) => format!("Added {}.", plural(added, "song")),
             Err(e) => format!("The import stopped: {e}"),
         };
         app.prefs.done_say(ui, &note);

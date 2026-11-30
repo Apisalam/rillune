@@ -76,3 +76,84 @@ lto = "thin"
 inherits = "release"
 lto = "fat"
 
+# Built for size: what draws windows, reads pages and talks to services, where nothing is
+# counted in samples. The sound, the decoders and the pictures stay built for speed. Measured
+# on Windows: a fifth less program, the same memory, the same time for the same work.
+[profile.dist.package]
+rillune = { opt-level = "s" }
+rillune-lite = { opt-level = "s" }
+rillune-slim = { opt-level = "s" }
+rillune-plugins = { opt-level = "s" }
+gpui = { opt-level = "s" }
+gpui-component = { opt-level = "s" }
+gpui-component-assets = { opt-level = "s" }
+blade-graphics = { opt-level = "s" }
+blade-util = { opt-level = "s" }
+naga = { opt-level = "s" }
+resvg = { opt-level = "s" }
+usvg = { opt-level = "s" }
+markdown = { opt-level = "s" }
+html5ever = { opt-level = "s" }
+markup5ever = { opt-level = "s" }
+markup5ever_rcdom = { opt-level = "s" }
+xml5ever = { opt-level = "s" }
+lsp-types = { opt-level = "s" }
+ropey = { opt-level = "s" }
+tree-sitter = { opt-level = "s" }
+tree-sitter-json = { opt-level = "s" }
+regex = { opt-level = "s" }
+regex-automata = { opt-level = "s" }
+regex-syntax = { opt-level = "s" }
+aho-corasick = { opt-level = "s" }
+globset = { opt-level = "s" }
+ignore = { opt-level = "s" }
+rowan = { opt-level = "s" }
+schemars = { opt-level = "s" }
+rust-i18n-support = { opt-level = "s" }
+toml = { opt-level = "s" }
+toml_edit = { opt-level = "s" }
+toml_parser = { opt-level = "s" }
+toml_writer = { opt-level = "s" }
+serde_json = { opt-level = "s" }
+serde_yaml = { opt-level = "s" }
+serde_json_lenient = { opt-level = "s" }
+reqwest = { opt-level = "s" }
+zed-reqwest = { opt-level = "s" }
+hyper = { opt-level = "s" }
+hyper-util = { opt-level = "s" }
+h2 = { opt-level = "s" }
+http = { opt-level = "s" }
+tower = { opt-level = "s" }
+tower-http = { opt-level = "s" }
+rustls = { opt-level = "s" }
+rustls-webpki = { opt-level = "s" }
+tokio = { opt-level = "s" }
+tokio-rustls = { opt-level = "s" }
+async-std = { opt-level = "s" }
+async-io = { opt-level = "s" }
+async-executor = { opt-level = "s" }
+lyon_path = { opt-level = "s" }
+lyon_tessellation = { opt-level = "s" }
+lyon_algorithms = { opt-level = "s" }
+lyon_geom = { opt-level = "s" }
+svgtypes = { opt-level = "s" }
+simplecss = { opt-level = "s" }
+roxmltree = { opt-level = "s" }
+winit = { opt-level = "s" }
+i-slint-backend-winit = { opt-level = "s" }
+souvlaki = { opt-level = "s" }
+rfd = { opt-level = "s" }
+arboard = { opt-level = "s" }
+tray-icon = { opt-level = "s" }
+muda = { opt-level = "s" }
+notify = { opt-level = "s" }
+discord-rich-presence = { opt-level = "s" }
+lofty = { opt-level = "s" }
+tiff = { opt-level = "s" }
+image-webp = { opt-level = "s" }
+codespan-reporting = { opt-level = "s" }
+gpui_http_client = { opt-level = "s" }
+gpui_util = { opt-level = "s" }
+zed-async-tar = { opt-level = "s" }
+windows = { opt-level = "s" }
+

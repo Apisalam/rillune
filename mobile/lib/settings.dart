@@ -4,10 +4,48 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
-import 'collection.dart';
-import 'playing.dart';
-import 'screens.dart';
-import 'widgets.dart';
+import 'home.dart';
+import 'imports.dart';
+import 'parts.dart';
+import 'player.dart';
+import 'saving.dart';
+import 'sound.dart';
+import 'stats.dart';
+import 'tone.dart';
+import 'welcome.dart';
+
+bool on(String key) => App.it.settings[key] == true;
+bool kept(String key) => App.it.phone[key] == true;
+
+/// A page of settings, drawn again when one of them changes.
+class _Page extends StatelessWidget {
+  const _Page(this.title, this.build_, {this.actions = const []});
+  final String title;
+  final List<Widget> Function(BuildContext, Tone) build_;
+  final List<Widget> actions;
+  @override
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: App.it,
+        builder: (context, _) => Sheet(slivers: [
+          one(Padding(padding: const EdgeInsets.only(bottom: 6), child: Head(title, actions: actions))),
+          SliverList.list(children: [for (final (i, w) in build_(context, context.tone).indexed) Arrive(i, child: w)]),
+        ]),
+      );
+}
+
+Widget flag(String key, String title, [String note = '', bool phone = false]) {
+  final v = phone ? kept(key) : on(key);
+  void flip() => phone ? App.it.keep(key, !v) : App.it.set(key, !v);
+  return Semantics(toggled: v, child: Entry(title, note: note, end: Flip(v, flip), onTap: flip));
+}
+
+const gap = SizedBox(height: 12);
+Widget small(BuildContext context, String text) => Padding(padding: const EdgeInsets.fromLTRB(22, 14, 22, 8), child: Text(text, style: context.tone.h3));
+Widget words(BuildContext context, String text) => Padding(padding: const EdgeInsets.fromLTRB(22, 8, 22, 0), child: Text(text, style: context.tone.t2));
+void go(BuildContext context, Widget to) => Navigator.of(context).push(page(to));
+
+/// So that wifi finds Wi-Fi.
+String plainWords(String s) => s.toLowerCase().replaceAll(RegExp(r'[^a-z0-9]'), '');
 
 class SettingsScreen extends StatefulWidget {
   const SettingsScreen({super.key});
@@ -16,12 +54,419 @@ class SettingsScreen extends StatefulWidget {
 }
 
 class _SettingsState extends State<SettingsScreen> {
+  final field = TextEditingController();
+  bool finding = false;
+
+  /// Everything there is, by the words it may be looked for with.
+  static final all = <(String, String, Widget Function())>[
+    ('Colour mode', 'Look, dark, light, theme', () => const LookScreen()),
+    ('Accent', 'Look, colour', () => const LookScreen()),
+    ('Performance mode', 'Look, battery, animations, motion', () => const LookScreen()),
+    ('Corners and rows', 'Look, density, round', () => const LookScreen()),
+    ('Size of everything', 'Look, text, font', () => const LookScreen()),
+    ('Home', 'Order and what is shown', () => const HomeSettings()),
+    ('Crossfade', 'Sound and playing', () => const PlayingSettings()),
+    ('Even loudness', 'Sound and playing, normalise', () => const PlayingSettings()),
+    ('Equaliser', 'Sound Lab, speed, pitch, reverb, echo', () => const PlayingSettings()),
+    ('Keep playing similar songs', 'Autoplay', () => const PlayingSettings()),
+    ('Work offline', 'Sound and playing', () => const PlayingSettings()),
+    ('Lyrics size and typeface', 'Lyrics', () => const LyricsSettings()),
+    ('Translation', 'Lyrics, language', () => const LyricsSettings()),
+    ('Music server', 'Navidrome, Jellyfin, Subsonic', () => const ServicesScreen()),
+    ('Last.fm', 'Scrobble', () => const ServicesScreen()),
+    ('Play the best copy', 'Music and services', () => const ServicesScreen()),
+    ('Music on this phone', 'Files, folders, scan', () => const FilesScreen()),
+    ('Import a playlist', 'Spotify, YouTube, Apple Music, Deezer, file', () => const ImportScreen()),
+    ('Downloads', 'Quality, format, Wi-Fi', () => const StorageScreen()),
+    ('Storage', 'Cache, clear', () => const StorageScreen()),
+    ('Updates', 'About, version', () => const AboutScreen()),
+    ('Open-source licences', 'About', () => const AboutScreen()),
+    ('First steps again', 'Welcome, setup', () => const AboutScreen()),
+    ('Stats', 'What you played', () => const StatsScreen()),
+  ];
+
+  @override
+  Widget build(BuildContext context) {
+    final find = field.text;
+    return _Page(finding ? 'Find a setting' : 'Settings', actions: [Tap('search', 'Find a setting', () => setState(() => finding = !finding))], (context, t) {
+      final s = App.it.settings;
+      if (finding) {
+        final found = [for (final a in all) if (plainWords('${a.$1} ${a.$2}').contains(plainWords(find))) a];
+        return [
+          Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: Field(field, icon: 'search', auto: true, hint: 'Accent, crossfade, Wi-Fi…', onChanged: (_) => setState(() {}))),
+          if (found.isEmpty) const Nothing('Nothing found', 'No setting has these words.', icon: 'search', small: true) else Group([for (final f in found) Entry(f.$1, note: f.$2, onTap: () => go(context, f.$3()))]),
+        ];
+      }
+      final fade = (s['crossfade'] as num? ?? 0).toDouble();
+      final mode = '${s['color_mode']}' == 'Light' ? 'Light' : '${s['color_mode']}' == 'Dark' ? 'Dark' : 'As the phone';
+      return [
+        Press(
+          small: .985,
+          onTap: () => go(context, const AboutScreen()),
+          child: Container(
+            height: 92,
+            margin: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(color: t.box, borderRadius: t.r(30)),
+            clipBehavior: Clip.antiAlias,
+            child: Stack(clipBehavior: Clip.hardEdge, children: [
+              const Positioned(right: -44, top: -50, child: Moon(196, .26)),
+              Positioned.fill(
+                left: 18,
+                child: Row(spacing: 14, children: [
+                  const Mark(size: 54),
+                  Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Rillune', style: t.h2.copyWith(fontSize: 21, color: t.onBox)), Text('Version $version', style: t.t2.copyWith(color: t.onBox.withValues(alpha: .88)))]),
+                ]),
+              ),
+            ]),
+          ),
+        ),
+        gap,
+        Group([
+          Entry('Look', icon: 'palette', note: '$mode, ${'${s['corner_style']}'.toLowerCase()} corners', onTap: () => go(context, const LookScreen())),
+          Entry('Home', icon: 'home', note: 'Order, and what is shown', onTap: () => go(context, const HomeSettings())),
+          Entry('Sound and playing', icon: 'equalizer', note: [fade < .25 ? 'No crossfade' : 'Crossfade ${fade.toStringAsFixed(fade % 1 == 0 ? 0 : 1)} s', if (on('normalize')) 'even loudness'].join(', '), onTap: () => go(context, const PlayingSettings())),
+          Entry('Lyrics', icon: 'lyrics', note: 'Size, typeface, translation', onTap: () => go(context, const LyricsSettings())),
+        ]),
+        gap,
+        Group([
+          Entry('Music and services', icon: 'link', note: 'Music server, Last.fm, best copy', onTap: () => go(context, const ServicesScreen())),
+          Entry('Music on this phone', icon: 'files', note: 'Folders and imports', onTap: () => go(context, const FilesScreen())),
+          Entry('Downloads and storage', icon: 'download', note: kept('wifi_only') ? 'Only over Wi-Fi' : 'Over any network', onTap: () => go(context, const StorageScreen())),
+        ]),
+        gap,
+        Group([
+          Entry('Stats', icon: 'stats', note: 'What you played most', onTap: () => go(context, const StatsScreen())),
+          Entry('About', icon: 'info', note: 'Updates, licences', onTap: () => go(context, const AboutScreen())),
+        ]),
+      ];
+    });
+  }
+}
+
+String version = '';
+
+// ----------------------------------------------------------------------------- look
+
+const accents = ['#5247D1', '#7AA7FF', '#56C5C5', '#6DD58C', '#F5B83D', '#F28B82', '#F48FB1'];
+
+class Preview extends StatelessWidget {
+  const Preview(this.name, this.light, this.on, this.onTap, {super.key});
+  final String name;
+  final bool? light;
+  final bool on;
+  final VoidCallback onTap;
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    final bright = light ?? MediaQuery.platformBrightnessOf(context) == Brightness.light;
+    return Expanded(
+      child: Press(
+        on: on,
+        label: name,
+        onTap: onTap,
+        child: Column(spacing: 9, children: [
+          AnimatedContainer(
+            duration: t.quick,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(borderRadius: t.r(26), border: Border.all(color: on ? t.accent : t.edge, width: 2.5)),
+            child: FutureBuilder(
+              future: App.it.ask('look', {'dark': !bright, 'mode': bright ? 'Light' : 'Dark'}),
+              builder: (context, got) {
+                final m = got.data as Map?;
+                final p = m == null ? t : Tone(m.cast<String, dynamic>());
+                return Container(
+                  height: 142,
+                  padding: const EdgeInsets.fromLTRB(11, 13, 11, 9),
+                  decoration: BoxDecoration(borderRadius: t.r(22), gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [p.wash, p.page], stops: const [0, .62])),
+                  child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+                    Container(height: 9, width: 48, decoration: BoxDecoration(color: p.text, borderRadius: BorderRadius.circular(5))),
+                    const SizedBox(height: 9),
+                    Row(spacing: 5, children: [for (final c in [p.box, p.accent]) Expanded(child: AspectRatio(aspectRatio: 1, child: DecoratedBox(decoration: BoxDecoration(color: c, borderRadius: t.r(9)))))]),
+                    const Spacer(),
+                    Container(
+                      height: 26,
+                      padding: const EdgeInsets.symmetric(horizontal: 4),
+                      decoration: BoxDecoration(gradient: p.barFill, borderRadius: BorderRadius.circular(13), border: Border.all(color: p.edge)),
+                      child: Row(spacing: 5, children: [
+                        Container(width: 18, height: 18, decoration: BoxDecoration(color: p.high, shape: BoxShape.circle)),
+                        Expanded(child: Container(height: 5, decoration: BoxDecoration(color: p.rest, borderRadius: BorderRadius.circular(3)))),
+                        Container(width: 18, height: 18, decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle)),
+                      ]),
+                    ),
+                  ]),
+                );
+              },
+            ),
+          ),
+          Text(name, maxLines: 1, style: t.t1.copyWith(fontSize: 13.5)),
+        ]),
+      ),
+    );
+  }
+}
+
+/// The accent, as dots and as one of one's own.
+class AccentRow extends StatelessWidget {
+  const AccentRow({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone, now = '${App.it.settings['accent']}'.toUpperCase();
+    Color of(String hex) => Color(0xff000000 | (int.tryParse(hex.replaceFirst('#', ''), radix: 16) ?? 0));
+    Widget dot(double size, Color c, bool on, String label, VoidCallback tap, [Widget? child]) => Press(
+          on: on,
+          label: label,
+          haptic: true,
+          onTap: tap,
+          child: AnimatedContainer(
+            duration: t.quick,
+            width: size,
+            height: size,
+            padding: const EdgeInsets.all(4),
+            decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: on ? c : c.withValues(alpha: 0), width: 2.5)),
+            child: Container(decoration: BoxDecoration(color: child == null ? c : null, shape: BoxShape.circle, border: child == null ? null : Border.all(color: t.faint, width: 1.5)), alignment: Alignment.center, child: child),
+          ),
+        );
+    final first = t.light ? const Color(0xffd49c83) : const Color(0xffa49fe0);
+    final own = !accents.contains(now);
+    return LayoutBuilder(builder: (_, box) {
+      final size = ((box.maxWidth - 28) / 8).clamp(34.0, 48.0);
+      return Wrap(spacing: 4, runSpacing: 4, children: [
+      dot(size, now == accents.first ? t.accent : first, now == accents.first, t.light ? 'Peach' : 'Lavender', () => App.it.set('accent', accents.first)),
+      for (final (i, a) in accents.skip(1).indexed) dot(size, of(a), now == a, const ['Blue', 'Teal', 'Green', 'Amber', 'Coral', 'Pink'][i], () => App.it.set('accent', a)),
+      dot(size, own ? t.accent : t.faint, own, 'Your own', () => ownAccent(context), Glyph('add', size: 17, color: t.muted)),
+      ]);
+    });
+  }
+}
+
+Future<void> ownAccent(BuildContext context) async {
+  final start = HSVColor.fromColor(context.tone.accent);
+  var hue = start.hue, sat = start.saturation.clamp(.12, .9);
+  Timer? settle;
+  await sheet<void>(
+    context,
+    title: 'Your own accent',
+    (c) => StatefulBuilder(builder: (c, set) {
+      final t = c.tone, color = HSVColor.fromAHSV(1, hue, sat, .95).toColor();
+      void put() {
+        set(() {});
+        settle?.cancel();
+        settle = Timer(const Duration(milliseconds: 120), () => App.it.set('accent', '#${(color.toARGB32() & 0xffffff).toRadixString(16).padLeft(6, '0').toUpperCase()}'));
+      }
+
+      Widget band(List<Color> colors, double at, void Function(double) to, String label) => Semantics(
+            slider: true,
+            label: label,
+            child: LayoutBuilder(
+              builder: (_, box) => GestureDetector(
+                behavior: HitTestBehavior.opaque,
+                onPanDown: (d) => to((d.localPosition.dx / box.maxWidth).clamp(0, 1)),
+                onPanUpdate: (d) => to((d.localPosition.dx / box.maxWidth).clamp(0, 1)),
+                child: SizedBox(
+                  height: 48,
+                  child: Stack(alignment: Alignment.centerLeft, children: [
+                    Container(height: 26, decoration: BoxDecoration(borderRadius: BorderRadius.circular(13), gradient: LinearGradient(colors: colors))),
+                    Positioned(left: at * (box.maxWidth - 32), child: Container(width: 32, height: 32, decoration: BoxDecoration(color: color, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 3), boxShadow: t.shadow(.4)))),
+                  ]),
+                ),
+              ),
+            ),
+          );
+      return Padding(
+        padding: const EdgeInsets.fromLTRB(22, 4, 22, 20),
+        child: Column(mainAxisSize: MainAxisSize.min, spacing: 10, children: [
+          band([for (var h = 0; h <= 360; h += 30) HSVColor.fromAHSV(1, h.toDouble(), .5, .95).toColor()], hue / 360, (v) {
+            hue = v * 360;
+            put();
+          }, 'Hue'),
+          band([HSVColor.fromAHSV(1, hue, .12, .95).toColor(), HSVColor.fromAHSV(1, hue, .9, .95).toColor()], (sat - .12) / .78, (v) {
+            sat = .12 + v * .78;
+            put();
+          }, 'Strength'),
+          Text('The whole app takes it as you move, and keeps it readable.', style: t.t2),
+        ]),
+      );
+    }),
+  );
+}
+
+class LookScreen extends StatelessWidget {
+  const LookScreen({super.key});
+  @override
+  Widget build(BuildContext context) => _Page('Look', (context, t) {
+        final s = App.it.settings, mode = '${s['color_mode']}';
+        final size = (App.it.phone['text_size'] as num? ?? 1).toDouble();
+        return [
+          Padding(
+            padding: const EdgeInsets.symmetric(horizontal: 16),
+            child: Row(spacing: 12, children: [
+              Preview('Light', true, mode == 'Light', () => App.it.set('color_mode', 'Light')),
+              Preview('Dark', false, mode == 'Dark', () => App.it.set('color_mode', 'Dark')),
+              Preview('As the phone', null, mode != 'Light' && mode != 'Dark', () => App.it.set('color_mode', 'System')),
+            ]),
+          ),
+          gap,
+          const Group([AccentRow()], pad: EdgeInsets.fromLTRB(12, 12, 12, 12)),
+          gap,
+          Group([
+            flag('follow', 'Songs may change the accent', 'The whole app, and never a part of it', true),
+            flag('plain', 'Performance mode', 'No light, shadows or motion', true),
+          ]),
+          gap,
+          Group(pad: const EdgeInsets.fromLTRB(16, 10, 16, 12), [
+            for (final (name, key, options, shown) in const [
+              ('Corners', 'corner_style', ['Sharp', 'Soft', 'Round'], ['Sharp', 'Soft', 'Round']),
+              ('Rows', 'density', ['Compact', 'Comfortable', 'Spacious'], ['Tight', 'Normal', 'Wide']),
+            ])
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 5),
+                child: Row(children: [
+                  SizedBox(width: 84, child: Text(name, style: t.t1)),
+                  Expanded(child: Segments(shown, shown[options.indexOf('${s[key]}').clamp(0, 2)], (v) => App.it.set(key, options[shown.indexOf(v)]))),
+                ]),
+              ),
+            Padding(
+              padding: const EdgeInsets.symmetric(vertical: 5),
+              child: Row(children: [
+                SizedBox(width: 84, child: Text('Size', style: t.t1)),
+                Expanded(child: Segments(const ['Small', 'Normal', 'Large'], size < .95 ? 'Small' : size > 1.05 ? 'Large' : 'Normal', (v) => App.it.keep('text_size', v == 'Small' ? .9 : v == 'Large' ? 1.14 : 1.0))),
+              ]),
+            ),
+          ]),
+        ];
+      });
+}
+
+class HomeSettings extends StatelessWidget {
+  const HomeSettings({super.key});
+  @override
+  Widget build(BuildContext context) => _Page('Home', (context, t) {
+        final order = homeOrder(), hidden = ((App.it.phone['hidden'] as List?) ?? const []).map((e) => '$e').toSet();
+        String name(String k) => homeParts.firstWhere((p) => p.$1 == k).$2;
+        return [
+          words(context, 'Pull them into the order you want. What is switched off is not shown.'),
+          gap,
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 16),
+            decoration: BoxDecoration(color: t.panel, borderRadius: t.r(24)),
+            clipBehavior: Clip.antiAlias,
+            child: ReorderableListView(
+              shrinkWrap: true,
+              physics: const NeverScrollableScrollPhysics(),
+              buildDefaultDragHandles: false,
+              proxyDecorator: (child, _, _) => Material(color: t.raised, borderRadius: t.r(20), child: child),
+              onReorderItem: (from, to) {
+                final next = [...order];
+                next.insert(to, next.removeAt(from));
+                App.it.keep('order', next);
+              },
+              children: [
+                for (final (i, k) in order.indexed)
+                  Entry(
+                    name(k),
+                    key: ValueKey(k),
+                    lead: ReorderableDragStartListener(index: i, child: Semantics(label: 'Move', child: SizedBox(width: 34, height: 44, child: Center(child: Glyph('drag', size: 20, color: t.faint))))),
+                    end: Flip(!hidden.contains(k), () => App.it.keep('hidden', hidden.contains(k) ? [...hidden.where((h) => h != k)] : [...hidden, k])),
+                    onTap: () => App.it.keep('hidden', hidden.contains(k) ? [...hidden.where((h) => h != k)] : [...hidden, k]),
+                  ),
+              ],
+            ),
+          ),
+        ];
+      });
+}
+
+// -------------------------------------------------------------------------- playing
+
+class PlayingSettings extends StatefulWidget {
+  const PlayingSettings({super.key});
+  @override
+  State<PlayingSettings> createState() => _PlayingState();
+}
+
+class _PlayingState extends State<PlayingSettings> {
+  double? fade;
+  @override
+  Widget build(BuildContext context) => _Page('Sound and playing', (context, t) {
+        final v = fade ?? (App.it.settings['crossfade'] as num? ?? 0).toDouble();
+        return [
+          Group([
+            Entry('Sound Lab', icon: 'equalizer', note: 'Equaliser, speed, reverb, presets', onTap: () => soundSheet(context)),
+            Entry('Sleep timer', icon: 'moon', note: App.it.playing.sleep.isEmpty ? 'Off' : App.it.playing.sleep, onTap: () => go(context, const SleepScreen())),
+            Entry('Play on', icon: 'devices', note: 'Bluetooth, televisions, speakers', onTap: () => playOnSheet(context)),
+          ]),
+          gap,
+          Group(pad: const EdgeInsets.fromLTRB(16, 12, 16, 4), [
+            Row(children: [Expanded(child: Text('Crossfade', style: t.t1)), Text(v < .25 ? 'Off' : '${v.toStringAsFixed(1)} s', style: t.t2.merge(t.digits))]),
+            Line(v, low: 0, high: 12, label: 'Crossfade', say: (x) => x < .25 ? 'Off' : '${x.toStringAsFixed(1)} seconds', onChanged: (x) => setState(() => fade = (x * 2).round() / 2), onEnd: (x) async {
+              await App.it.set('crossfade', (x * 2).round() / 2);
+              if (mounted) setState(() => fade = null);
+            }),
+          ]),
+          gap,
+          Group([
+            flag('normalize', 'Even loudness', 'Songs are as loud as each other'),
+            flag('autoplay', 'Keep playing similar songs', 'When the queue ends'),
+            flag('best_copy', 'Play the best copy', 'Your own file or server first'),
+            flag('offline', 'Work offline', 'Only what is on this phone'),
+          ]),
+        ];
+      });
+}
+
+// --------------------------------------------------------------------------- lyrics
+
+class LyricsSettings extends StatelessWidget {
+  const LyricsSettings({super.key});
+  static const languages = [('en', 'English'), ('de', 'Deutsch'), ('hr', 'Hrvatski'), ('bs', 'Bosanski'), ('sr', 'Srpski'), ('sl', 'Slovenščina'), ('es', 'Español'), ('fr', 'Français'), ('it', 'Italiano'), ('pt', 'Português'), ('nl', 'Nederlands'), ('pl', 'Polski'), ('cs', 'Čeština'), ('hu', 'Magyar'), ('tr', 'Türkçe'), ('ru', 'Русский'), ('uk', 'Українська'), ('ar', 'العربية'), ('ja', '日本語'), ('ko', '한국어'), ('zh', '中文')];
+  @override
+  Widget build(BuildContext context) => _Page('Lyrics', (context, t) {
+        final size = (App.it.phone['words_size'] as num? ?? 1).toDouble(), font = '${App.it.phone['words_font'] ?? 'Sans'}';
+        final to = '${App.it.settings['translate_to'] ?? 'en'}';
+        final name = languages.firstWhere((l) => l.$1 == to, orElse: () => (to, to)).$2;
+        return [
+          Container(
+            margin: const EdgeInsets.symmetric(horizontal: 16),
+            padding: const EdgeInsets.all(20),
+            decoration: BoxDecoration(color: t.box, borderRadius: t.r(28)),
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 8, children: [
+              for (final (text, a) in const [('The road goes on without me', .45), ('And every window has a light', 1.0), ('Somebody leaves it on for you', .45)])
+                Text(text, style: t.big(26 * size).copyWith(fontFamily: switch (font) { 'Serif' => 'serif', 'Mono' => 'monospace', _ => 'Inter' }, color: t.onBox.withValues(alpha: a), height: 1.2)),
+            ]),
+          ),
+          gap,
+          Group(pad: const EdgeInsets.fromLTRB(16, 10, 16, 12), [
+            Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(children: [SizedBox(width: 92, child: Text('Size', style: t.t1)), Expanded(child: Segments(const ['Small', 'Normal', 'Large', 'Huge'], size < .9 ? 'Small' : size > 1.3 ? 'Huge' : size > 1.1 ? 'Large' : 'Normal', (v) => App.it.keep('words_size', switch (v) { 'Small' => .82, 'Large' => 1.18, 'Huge' => 1.4, _ => 1.0 })))])),
+            Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(children: [SizedBox(width: 92, child: Text('Typeface', style: t.t1)), Expanded(child: Segments(const ['Sans', 'Serif', 'Mono'], font, (v) => App.it.keep('words_font', v)))])),
+          ]),
+          gap,
+          Group([
+            Semantics(
+                toggled: kept('translated'),
+                child: Entry('Translate', note: 'The translation stands under each line', end: Flip(kept('translated'), () => translate()), onTap: () => translate())),
+            Entry('Into', end: Text(name, style: t.t2.copyWith(color: t.lit, fontWeight: FontWeight.w600)), onTap: () => sheet<void>(context, title: 'Translate into', height: .7, (c) => ListView(children: [for (final l in languages) Act('translate', l.$2, () => App.it.set('translate_to', l.$1), note: l.$1 == to ? 'Now' : '')]))),
+            flag('karaoke_visualizer', 'Bars under the words', 'They follow the music'),
+          ]),
+        ];
+      });
+
+  Future<void> translate() async {
+    final now = kept('translated');
+    await App.it.keep('translated', !now);
+    if (!now) await Now.it.translate();
+  }
+}
+
+// ------------------------------------------------------------------------- services
+
+class ServicesScreen extends StatefulWidget {
+  const ServicesScreen({super.key});
+  @override
+  State<ServicesScreen> createState() => _ServicesState();
+}
+
+class _ServicesState extends State<ServicesScreen> {
   Map accounts = const {};
-  List<Map> storage = const [];
-  Map? update;
-  String looked = '';
-  double? fetching;
-  Timer? again;
 
   @override
   void initState() {
@@ -29,74 +474,23 @@ class _SettingsState extends State<SettingsScreen> {
     read();
   }
 
-  @override
-  void dispose() {
-    again?.cancel();
-    super.dispose();
-  }
-
   Future<void> read() async {
     final all = await App.it.act('accounts');
-    final used = await App.it.act('storage');
-    if (!mounted) return;
-    setState(() {
-      if (all is Map) accounts = all;
-      if (used is List) storage = used.cast<Map>();
-    });
+    if (mounted && all is Map) setState(() => accounts = all);
   }
 
-  /// A form of a few lines; [send] throws what went wrong.
-  Future<void> form(String title, List<String> names, Future<void> Function(List<String>) send, {List<String> start = const [], String? note, bool hidden = true}) async {
-    final fields = [for (final (i, _) in names.indexed) TextEditingController(text: i < start.length ? start[i] : '')];
-    var error = '', busy = false;
-    await showDialog<void>(
-      context: context,
-      builder: (c) => StatefulBuilder(
-        builder: (c, set) => AlertDialog(
-          backgroundColor: Tone.raised,
-          title: Text(title),
-          scrollable: true,
-          content: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.start, spacing: 10, children: [
-            if (note != null) Text(note, style: subStyle),
-            for (final (i, label) in names.indexed)
-              TextField(controller: fields[i], obscureText: hidden && i == names.length - 1, autocorrect: false, enableSuggestions: false, decoration: InputDecoration(labelText: label)),
-            if (error.isNotEmpty) Text(error, style: const TextStyle(color: Color(0xffffb4ab))),
-          ]),
-          actions: [
-            TextButton(onPressed: () => Navigator.pop(c), child: const Text('Cancel')),
-            FilledButton(
-                onPressed: busy
-                    ? null
-                    : () async {
-                        set(() {
-                          busy = true;
-                          error = '';
-                        });
-                        try {
-                          await send([for (final f in fields) f.text.trim()]);
-                          if (c.mounted) Navigator.pop(c);
-                        } catch (e) {
-                          if (c.mounted) {
-                            set(() {
-                              busy = false;
-                              error = '$e';
-                            });
-                          }
-                        }
-                      },
-                child: Text(busy ? 'Connecting' : 'Connect')),
-          ],
-        ),
-      ),
-    );
+  Future<void> out(String what) async {
+    await App.it.act(what);
     await read();
     App.it.changed();
   }
 
-  Future<void> server() => form('Your music server', ['Address', 'Name', 'Password'],
-      (f) => App.it.ask('server', {'server': f[0], 'user': f[1], 'password': f[2]}));
+  Future<void> server() => _form(context, 'Your music server', const [('Address', 'https://music.example.org'), ('Name', ''), ('Password', '')], 'Navidrome, Jellyfin with the Subsonic plugin, Airsonic and others. The password stays on this phone.', (f) => App.it.ask('server', {'server': f[0], 'user': f[1], 'password': f[2]})).then((_) async {
+        await read();
+        App.it.changed();
+      });
 
-  Future<void> lastfm() => form('Last.fm', ['API key', 'Shared secret'], (f) async {
+  Future<void> lastfm() => _form(context, 'Last.fm', const [('API key', ''), ('Shared secret', '')], 'From your own API account at last.fm/api. They stay on this phone.', start: ['${App.it.settings['lastfm_key'] ?? ''}'], (f) async {
         await App.it.ask('set', {
           'values': {'lastfm_key': f[0], 'lastfm_secret': f[1]}
         });
@@ -115,7 +509,219 @@ class _SettingsState extends State<SettingsScreen> {
           if (link.isEmpty && !'${now['note']}'.startsWith('Asking')) throw '${now['note']}';
         }
         throw 'Last.fm did not hear a yes. Try again.';
-      }, note: 'From your own API account at last.fm/api. They stay on this phone.', start: ['${App.it.settings['lastfm_key'] ?? ''}']);
+      }).then((_) => read());
+
+  @override
+  Widget build(BuildContext context) => _Page('Music and services', (context, t) {
+        final server_ = accounts['server'] as Map?, fm = accounts['lastfm'] as Map? ?? const {};
+        Widget button(String label, bool strong, VoidCallback tap) => Choice(label, on: strong, onTap: tap, height: 40);
+        return [
+          Group([
+            Entry('Music server', icon: 'server', note: server_ == null ? 'Navidrome, Jellyfin, Subsonic' : '${server_['user']} on ${server_['server']}', end: button(server_ == null ? 'Sign in' : 'Sign out', server_ == null, server_ == null ? server : () => out('server_out'))),
+            Entry('Last.fm', icon: 'stats', note: fm['user'] == null ? ('${fm['note'] ?? ''}'.isEmpty ? 'Counts what you listen to' : '${fm['note']}') : '${fm['user']}', end: button(fm['user'] == null ? 'Connect' : 'Disconnect', fm['user'] == null, fm['user'] == null ? lastfm : () => out('lastfm_out'))),
+            if (fm['user'] != null) flag('lastfm_scrobble', 'Scrobble', 'Tell Last.fm what plays'),
+          ]),
+          small(context, 'Where music comes from'),
+          Group([
+            const Entry('YouTube Music', icon: 'globe', note: 'Search, pages, mixes, radio', end: SizedBox()),
+            const Entry('Internet Archive', icon: 'audio', note: 'Concerts in FLAC: Search, Archive', end: SizedBox()),
+            const Entry('On this phone', icon: 'phone', note: 'Your files, and what you downloaded', end: SizedBox()),
+            flag('best_copy', 'Play the best copy', 'Your own file first, then your server, then the stream'),
+          ]),
+          gap,
+          Group([
+            Entry('Import a playlist', icon: 'link', note: 'Spotify, YouTube, Apple Music, Deezer', onTap: () => go(context, const ImportScreen())),
+          ]),
+        ];
+      });
+}
+
+Future<void> _form(BuildContext context, String title, List<(String, String)> names, String note, Future<void> Function(List<String>) send, {List<String> start = const []}) async {
+  final fields = [for (var i = 0; i < names.length; i++) TextEditingController(text: i < start.length ? start[i] : '')];
+  var error = '', busy = false;
+  await sheet<void>(
+    context,
+    title: title,
+    (c) => StatefulBuilder(
+      builder: (c, set) => SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+        child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 10, children: [
+          Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text(note, style: c.tone.t2)),
+          for (final (i, n) in names.indexed) Field(fields[i], hint: n.$2.isEmpty ? n.$1 : '${n.$1}: ${n.$2}', hidden: n.$1 == 'Password' || n.$1 == 'Shared secret', auto: i == 0, type: i == 0 && n.$1 == 'Address' ? TextInputType.url : null),
+          if (error.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text(error, style: c.tone.t2.copyWith(color: c.tone.danger))),
+          Big(busy ? 'Connecting' : 'Connect', busy
+              ? null
+              : () async {
+                  set(() {
+                    busy = true;
+                    error = '';
+                  });
+                  try {
+                    await send([for (final f in fields) f.text.trim()]);
+                    if (c.mounted) Navigator.pop(c);
+                  } catch (e) {
+                    if (c.mounted) {
+                      set(() {
+                        busy = false;
+                        error = '$e';
+                      });
+                    }
+                  }
+                }, on: true),
+        ]),
+      ),
+    ),
+  );
+}
+
+// ----------------------------------------------------------------- files on the phone
+
+/// Reads the phone's music folders, or one the listener chooses.
+Future<bool> findMusic([String? folder]) async {
+  if (!await App.it.mayReadMusic()) {
+    App.it.say('Android has not let Rillune read the music on this phone.');
+    return false;
+  }
+  const root = '/storage/emulated/0';
+  final got = await App.it.act('scan', {
+    'paths': folder != null ? [folder] : ['$root/Music', '$root/Download', '$root/Audiobooks', '$root/Recordings']
+  });
+  if (got == null) return false;
+  final n = (got['count'] as num).toInt();
+  App.it.say(n == 0 ? 'No music was found.' : '${plural(n, 'song')} on this phone');
+  App.it.changed();
+  return true;
+}
+
+class FilesScreen extends StatefulWidget {
+  const FilesScreen({super.key});
+  @override
+  State<FilesScreen> createState() => _FilesState();
+}
+
+class _FilesState extends State<FilesScreen> {
+  bool busy = false;
+  int? count;
+  @override
+  void initState() {
+    super.initState();
+    read();
+  }
+
+  Future<void> read() async {
+    final got = await App.it.act('library', {'kind': 'Local'});
+    if (mounted && got is Map) setState(() => count = (got['count'] as num).toInt());
+  }
+
+  Future<void> find([String? folder]) async {
+    setState(() => busy = true);
+    await findMusic(folder);
+    await read();
+    if (mounted) setState(() => busy = false);
+  }
+
+  @override
+  Widget build(BuildContext context) => _Page('Music on this phone', (context, t) {
+        final folders = ((App.it.settings['watched'] as List?) ?? const []).map((e) => '$e').toList();
+        return [
+          if (count != null) Padding(padding: const EdgeInsets.fromLTRB(20, 4, 20, 14), child: Text(plural(count!, 'song'), style: t.big(34))),
+          Group([
+            Entry('Find music', icon: 'search', note: 'Reads Music, Download, Audiobooks and Recordings', end: busy ? const Phases(size: 12, many: 3) : null, onTap: busy ? null : find),
+            Entry('Choose a folder', icon: 'files', note: 'What is in it comes in, and what is added later', onTap: busy
+                ? null
+                : () async {
+                    if (!await App.it.mayReadMusic()) return App.it.say('Android has not let Rillune read the music on this phone.');
+                    final folder = await FilePicker.platform.getDirectoryPath();
+                    if (folder != null) await find(folder);
+                  }),
+            Entry('Import a playlist', icon: 'link', note: 'A link, or an M3U, PLS, XSPF, CSV or JSON file', onTap: () => go(context, const ImportScreen())),
+          ]),
+          if (folders.isNotEmpty) ...[
+            small(context, 'Folders that are looked through'),
+            Group([for (final f in folders) Entry(f.split('/').last, note: f, icon: 'files', end: const SizedBox())]),
+          ],
+        ];
+      });
+}
+
+// -------------------------------------------------------------- downloads and storage
+
+class StorageScreen extends StatefulWidget {
+  const StorageScreen({super.key});
+  @override
+  State<StorageScreen> createState() => _StorageState();
+}
+
+class _StorageState extends State<StorageScreen> {
+  List<Map> used = const [];
+  @override
+  void initState() {
+    super.initState();
+    read();
+  }
+
+  Future<void> read() async {
+    final got = await App.it.act('storage');
+    if (mounted) setState(() => used = mapsOf(got));
+  }
+
+  Future<void> clear(String name) async {
+    final freed = await App.it.act('clear', {'name': name});
+    if (freed != null) App.it.say('$freed cleared');
+    await read();
+  }
+
+  @override
+  Widget build(BuildContext context) => _Page('Downloads and storage', (context, t) {
+        final o = (App.it.phone['download'] as Map? ?? const {}), format = '${o['format'] ?? 'same'}';
+        const shown = {'same': 'As it is', 'flac': 'FLAC', 'wav': 'WAV'};
+        final all = used.fold(0, (a, u) => a + (u['bytes'] as num).toInt());
+        return [
+          Group([
+            Entry('Downloads', icon: 'downloaded', note: 'What is under way and what is here', onTap: () => go(context, const DownloadsScreen())),
+            flag('wifi_only', 'Only over Wi-Fi', 'Downloads wait for it', true),
+            flag('with_sound', 'With my sound', 'The Sound Lab goes into the file', true),
+          ]),
+          gap,
+          Group(pad: const EdgeInsets.fromLTRB(16, 12, 16, 14), [
+            Text('Save as', style: t.t1),
+            const SizedBox(height: 8),
+            Segments(shown.values.toList(), shown[format] ?? 'As it is', (v) => App.it.keep('download', {...o, 'format': shown.entries.firstWhere((e) => e.value == v).key})),
+          ]),
+          small(context, 'What Rillune keeps to be quick'),
+          Group([
+            for (final u in used) Entry('${u['name']}', note: '${u['size']}', end: Choice('Clear', onTap: (u['bytes'] as num) == 0 ? null : () => clear('${u['name']}'), height: 38)),
+            if (all > 0) Entry('Everything that can be cleared', note: 'Downloads and your library stay', end: Choice('Clear', onTap: () => clear(''), height: 38)),
+          ]),
+        ];
+      });
+}
+
+// ---------------------------------------------------------------------------- about
+
+class AboutScreen extends StatefulWidget {
+  const AboutScreen({super.key});
+  @override
+  State<AboutScreen> createState() => _AboutState();
+}
+
+class _AboutState extends State<AboutScreen> {
+  Map? update;
+  String looked = '';
+  double? fetching;
+  Timer? again;
+
+  @override
+  void initState() {
+    super.initState();
+    look();
+  }
+
+  @override
+  void dispose() {
+    again?.cancel();
+    super.dispose();
+  }
 
   Future<void> look() async {
     setState(() => looked = 'Looking…');
@@ -145,137 +751,27 @@ class _SettingsState extends State<SettingsScreen> {
   }
 
   @override
-  Widget build(BuildContext context) => ListenableBuilder(
-        listenable: App.it,
-        builder: (context, _) {
-          Widget head(String t) => Padding(padding: const EdgeInsets.fromLTRB(16, 24, 16, 4), child: Text(t, style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)));
-          Widget flag(String key, String label, [String? note]) => SwitchListTile(
-              value: App.it.settings[key] == true, onChanged: (v) => App.it.set(key, v), title: Text(label, style: titleStyle), subtitle: note == null ? null : Text(note, style: subStyle));
-          Widget go(String label, String? note, VoidCallback tap) => ListTile(
-              title: Text(label, style: titleStyle), subtitle: note == null ? null : Text(note, style: subStyle), trailing: const Icon(Icons.chevron_right, color: Tone.muted), onTap: tap);
-          Widget account(String label, String note, bool on, VoidCallback connect, String out) => ListTile(
-                title: Text(label, style: titleStyle),
-                subtitle: Text(note, style: subStyle),
-                trailing: TextButton(
-                    onPressed: on
-                        ? () async {
-                            await App.it.act(out);
-                            await read();
-                            App.it.changed();
-                          }
-                        : connect,
-                    child: Text(on ? 'Disconnect' : 'Connect')),
-              );
-          final server = accounts['server'] as Map?, fm = accounts['lastfm'] as Map? ?? const {};
-          return Scaffold(
-            appBar: AppBar(backgroundColor: Tone.ground, title: const Text('Settings')),
-            body: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-              head('Playing'),
-              flag('autoplay', 'Keep playing similar songs'),
-              flag('normalize', 'Even loudness'),
-              flag('best_copy', 'Play the best copy', 'Your own files or your server first'),
-              flag('offline', 'Work offline', 'Only what is already on this phone'),
-              go('Sound', 'Equaliser, speed and effects', () => soundSheet(context)),
-              head('Music on this phone'),
-              go('Find music', 'Reads the Music and Download folders', findMusic),
-              go('Choose a folder', null, () async {
-                if (!await App.it.mayReadMusic()) return App.it.say('Android has not let Rillune read the music on this phone.');
-                final folder = await FilePicker.platform.getDirectoryPath();
-                if (folder != null) findMusic(folder);
-              }),
-              go('Import a playlist', 'A link or a playlist file', () => Navigator.push(context, page(const ImportScreen()))),
-              head('Accounts'),
-              account('Your music server', server == null ? 'From Navidrome, Jellyfin or any Subsonic server' : '${server['user']} on ${server['server']}', server != null, this.server, 'server_out'),
-              account('Last.fm', fm['user'] == null ? 'Scrobbles what you listen to' : '${fm['user']}${'${fm['note']}'.isEmpty ? '' : '\n${fm['note']}'}', fm['user'] != null, lastfm, 'lastfm_out'),
-              if (fm['user'] != null) flag('lastfm_scrobble', 'Scrobble'),
-              head('Storage'),
-              for (final (name, size) in [('Everything that can be cleared', ''), for (final s in storage) ('${s['name']}', '${s['size']}')])
-                ListTile(
-                  title: Text(name, style: titleStyle),
-                  subtitle: size.isEmpty ? null : Text(size, style: subStyle),
-                  trailing: TextButton(
-                      onPressed: () async {
-                        final freed = await App.it.act('clear', {'name': size.isEmpty ? '' : name});
-                        if (freed != null) App.it.say('$freed cleared');
-                        read();
-                      },
-                      child: Text(size.isEmpty ? 'Clear all' : 'Clear')),
-                ),
-              head('About'),
-              go('Stats', 'What you played most', () => Navigator.push(context, page(const StatsScreen()))),
-              flag('auto_update', 'Look for updates', 'Asks GitHub twice a day'),
-              ListTile(
-                title: Text(update == null ? 'Check for updates' : 'Update to ${update!['version']}', style: titleStyle),
-                subtitle: fetching != null ? LinearProgressIndicator(value: fetching) : (looked.isEmpty ? null : Text(looked, style: subStyle)),
-                trailing: update == null ? null : FilledButton(onPressed: fetching != null ? null : fetch, child: Text(update!['file'] == true ? 'Install' : 'Open')),
-                onTap: update == null ? look : null,
-              ),
-              ListTile(title: const Text('Rillune', style: titleStyle), subtitle: const Text('A music player by apisalam.\nOpen-source licences', style: subStyle), onTap: () => showLicensePage(context: context, applicationName: 'Rillune')),
-            ]),
-          );
-        },
-      );
-}
-
-class StatsScreen extends StatefulWidget {
-  const StatsScreen({super.key});
-  @override
-  State<StatsScreen> createState() => _StatsState();
-}
-
-class _StatsState extends State<StatsScreen> {
-  String range = '4 weeks';
-  Map? report;
-
-  @override
-  void initState() {
-    super.initState();
-    read();
-  }
-
-  Future<void> read() async {
-    final asked = range;
-    final got = await App.it.act('stats', {'range': asked});
-    if (mounted && asked == range && got is Map) setState(() => report = got);
-  }
-
-  @override
-  Widget build(BuildContext context) {
-    final r = report;
-    final songs = [for (final s in (r?['songs'] as List? ?? const [])) ((s['track'] as Map).cast<String, dynamic>(), (s['plays'] as num).toInt())];
-    final tracks = [for (final s in songs) s.$1];
-    final artists = (r?['artists'] as List? ?? const []).cast<Map>();
-    final minutes = ((r?['seconds'] as num? ?? 0) / 60).round();
-    Widget count(String n, String what) => Expanded(
-          child: Container(
-            padding: const EdgeInsets.all(14),
-            decoration: BoxDecoration(color: Tone.raised, borderRadius: BorderRadius.circular(12)),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(n, style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)), Text(what, style: subStyle)]),
-          ),
-        );
-    return Scaffold(
-      appBar: AppBar(backgroundColor: Tone.ground, title: const Text('Stats')),
-      body: ListView(padding: const EdgeInsets.only(bottom: 24), children: [
-        pills(const ['4 weeks', '6 months', 'All time'], range, (v) {
-          setState(() => range = v);
-          read();
-        }),
-        if (r == null)
-          const Waiting()
-        else if (songs.isEmpty)
-          const Nothing(Icons.bar_chart, 'Nothing played yet', 'What you listen to is counted on this phone only.')
-        else ...[
-          Padding(
-            padding: const EdgeInsets.fromLTRB(16, 16, 16, 0),
-            child: Row(spacing: 8, children: [count('${r['plays']}', 'plays'), count('$minutes', 'minutes'), count('${r['song_count']}', 'songs')]),
-          ),
-          Shelf('Top artists', [
-            for (final a in artists) (art: '${a['thumbnail']}', name: '${a['name']}', sub: plural((a['plays'] as num).toInt(), 'play'), round: true, tap: () => App.it.open(CollectionScreen.lookup('Artist', '${a['name']}'.split(', ').first, '${a['name']}')))
-          ]),
-          const Padding(padding: EdgeInsets.fromLTRB(16, 16, 16, 4), child: Text('Top songs', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
-          for (final (i, s) in songs.indexed) TrackTile({...s.$1, 'artist': [if (s.$1.artist.isNotEmpty) s.$1.artist, plural(s.$2, 'play')].join(' · ')}, tap: () => App.it.play(tracks, i)),
+  Widget build(BuildContext context) => _Page('', (context, t) => [
+        Column(children: [
+          const Stack(alignment: Alignment.center, children: [Moon(230, .86), Mark(size: 84)]),
+          Text('Rillune', style: t.big(40)),
+          Text('Version $version', style: t.body.copyWith(color: t.muted)),
+        ]),
+        const SizedBox(height: 18),
+        Group([
+          Entry(update == null ? 'Updates' : 'Update to ${update!['version']}', icon: 'sync', note: looked, end: fetching != null ? Ring(fetching!, size: 34, width: 4) : update == null ? null : Choice(update!['file'] == true ? 'Install' : 'Open', on: true, onTap: fetch, height: 40), onTap: update == null ? look : null),
+          flag('auto_update', 'Look for updates', 'Asks GitHub twice a day, and nothing else'),
+        ]),
+        if (update != null && '${update!['notes']}'.isNotEmpty) ...[
+          small(context, 'What is in it'),
+          Group(pad: const EdgeInsets.all(18), [Text('${update!['notes']}'.replaceAll('**', '').replaceAll(RegExp(r'^#+ ', multiLine: true), ''), style: t.t2.copyWith(height: 1.45))]),
         ],
-      ]),
-    );
-  }
+        gap,
+        Group([
+          Entry('First steps again', icon: 'spark', onTap: () => Navigator.of(context, rootNavigator: true).push(page(const WelcomeScreen()))),
+          Entry('What is new', icon: 'info', onTap: () => whatIsNew(context)),
+          Entry('Source code', icon: 'globe', note: 'github.com/Apisalam/rillune', onTap: () => App.it.browse('https://github.com/Apisalam/rillune')),
+          Entry('Open-source licences', icon: 'files', onTap: () => showLicensePage(context: context, applicationName: 'Rillune', applicationVersion: version, applicationLegalese: 'A music player by apisalam. MIT licence.')),
+        ]),
+      ]);
 }

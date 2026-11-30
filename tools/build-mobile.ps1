@@ -17,10 +17,11 @@ try {
     # Only the phone being built for: a package with every kind is twice the size.
     Remove-Item -Recurse -Force mobile/android/app/src/main/jniLibs -ErrorAction SilentlyContinue
     $ErrorActionPreference = 'Continue'
-    & cmd /c "cargo ndk -t $Abi -P 26 -o mobile/android/app/src/main/jniLibs build --release -p rillune-mobile"
+    & cmd /c "cargo ndk -t $Abi -P 26 -o mobile/android/app/src/main/jniLibs build --profile dist -p rillune-mobile"
     if ($LASTEXITCODE -ne 0) { throw 'The player core did not build.' }
     Push-Location mobile
-    $kind = if ($Debug) { '--debug' } else { '--release' }
+    # The names only a debugger reads stay here, beside the package.
+    $kind = if ($Debug) { '--debug' } else { '--release --split-debug-info=build/symbols' }
     & cmd /c "flutter build apk $kind --target-platform $target"
     $code = $LASTEXITCODE
     Pop-Location

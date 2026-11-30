@@ -1,5 +1,3 @@
-# Rillune 0.3.0
-
 **A new Rillune.** A new window, playlists made for you every day, downloads, your television and speakers, and an app for Android. On Linux and macOS there are downloads now.
 
 ## New
@@ -11,7 +9,7 @@
 - **Pages of the service**: artists with their albums, albums, playlists, and a search that finds all of them.
 - **Playlists**: search in them and for them, ten songs that would suit them, order by hand, several songs at once, undo, export. Songs are pulled onto a playlist. The queue can be put in order and saved.
 - **Mini player** that stays over the other windows.
-- **Phone app for Android** with the same engine: streaming, your files, your music server, synced lyrics, equaliser, Smart Shuffle, the day's playlists, stats, imports, lock-screen and headset controls.
+- **A phone app for Android**, drawn anew for this release, with the same engine: the day's mixes, streaming, your files and your music server; the song's own waveform as the slider, words lit as they are sung, the Sound Lab, downloads as they are, FLAC or WAV, stats, imports, a sleep timer with a moon, light and dark; five widgets, two quick tiles, lock-screen and headset controls; phones, tablets, large text.
 - **Your music server:** Navidrome, Jellyfin and other Subsonic servers, in the files' own quality.
 - **Internet Archive:** concerts and public-domain recordings in FLAC.
 - **Play the best copy:** a streamed song plays from your own file or your server when the same recording is there. New songs in folders you added come in by themselves.
@@ -45,6 +43,8 @@
 
 - Playing on other devices: when one song runs into the next by itself, the device may go on showing the first one's name.
 - The macOS app was built and started on GitHub's machines, and not yet used by hand on a Mac.
-- Playing on televisions and speakers was tried on emulated ones, and the phone app on an emulator. If something is off on yours, say so in an issue and it goes into 0.3.1.
+- Playing on televisions and speakers was tried on emulated ones, and the phone app on an emulator with Android 15. If something is off on yours, say so in an issue and it goes into 0.3.1.
+- The phone cannot make MP3, AAC or Opus, and SoundCloud works on a computer only.
+- New songs in watched folders come in by themselves in Columns and on the phone; in the window they do from 0.3.1 on.
 - Columns needs a working Vulkan driver on Linux.
 - Songs of Spotify playlists are found on YouTube Music and played from there. Nothing protected is decrypted.

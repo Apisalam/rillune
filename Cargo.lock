@@ -7062,6 +7062,7 @@ dependencies = [
  "sha2 0.10.9",
  "signalsmith-stretch",
  "souvlaki",
+ "symphonia",
  "tray-icon",
  "url",
  "wasapi",
@@ -7089,6 +7090,7 @@ name = "rillune-mobile"
 version = "0.3.0"
 dependencies = [
  "anyhow",
+ "fastrand 2.5.0",
  "jni 0.21.1",
  "ndk-context",
  "rillune-core",

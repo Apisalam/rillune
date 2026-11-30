@@ -18,29 +18,7 @@ pub fn light(settings: &Settings, system_dark: bool) -> bool {
 /// The palette for these settings. Performance mode always wears the main design,
 /// so a saved classic or catalogue skin falls back to its dark ladder here.
 pub fn palette(settings: &Settings, light: bool) -> theme::Palette {
-    let base = theme::live(
-        if light { "Light" } else { "Dark" },
-        &settings.accent,
-        &settings.palette_style,
-        settings.theme_intensity,
-        settings.theme_brightness,
-        settings.tint_background,
-    );
-    // On a light page what is raised is lighter than what it stands on, as paper is.
-    let base = if light {
-        let up = |c: u32, by: f32| theme::blend(c, 0xffffff, by);
-        theme::Palette {
-            background: up(base.background, 0.6),
-            low: up(base.low, 0.72),
-            panel: up(base.panel, 0.78),
-            raised: up(base.raised, 0.3),
-            highest: up(base.highest, 0.12),
-            ..base
-        }
-    } else {
-        base
-    };
-    theme::customise(base, &settings.custom_background, &settings.custom_surface, &settings.custom_text)
+    theme::of(settings, light)
 }
 
 pub fn color(rgb: u32) -> Color {
@@ -61,14 +39,7 @@ pub fn swatches() -> Vec<(&'static str, u32)> {
 
 /// Behind a page, at the panel's two ends, at the bar's two ends.
 fn wash_set(p: &theme::Palette, light: bool, rich: bool) -> [u32; 5] {
-    let washed = |ground: u32, strength: f32| if rich { theme::wash(ground, p.accent_container, strength, p.muted) } else { ground };
-    [
-        theme::wash(p.background, p.accent_container, if light { 0.8 } else { 1. }, p.muted),
-        washed(p.panel, if light { 0.6 } else { 0.75 }),
-        washed(p.panel, 0.06),
-        washed(p.panel, if light { 0.55 } else { 0.7 }),
-        washed(p.panel, 0.06),
-    ]
+    theme::washes(p, light, rich)
 }
 
 /// The wash behind Home, the heads of lists, the panel and the bar: one colour, from the

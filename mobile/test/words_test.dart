@@ -1,8 +1,17 @@
 import 'package:flutter_test/flutter_test.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rillune/app_state.dart';
-import 'package:rillune/playing.dart';
-import 'package:rillune/widgets.dart';
+import 'package:rillune/glyphs.dart';
+import 'package:rillune/lyrics.dart';
+import 'package:rillune/parts.dart';
+import 'package:rillune/player.dart';
+import 'package:rillune/settings.dart';
+import 'package:rillune/sound.dart';
+import 'package:rillune/tone.dart';
+
+Widget app(Widget child) => Look(tone: firstTone, child: MaterialApp(theme: firstTone.theme, home: child));
+
+const song = <String, dynamic>{'id': 'a', 'title': 'A song whose name goes on for longer than any screen', 'artist': 'Somebody', 'codec': 'AAC', 'bitrate': 130};
 
 void main() {
   test('times, counts and qualities read as a listener expects', () {
@@ -25,39 +34,59 @@ void main() {
     expect(p.position, 4);
   });
 
-  testWidgets('the mini player shows the song and hides when there is none', (tester) async {
-    await tester.pumpWidget(MaterialApp(theme: theme(), home: const Scaffold(body: MiniPlayer())));
-    expect(find.byType(IconButton), findsNothing);
-    App.it.playing.take({
-      'track': {'id': 'a', 'title': 'A song', 'artist': 'Somebody'},
-      'duration': 100,
-      'position': 5,
-      'playing': false,
+  test('the words know the line and the word that is sung', () {
+    final w = Words.of({
+      'lines': [[1, 'one two'], [5, 'three']],
+      'words': [[[1, 'one'], [3, 'two']], [[5, 'three']]],
+      'synchronized': true,
+      'offset': 0,
     });
-    await tester.pump();
-    expect(find.text('A song'), findsOneWidget);
-    expect(find.byTooltip('Play'), findsOneWidget);
-    App.it.playing.take({});
-    await tester.pump();
-    expect(find.text('A song'), findsNothing);
+    expect([w.at(0), w.at(1), w.at(4.9), w.at(9)], [-1, 0, 0, 1]);
+    expect(w.sung(0, 2), (0, .5));
+    expect(w.sung(0, 3.1).$1, 1);
+    expect(w.moved(2).at(3), 1, reason: 'shifted words come earlier');
+    expect(Words.of(const {'lines': []}).state, 'none');
   });
 
-  for (final (name, size) in [('a small phone', const Size(320, 568)), ('a phone held sideways', const Size(740, 360)), ('a tablet', const Size(1000, 700))]) {
-    testWidgets('Now Playing fits $name', (tester) async {
-      tester.view.physicalSize = size;
-      tester.view.devicePixelRatio = 1;
-      addTearDown(tester.view.reset);
-      App.it.playing.take({
-        'track': {'id': 'a', 'title': 'A song whose name goes on for longer than any screen', 'artist': 'Somebody', 'codec': 'AAC', 'bitrate': 130},
-        'duration': 100,
-        'position': 5,
-        'playing': false,
+  test('every icon can be drawn', () {
+    for (final g in glyphs.entries) {
+      for (final part in g.value.$2) {
+        final box = pathOf(part.$1).getBounds();
+        expect(box.isFinite && box.longestSide > 0, true, reason: g.key);
+        expect(box.left > -4 && box.top > -4 && box.right < g.value.$1 + 4 && box.bottom < g.value.$1 + 4, true, reason: '${g.key} $box');
+      }
+    }
+  });
+
+  testWidgets('the dock shows the song, and only the places when there is none', (tester) async {
+    await tester.pumpWidget(app(Scaffold(bottomNavigationBar: Dock(tab: 0, onTab: (_) {}))));
+    expect(find.bySemanticsLabel('Play'), findsNothing);
+    App.it.playing.take({'track': {...song, 'title': 'A song'}, 'duration': 100, 'position': 5, 'playing': false});
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('A song'), findsOneWidget);
+    App.it.playing.take({});
+    await tester.pump(const Duration(seconds: 1));
+    expect(find.text('A song'), findsNothing);
+    await tester.pumpWidget(const SizedBox());
+    await tester.pump(const Duration(seconds: 60));
+  });
+
+  for (final (name, size, text) in [('a small phone', const Size(320, 568), 1.0), ('a small phone with large text', const Size(360, 640), 1.4), ('a phone held sideways', const Size(740, 360), 1.0), ('a tablet', const Size(1000, 700), 1.0)]) {
+    for (final (what, page) in [('the player', const PlayerScreen()), ('the words', const LyricsScreen()), ('sleep', const SleepScreen()), ('settings', const SettingsScreen()), ('a page of settings', const StorageScreen()), ('nothing', const Material(child: Nothing('Nothing here', 'And why that is so, in a sentence that is long.', icon: 'note')))]) {
+      testWidgets('$what fits $name', (tester) async {
+        tester.view.physicalSize = size;
+        tester.view.devicePixelRatio = 1;
+        tester.platformDispatcher.textScaleFactorTestValue = text;
+        addTearDown(tester.view.reset);
+        addTearDown(tester.platformDispatcher.clearAllTestValues);
+        App.it.playing.take({'track': song, 'duration': 100, 'position': 5, 'playing': false});
+        await tester.pumpWidget(app(page));
+        await tester.pump(const Duration(seconds: 1));
+        expect(tester.takeException(), isNull);
+        await tester.pumpWidget(const SizedBox());
+        App.it.playing.take({});
+        await tester.pump(const Duration(seconds: 60));
       });
-      await tester.pumpWidget(MaterialApp(theme: theme(), home: PlayingScreen(key: ValueKey(name))));
-      await tester.pump(const Duration(seconds: 1));
-      expect(tester.takeException(), isNull);
-      await tester.pumpWidget(const SizedBox());
-      App.it.playing.take({});
-    });
+    }
   }
 }

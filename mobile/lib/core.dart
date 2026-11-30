@@ -129,7 +129,7 @@ class Core {
   final _states = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get states => _states.stream;
 
-  static const _network = {'search', 'home', 'page', 'radio', 'lyrics', 'import', 'server', 'scan', 'stats', 'update', 'update_get', 'cover', 'storage', 'clear'};
+  static const _network = {'search', 'find', 'around', 'home', 'mixes', 'taste', 'page', 'radio', 'lyrics', 'translate', 'import', 'server', 'scan', 'stats', 'update', 'update_get', 'cover', 'storage', 'clear', 'outline', 'playlist_ideas', 'resume', 'front', 'songs_of', 'groups'};
 
   Future<void> start(String dir) async {
     await Future.wait([_quick.open(), for (final lane in _slow) lane.open()]);

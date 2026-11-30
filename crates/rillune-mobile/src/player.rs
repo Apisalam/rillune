@@ -2,6 +2,7 @@
 //! plays are recorded, the music carries on past the end of the list, the sleep timer
 //! runs, and the queue is saved, whether or not a screen is there to see it.
 
+use crate::more::More;
 use anyhow::{Context, Result, bail};
 use rillune_core::{
     audio::{Command, Engine, State},
@@ -24,18 +25,19 @@ use std::{
     time::{Duration, Instant},
 };
 
-struct Inner {
-    engine: Engine,
-    store: Mutex<Store>,
-    settings: Mutex<Settings>,
+pub(crate) struct Inner {
+    pub(crate) engine: Engine,
+    pub(crate) store: Mutex<Store>,
+    pub(crate) settings: Mutex<Settings>,
     sleep: Mutex<SleepTimer>,
     /// This session's plays and skips, newest first, for the recommendations.
     session: Mutex<Vec<(Track, bool)>>,
-    data: PathBuf,
+    pub(crate) data: PathBuf,
     lastfm: lastfm::Lastfm,
     fm: Mutex<Fm>,
     /// The day's playlists, and who is making them.
-    mixes: Mutex<mixes::Kept>,
+    pub(crate) mixes: Mutex<mixes::Kept>,
+    pub(crate) more: More,
     making: Mutex<()>,
     /// How far the update's download is: bytes so far, and in all.
     fetched: Mutex<(u64, u64)>,
@@ -43,7 +45,7 @@ struct Inner {
     version: Mutex<u64>,
     changed: Condvar,
 }
-pub struct Player(Arc<Inner>);
+pub struct Player(pub(crate) Arc<Inner>);
 
 /// What Last.fm said last.
 #[derive(Default)]
@@ -54,28 +56,28 @@ struct Fm {
     link: String,
 }
 
-fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+pub(crate) fn hold<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
-fn text<'a>(v: &'a Value, key: &str) -> &'a str {
+pub(crate) fn text<'a>(v: &'a Value, key: &str) -> &'a str {
     v[key].as_str().unwrap_or_default()
 }
-fn number(v: &Value, key: &str) -> f64 {
+pub(crate) fn number(v: &Value, key: &str) -> f64 {
     v[key].as_f64().unwrap_or_default()
 }
-fn at(v: &Value, key: &str) -> usize {
+pub(crate) fn at(v: &Value, key: &str) -> usize {
     v[key].as_u64().unwrap_or_default() as usize
 }
-fn tracks(v: &Value) -> Result<Vec<Track>> {
+pub(crate) fn tracks(v: &Value) -> Result<Vec<Track>> {
     serde_json::from_value(v.clone()).context("That is not a list of songs")
 }
 
 impl Inner {
-    fn raise(&self) {
+    pub(crate) fn raise(&self) {
         *hold(&self.version) += 1;
         self.changed.notify_all();
     }
-    fn tools(&self) -> Tools {
+    pub(crate) fn tools(&self) -> Tools {
         Tools::discover("", "")
     }
     fn save_queue(&self, st: &State) {
@@ -111,7 +113,7 @@ impl Inner {
         }
     }
     /// Songs as the library knows them: liked, and with the cover that was found.
-    fn known(&self, list: Vec<Track>) -> Vec<Track> {
+    pub(crate) fn known(&self, list: Vec<Track>) -> Vec<Track> {
         let store = hold(&self.store);
         list.into_iter()
             .map(|mut t| {
@@ -152,12 +154,15 @@ impl Inner {
             "smart": q.shuffle && q.smart,
             "repeat": q.repeat,
             "volume": hold(&self.settings).volume,
+            "elsewhere": self.elsewhere(&st),
+            "under_way": self.under_way(),
+            "continued": q.continued,
             "sleep_left": sleep.remaining(Instant::now()).map(|d| d.as_secs()),
             "sleep_whole": sleep.minutes().map(|m| m * 60),
             "sleep": if sleep.is_set() { sleep.label(Instant::now()) } else { String::new() },
         })
     }
-    fn queue_change(&self, change: impl FnOnce(&mut Queue)) {
+    pub(crate) fn queue_change(&self, change: impl FnOnce(&mut Queue)) {
         let mut q = self.engine.state().queue.as_ref().clone();
         change(&mut q);
         let _ = self.engine.send(Command::Queue(q));
@@ -166,6 +171,12 @@ impl Inner {
 
 impl Player {
     pub fn start(dir: PathBuf) -> Result<Self> {
+        let p = Self::bare(dir)?;
+        p.0.open_transfers();
+        Ok(p)
+    }
+    /// The player without its downloads, which need to know where they go first.
+    pub(crate) fn bare(dir: PathBuf) -> Result<Self> {
         std::fs::create_dir_all(&dir)?;
         // SAFETY: the player starts once, before any thread of its own runs.
         unsafe { std::env::set_var("RILLUNE_DATA_DIR", &dir) };
@@ -184,7 +195,10 @@ impl Player {
             ytm::warm();
         }
         let (settings_key, settings_secret) = (settings.lastfm_key.clone(), settings.lastfm_secret.clone());
+        let more = More::default();
+        *hold(&more.phone) = store.state("phone").unwrap_or_default();
         let inner = Arc::new(Inner {
+            more,
             engine,
             store: Mutex::new(store),
             settings: Mutex::new(settings),
@@ -230,6 +244,7 @@ impl Player {
                 }
                 let _ = hold(&p.store).ingest_all(&list);
                 let index = at(v, "index").min(list.len() - 1);
+                p.played_from(v, &list);
                 done(p.engine.send(Command::Choose(list, index)))
             }
             "toggle" => done(p.engine.send(Command::Toggle)),
@@ -328,14 +343,21 @@ impl Player {
                     kept.extend(store.playlist(id)?);
                 }
                 let mut groups: Vec<(String, String, usize)> = Vec::new();
-                for t in recommend::unique(kept) {
-                    let name = if kind == "Album" { &t.album } else { &t.artist };
+                for t in recommend::unique(recommend::unique_ids(kept)) {
+                    // Whoever else sings on a song is not an artist of their own.
+                    let name = if kind == "Album" { t.album.as_str() } else { t.artist.split(", ").next().unwrap_or_default() };
                     if name.trim().is_empty() || name.eq_ignore_ascii_case("unknown") {
                         continue;
                     }
+                    let art = crate::more::artwork(&t);
                     match groups.iter_mut().find(|(n, ..)| n == name) {
-                        Some(group) => group.2 += 1,
-                        None => groups.push((name.clone(), t.thumbnail.clone(), 1)),
+                        Some(group) => {
+                            group.2 += 1;
+                            if group.1.is_empty() {
+                                group.1 = art;
+                            }
+                        }
+                        None => groups.push((name.to_owned(), art, 1)),
                     }
                 }
                 groups.sort_by_key(|(name, ..)| name.to_lowercase());
@@ -346,7 +368,7 @@ impl Player {
                 let store = hold(&p.store);
                 let mut out = Vec::new();
                 for (id, name, count) in store.playlist_picks()? {
-                    let art = store.playlist_page(id, 0, 8)?.into_iter().map(|t| t.thumbnail).find(|t| !t.is_empty());
+                    let art = store.playlist_page(id, 0, 8)?.iter().map(crate::more::artwork).find(|t| !t.is_empty());
                     out.push(json!({"id": id, "name": name, "count": count, "thumbnail": art.unwrap_or_default()}));
                 }
                 Ok(json!({"playlists": out, "liked": store.count_kind("", "Liked")?}))
@@ -373,7 +395,6 @@ impl Player {
                 Ok(json!(hold(&p.store).add_to_playlist(v["id"].as_i64().unwrap_or_default(), &t)?))
             }
             "playlist_remove" => Ok(json!(hold(&p.store).remove_from_playlist(v["id"].as_i64().unwrap_or_default(), text(v, "track"))?)),
-            "playlist_delete" => done(hold(&p.store).delete_playlist(v["id"].as_i64().unwrap_or_default())),
             // ---- the services
             "search" => {
                 let query = text(v, "query");
@@ -395,17 +416,14 @@ impl Player {
                 found
             }
             "home" => {
-                let history = hold(&p.store).history().unwrap_or_default();
                 let offline = hold(&p.settings).offline;
-                let shelves = if offline { Vec::new() } else { ytm::home(&ticket).unwrap_or_default() };
-                let made = history
-                    .first()
-                    .filter(|_| !offline)
-                    .and_then(|t| ytm::parse_video(&t.id))
-                    .and_then(|id| ytm::radio(&id, &ticket).ok())
-                    .map(|(list, _)| recommend::unique(list))
-                    .unwrap_or_default();
-                Ok(json!({"recent": history.into_iter().take(8).collect::<Vec<_>>(), "made": p.known(made), "shelves": shelves}))
+                let mut shelves = if offline { Vec::new() } else { ytm::home(&ticket)? };
+                shelves.retain(|s| s.cards.len() >= 4);
+                shelves.truncate(6);
+                for s in &mut shelves {
+                    s.cards.truncate(14);
+                }
+                Ok(json!(shelves))
             }
             // The playlists made for today, made if they are not yet. `offset` is how far
             // the phone's clock is from UTC, in seconds.
@@ -423,17 +441,29 @@ impl Player {
                         let store = hold(&p.store);
                         (mixes::Listener::read(&store, &p.data, &blocked, offset), store.radio_pool(1500).unwrap_or_default())
                     };
-                    if !listener.heard.is_empty() {
-                        let made = if online { mixes::build(&listener, &kept, &mixes::Online) } else { mixes::build(&listener, &kept, &mixes::Library(pool)) };
+                    if !listener.heard.is_empty() || !kept.picked.is_empty() {
+                        let mut made = if online { mixes::build(&listener, &kept, &mixes::Online) } else { mixes::build(&listener, &kept, &mixes::Library(pool.clone())) };
+                        // The services did not answer: the library does, and they are asked again later.
+                        if online && made.mixes.iter().all(|m| m.fresh == 0) && !listener.heard.is_empty() {
+                            made = mixes::build(&listener, &kept, &mixes::Library(pool));
+                        }
+                        let mut now = hold(&p.mixes);
+                        // What was refused or picked while they were made stays so.
+                        made.not_songs.clone_from(&now.not_songs);
+                        made.not_artists.clone_from(&now.not_artists);
+                        if made.picked != now.picked {
+                            made.picked.clone_from(&now.picked);
+                            made.day = 0;
+                        }
                         made.save(&p.data);
-                        *hold(&p.mixes) = made;
+                        *now = made;
                     }
                 }
                 let kept = hold(&p.mixes).clone();
                 Ok(json!(
                     kept.shown(local)
                         .into_iter()
-                        .map(|m| json!({"key": m.key, "title": m.title, "why": m.why, "tracks": p.known(m.tracks.clone())}))
+                        .map(|m| json!({"key": m.key, "title": m.title, "why": m.why, "note": m.note, "fresh": m.fresh, "tracks": p.known(m.tracks.clone())}))
                         .collect::<Vec<_>>()
                 ))
             }
@@ -453,8 +483,12 @@ impl Player {
             "lyrics" => {
                 let t: Track = serde_json::from_value(v["track"].clone())?;
                 let source = hold(&p.settings).lyrics_source.clone();
-                let found = lyrics::fetch(&t, &p.data.join("lyrics"), &source, &ticket)?;
-                Ok(json!({"lines": found.lines, "offset": hold(&p.settings).offset_for(&t.id)}))
+                let mut found = lyrics::fetch(&t, &p.data.join("lyrics"), &source, &ticket)?;
+                found.estimate_words(t.duration);
+                Ok(json!({
+                    "lines": found.lines, "words": found.words, "synchronized": found.synchronized, "instrumental": found.instrumental,
+                    "credit": found.credit, "offset": hold(&p.settings).offset_for(&t.id),
+                }))
             }
             "nudge" => {
                 let settings = {
@@ -470,6 +504,10 @@ impl Player {
                 Ok(json!(library::thumbnail(&t, &p.data.join("covers"), &ticket)?.map(|f| f.to_string_lossy().into_owned())))
             }
             "import" => {
+                // Read by a program that Android does not let an app run.
+                if text(v, "link").contains("soundcloud.com") {
+                    bail!("SoundCloud playlists can only be brought in on a computer.");
+                }
                 let list = match text(v, "file") {
                     "" => ("Imported playlist".to_owned(), provider::playlist(&p.tools(), text(v, "link"), &ticket)?),
                     file => imports::playlist_file(std::path::Path::new(file))?,
@@ -527,14 +565,6 @@ impl Player {
                 )?;
                 rillune_core::better::forget();
                 Ok(json!({"added": changed, "failed": failed, "count": hold(&p.store).count_kind("", "Local")?}))
-            }
-            // ---- what was played
-            "stats" => {
-                let r = stats::report(&p.data, text(v, "range"), unix_now());
-                let songs: Vec<Value> = r.songs.iter().map(|(t, n)| json!({"track": t, "plays": n})).collect();
-                let art = |name: &str| r.songs.iter().find(|(t, _)| t.artist.trim() == name).map(|(t, _)| t.thumbnail.clone()).unwrap_or_default();
-                let artists: Vec<Value> = r.artists.iter().map(|(name, n, _)| json!({"name": name, "plays": n, "thumbnail": art(name)})).collect();
-                Ok(json!({"plays": r.plays, "seconds": r.seconds, "songs": songs, "artists": artists, "song_count": r.distinct_songs, "artist_count": r.distinct_artists}))
             }
             // ---- updates
             "update" => {
@@ -640,7 +670,10 @@ impl Player {
                 p.save_queue(&p.engine.state());
                 Ok(json!(true))
             }
-            other => bail!("There is nothing called {other}"),
+            other => match p.more(other, v, &ticket) {
+                Some(answer) => answer,
+                None => bail!("There is nothing called {other}"),
+            },
         };
         p.raise();
         answer
@@ -680,9 +713,13 @@ fn keep(p: &Inner) {
                     lastfm::Due::Scrobble(started) => lastfm::Job::Scrobble(song, started),
                 });
             }
+            if st.playing {
+                p.note_place(&st);
+            }
             if st.playing && st.position >= 1. && played != track.id {
                 played = track.id.clone();
                 p.heard(&track, false);
+                p.came(&track);
                 p.save_queue(&st);
                 let s = hold(&p.settings).clone();
                 if !s.offline && let Some(next) = st.queue.next(true).and_then(|i| st.queue.tracks.get(i)) {
@@ -755,6 +792,8 @@ mod tests {
     #[test]
     fn the_bridge_answers_every_kind_of_request() {
         let dir = std::env::temp_dir().join(format!("rillune-mobile-{}", std::process::id()));
+        // Process ids come round again, and what an earlier run left behind is not this one's.
+        let _ = std::fs::remove_dir_all(&dir);
         let call = |v: serde_json::Value| crate::call(&v.to_string());
         assert!(call(json!({"do": "state"}))["error"].is_string(), "nothing works before the player starts");
         assert_eq!(crate::start(dir.to_str().unwrap())["ok"], true);

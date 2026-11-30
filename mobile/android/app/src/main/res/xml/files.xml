@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Only a downloaded update is ever handed to another app. -->
+<!-- A downloaded update is handed to Android's installer, and a saved song to whoever it is shared with. -->
 <paths>
     <files-path name="update" path="rillune/update/"/>
+    <external-path name="music" path="Music/Rillune/"/>
 </paths>

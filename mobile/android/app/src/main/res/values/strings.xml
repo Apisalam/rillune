@@ -1,0 +1,11 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="w_player">What plays, with its waveform</string>
+    <string name="w_ring">What plays, in a ring</string>
+    <string name="w_mix">Today\'s mix</string>
+    <string name="w_bar">A bar with what plays</string>
+    <string name="w_words">The words that are sung</string>
+    <string name="s_search">Search</string>
+    <string name="s_liked">Liked Songs</string>
+    <string name="s_downloads">Downloads</string>
+</resources>

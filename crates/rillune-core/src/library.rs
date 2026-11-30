@@ -305,6 +305,15 @@ pub fn thumbnail(track: &Track, dir: &Path, ticket: &Ticket) -> Result<Option<Pa
 /// Save a picture twice: once at the size the panel asks for, once at the size a row
 /// asks for. One decode, two files, and a list of covers costs a fraction of what it
 /// used to.
+/// A picture of the listener's own, cut to a square and no larger than it is drawn.
+pub fn square(from: &Path, to: &Path, size: u32) -> Result<()> {
+    let img = image::ImageReader::open(from)?.with_guessed_format()?.decode()?;
+    let side = img.width().min(img.height()).max(1);
+    let img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
+    let img = if side > size { img.resize_exact(size, size, image::imageops::FilterType::CatmullRom) } else { img };
+    img.to_rgb8().save_with_format(to, image::ImageFormat::Jpeg)?;
+    Ok(())
+}
 pub fn save_cover(decoded: &image::DynamicImage, cover: &Path) -> image::ImageResult<()> {
     // JPEG: a 640 pixel cover is a tenth of the size it is as PNG and looks the
     // same, so the cache holds ten times as many before anything is let go.

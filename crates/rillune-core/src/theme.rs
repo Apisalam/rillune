@@ -883,6 +883,45 @@ pub fn wash(ground: u32, cover: u32, strength: f32, text: u32) -> u32 {
     ground
 }
 
+/// The palette for these settings, as the main design wears it.
+pub fn of(settings: &crate::model::Settings, light: bool) -> Palette {
+    let base = live(
+        if light { "Light" } else { "Dark" },
+        &settings.accent,
+        &settings.palette_style,
+        settings.theme_intensity,
+        settings.theme_brightness,
+        settings.tint_background,
+    );
+    // On a light page what is raised is lighter than what it stands on, as paper is.
+    let base = if light {
+        let up = |c: u32, by: f32| blend(c, 0xffffff, by);
+        Palette {
+            background: up(base.background, 0.6),
+            low: up(base.low, 0.72),
+            panel: up(base.panel, 0.78),
+            raised: up(base.raised, 0.3),
+            highest: up(base.highest, 0.12),
+            ..base
+        }
+    } else {
+        base
+    };
+    customise(base, &settings.custom_background, &settings.custom_surface, &settings.custom_text)
+}
+
+/// The washes of the accent: behind a page, at the panel's two ends, at the bar's two ends.
+pub fn washes(p: &Palette, light: bool, rich: bool) -> [u32; 5] {
+    let washed = |ground: u32, strength: f32| if rich { wash(ground, p.accent_container, strength, p.muted) } else { ground };
+    [
+        wash(p.background, p.accent_container, if light { 0.8 } else { 1. }, p.muted),
+        washed(p.panel, if light { 0.6 } else { 0.75 }),
+        washed(p.panel, 0.06),
+        washed(p.panel, if light { 0.55 } else { 0.7 }),
+        washed(p.panel, 0.06),
+    ]
+}
+
 /// How far apart two colours are in lightness: 1 for the same, 21 for black and white.
 pub fn contrast(a: u32, b: u32) -> f32 {
     let light = |rgb: u32| {

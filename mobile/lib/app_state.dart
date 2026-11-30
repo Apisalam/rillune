@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
@@ -6,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
 import 'core.dart';
+import 'tone.dart';
 
 typedef Track = Map<String, dynamic>;
 
@@ -14,13 +16,16 @@ extension TrackWords on Track {
   String get title => '${this['title'] ?? ''}';
   String get artist => '${this['artist'] ?? ''}';
   String get album => '${this['album'] ?? ''}';
+  String get source => '${this['source'] ?? ''}';
 
   /// A song's picture: from the service, or the one inside the file.
   String get art {
     final online = '${this['thumbnail'] ?? ''}';
     return online.isNotEmpty ? online : '${this['cover'] ?? ''}';
   }
+
   bool get liked => this['liked'] == true;
+  bool get local => source == 'Local';
   double get seconds => (this['duration'] as num? ?? 0).toDouble();
 
   /// What the sound is: "FLAC 24/96", "AAC 131".
@@ -32,23 +37,47 @@ extension TrackWords on Track {
     final kbps = (this['bitrate'] as num? ?? 0).toInt();
     return kbps > 0 ? '$codec $kbps' : codec;
   }
+
+  /// Where it plays from, as a listener names it.
+  String get place {
+    final from = '${this['plays_from'] ?? ''}';
+    final s = from.isEmpty ? source : from;
+    return s == 'Local' ? 'On this phone' : s.isEmpty ? 'Rillune' : s;
+  }
 }
 
 List<Track> tracksOf(dynamic list) => [for (final t in (list as List? ?? const [])) (t as Map).cast<String, dynamic>()];
+List<Map> mapsOf(dynamic list) => (list as List? ?? const []).cast<Map>();
+String firstArt(Iterable<Track> list) => list.map((t) => t.art).firstWhere((a) => a.isNotEmpty, orElse: () => '');
 
 String clock(num seconds) {
-  final s = seconds < 0 ? 0 : seconds.floor();
+  final s = seconds < 0 || !seconds.isFinite ? 0 : seconds.floor();
   final h = s ~/ 3600, m = s ~/ 60 % 60, r = '${s % 60}'.padLeft(2, '0');
   return h > 0 ? '$h:${'$m'.padLeft(2, '0')}:$r' : '$m:$r';
 }
 
+/// "2 hr 50 min", "41 min".
+String long(num seconds) {
+  final m = (seconds / 60).round();
+  return m < 60 ? '$m min' : '${m ~/ 60} hr${m % 60 == 0 ? '' : ' ${m % 60} min'}';
+}
+
 String plural(int n, String one) => n == 1 ? '1 $one' : '$n ${one}s';
+
+/// A song that is not of its list any more, in the order of a [List].
+extension Without<T> on List<T> {
+  List<T> without(Iterable<int> places) {
+    final gone = places.toSet();
+    return [for (final (i, x) in indexed) if (!gone.contains(i)) x];
+  }
+}
 
 /// What plays, as the core last said it, and where the song is by now.
 class Playing extends ChangeNotifier {
   Map<String, dynamic> _s = const {};
   DateTime _at = DateTime.now();
 
+  /// The songs of the queue as they were read last, with the revision they belong to.
   Track? get track => (_s['track'] as Map?)?.cast<String, dynamic>();
   bool get playing => _s['playing'] == true;
   bool get loading => _s['loading'] == true;
@@ -56,16 +85,28 @@ class Playing extends ChangeNotifier {
   bool get smart => _s['smart'] == true;
   int get repeat => (_s['repeat'] as num? ?? 0).toInt();
   int get index => (_s['index'] as num? ?? -1).toInt();
+  int get length => (_s['length'] as num? ?? 0).toInt();
+  int get version => (_s['version'] as num? ?? 0).toInt();
   double get duration => (_s['duration'] as num? ?? 0).toDouble();
   String get sleep => '${_s['sleep'] ?? ''}';
   int? get sleepLeft => (_s['sleep_left'] as num?)?.toInt();
   int? get sleepWhole => (_s['sleep_whole'] as num?)?.toInt();
   String get status => '${_s['status'] ?? ''}';
+  Map? get elsewhere => _s['elsewhere'] as Map?;
+
+  /// Downloads that run or wait, and how much of them is done.
+  (int, double) get underWay {
+    final u = _s['under_way'] as List? ?? const [0, 0];
+    return ((u[0] as num).toInt(), (u[1] as num).toDouble());
+  }
+
   double get position {
     final base = (_s['position'] as num? ?? 0).toDouble();
-    final now = playing ? base + DateTime.now().difference(_at).inMilliseconds / 1000 : base;
+    final now = playing && !loading ? base + DateTime.now().difference(_at).inMilliseconds / 1000 : base;
     return duration > 0 ? now.clamp(0, duration) : now;
   }
+
+  double get share => duration > 0 ? (position / duration).clamp(0, 1) : 0;
 
   void take(Map<String, dynamic> s) {
     _s = s;
@@ -80,11 +121,13 @@ class App extends ChangeNotifier {
   static final App it = App._();
 
   final playing = Playing();
-  final message = ValueNotifier<String?>(null);
+  final message = ValueNotifier<(String, String?, VoidCallback?)?>(null);
+  final tone = ValueNotifier<Tone>(firstTone);
 
-  /// Opens a page in the tab on show, under the mini player.
+  /// Opens a page in the tab on show, under the dock.
   void Function(Widget page) open = (_) {};
-  Map<String, dynamic> settings = {};
+  Map<String, dynamic> settings = {}, phone = {};
+  bool ready = false;
 
   /// Raised when the library changed, so lists on show read it again.
   int libraryVersion = 0;
@@ -92,13 +135,26 @@ class App extends ChangeNotifier {
   Future<void> start(String dir) async {
     await Core.it.start(dir);
     Core.it.states.listen(playing.take);
-    settings = (await Core.it.call('settings') as Map).cast<String, dynamic>();
+    settings = (await ask('settings') as Map).cast<String, dynamic>();
+    phone = (await ask('phone') as Map).cast<String, dynamic>();
+    ready = true;
+    await look();
+    _phone.setMethodCallHandler((call) async {
+      if (call.method == 'network') await network('${call.arguments}');
+      if (call.method == 'open') _asked('${call.arguments}');
+      if (call.method == 'do') await _pressed('${call.arguments}');
+    });
+    final phoneSays = await here('start') as Map? ?? const {};
+    await act('network', {'wifi': phoneSays['wifi'] == true, 'folder': '${phoneSays['folder'] ?? '/storage/emulated/0/Music/Rillune'}'});
+    if ('${phoneSays['open'] ?? ''}'.isNotEmpty) _asked('${phoneSays['open']}');
     // What was bought or copied since the last time comes in by itself.
-    unawaited(Core.it.call('scan').then((got) => got['added'] as int > 0 ? changed() : null, onError: (_) {}));
+    unawaited(ask('scan').then((got) => got['added'] as int > 0 ? changed() : null, onError: (_) {}));
     final session = await AudioSession.instance;
     await session.configure(const AudioSessionConfiguration.music());
     var paused = false;
     session.interruptionEventStream.listen((e) {
+      // What plays on another device is not this phone's sound.
+      if (playing.elsewhere != null) return;
       if (e.begin) {
         // A call or another player: step aside, and come back when it was only a call.
         paused = playing.playing;
@@ -108,12 +164,148 @@ class App extends ChangeNotifier {
         act('resume');
       }
     });
-    session.becomingNoisyEventStream.listen((_) => act('pause'));
+    session.becomingNoisyEventStream.listen((_) => playing.elsewhere == null ? act('pause') : null);
     var was = false;
     playing.addListener(() {
       if (playing.playing && !was) session.setActive(true);
       was = playing.playing;
     });
+    var on = '', count = 0;
+    playing.addListener(() {
+      final now = playing.track?.id ?? '';
+      if (now != on) {
+        on = now;
+        if (phone['follow'] == true) look();
+        for (final t in const [2, 8]) {
+          if (phone['follow'] == true) Future<void>.delayed(Duration(seconds: t), look);
+        }
+      }
+      final n = playing.underWay.$1;
+      if (n < count) unawaited(_finished());
+      count = n;
+      _tell();
+    });
+  }
+
+  /// What was made is the phone's to know, for its other players.
+  Future<void> _finished() async {
+    final news = mapsOf(await act('download_news'));
+    if (news.isEmpty) return;
+    final made = [for (final n in news) if (n['ok'] == true) ...(n['files'] as List).map((f) => '$f')];
+    if (made.isNotEmpty) await here('scan', made);
+    final failed = [for (final n in news) if (n['ok'] != true) n];
+    if (failed.isNotEmpty) {
+      say('${failed.first['title']}: ${failed.first['error']}');
+    } else if (made.isNotEmpty) {
+      // Of many, only the last one says so.
+      _made += made.length;
+      if (playing.underWay.$1 == 0) {
+        say(_made == 1 ? 'Saved ${news.first['title']}' : 'Saved ${plural(_made, 'song')}');
+        _made = 0;
+      }
+    }
+    changed();
+  }
+
+  String _told = '';
+  int _made = 0;
+
+  /// Pages that have something of their own to press where the dock is.
+  final hidden = ValueNotifier<bool>(false);
+
+  /// What the player adds to it: the outline, and the line that is sung.
+  Map<String, dynamic> Function() more = () => const {};
+
+  /// When the music stops; told again only when it is moved.
+  int _sleep = 0;
+  int _sleepUntil() {
+    final left = playing.sleepLeft;
+    if (left == null) return _sleep = 0;
+    final until = DateTime.now().millisecondsSinceEpoch + left * 1000;
+    return (until - _sleep).abs() > 4000 ? _sleep = until : _sleep;
+  }
+
+  /// A button outside the app: on a widget or in a notification.
+  Future<void> _pressed(String what) async {
+    final t = playing.track;
+    switch (what) {
+      case 'toggle':
+        await act(playing.playing ? 'pause' : 'resume');
+      case 'next' || 'previous':
+        await act(what);
+      case 'like':
+        if (t != null) await like(t);
+      case 'play_mix':
+        final mixes = mapsOf(await act('mixes', {'offset': DateTime.now().timeZoneOffset.inSeconds}));
+        if (mixes.isNotEmpty) await play(tracksOf(mixes.first['tracks']), 0, ('mix', '${mixes.first['key']}', '${mixes.first['title']}', ''));
+      case 'sleep_plus':
+        await act('sleep', {'to': 'plus'});
+      case 'sleep_off':
+        await act('sleep', {'to': 'off'});
+      case 'saving_pause':
+        await act('download_turn', {'to': 'pause'});
+    }
+  }
+
+  /// The widgets and tiles outside the app, when something they show has changed.
+  void _tell() {
+    final t = playing.track;
+    final share = playing.duration > 0 ? (playing.position / playing.duration * 40).round() / 40 : 0.0;
+    final now = jsonEncode({
+      'title': t?.title ?? '',
+      'artist': t?.artist ?? '',
+      'art': t?.art ?? '',
+      'liked': t?.liked ?? false,
+      'playing': playing.playing,
+      'share': share,
+      'accent': tone.value.accent.toARGB32(),
+      'on': tone.value.onAccent.toARGB32(),
+      'down': playing.underWay.$1,
+      'done': (playing.underWay.$2 * 20).round() / 20,
+      'sleep': _sleepUntil(),
+      ...more(),
+    });
+    if (now == _told) return;
+    _told = now;
+    here('outside', now);
+  }
+
+  /// What the app was opened for, kept until there is a page to show it on.
+  String _wanted = '';
+  void Function(String what)? _ask;
+  void _asked(String what) => _ask == null ? _wanted = what : _ask!(what);
+  set onAsked(void Function(String what) f) {
+    _ask = f;
+    final what = _wanted;
+    _wanted = '';
+    if (what.isNotEmpty) WidgetsBinding.instance.addPostFrameCallback((_) => f(what));
+  }
+
+  bool _lost = false;
+
+  /// What could not be read while there was no network is read when there is one.
+  Future<void> network(String now) async {
+    await act('network', {'wifi': now == 'wifi'});
+    if (now != 'none' && _lost) changed();
+    _lost = now == 'none';
+  }
+
+  Brightness _system = Brightness.dark;
+  Future<void> look([Brightness? system]) async {
+    _system = system ?? _system;
+    if (!ready) return;
+    try {
+      final m = (await ask('look', {'dark': _system == Brightness.dark}) as Map).cast<String, dynamic>();
+      tone.value = Tone({...m, 'still': m['still'] == true || _noMotion});
+    } catch (_) {}
+  }
+
+  bool _noMotion = false;
+  void noMotion(bool on) {
+    if (on != _noMotion) {
+      _noMotion = on;
+      look();
+    }
   }
 
   Future<dynamic> ask(String what, [Map<String, dynamic> more = const {}]) => Core.it.call(what, more);
@@ -121,14 +313,17 @@ class App extends ChangeNotifier {
   /// Do something whose only answer worth telling is that it failed.
   Future<dynamic> act(String what, [Map<String, dynamic> more = const {}]) async {
     try {
+      if (what == 'download') await here('store');
       return await Core.it.call(what, more);
     } catch (e) {
-      message.value = '$e';
+      say('$e');
       return null;
     }
   }
 
-  Future<void> play(List<Track> tracks, [int index = 0]) => act('play', {'tracks': tracks, 'index': index});
+  /// Play songs, and remember what they are played from.
+  Future<void> play(List<Track> tracks, [int index = 0, (String kind, String key, String title, String art)? from]) =>
+      act('play', {'tracks': tracks, 'index': index, if (from != null) 'from': {'kind': from.$1, 'key': from.$2, 'title': from.$3, 'art': from.$4}});
 
   Future<void> like(Track t) async {
     final liked = await act('like', {'track': t});
@@ -139,35 +334,54 @@ class App extends ChangeNotifier {
     }
   }
 
-  Future<void> set(String key, Object value) async {
-    if (await act('set', {'values': {key: value}}) != null) {
-      settings[key] = value;
+  Future<void> set(String key, Object value) => setAll({key: value});
+  Future<void> setAll(Map<String, dynamic> values) async {
+    if (await act('set', {'values': values}) == null) return;
+    final now = await act('settings');
+    if (now is Map) settings = now.cast<String, dynamic>();
+    notifyListeners();
+    await look();
+  }
+
+  Future<void> keep(String key, Object value) async {
+    if (await act('phone_set', {'values': {key: value}}) != null) {
+      phone[key] = value;
       notifyListeners();
+      await look();
     }
   }
 
   final _covers = <String, Future<String?>>{};
 
   /// A cover that only the player can fetch (a music server asks for a sign-in), as a file.
-  Future<String?> cover(String art) =>
-      _covers[art] ??= ask('cover', {'art': art}).then((path) => path as String?, onError: (_) => null);
+  Future<String?> cover(String art) => _covers[art] ??= ask('cover', {'art': art}).then((path) => path as String?, onError: (_) => null);
 
   static const _phone = MethodChannel('rillune');
 
-  /// A page, in the listener's browser.
-  Future<void> browse(String link) async {
-    if (link.startsWith('https://') && await _phone.invokeMethod('open', link) != true) say('Nothing on this phone opens links.');
+  /// Something of Android's.
+  Future<dynamic> here(String what, [dynamic more]) async {
+    try {
+      return await _phone.invokeMethod(what, more);
+    } catch (_) {
+      return null;
+    }
   }
 
-  Future<bool> mayReadMusic() async => await _phone.invokeMethod('music') == true;
-  Future<bool> install(String file) async => await _phone.invokeMethod('install', file) == true;
+  /// A page, in the listener's browser.
+  Future<void> browse(String link) async {
+    if (link.startsWith('https://') && await here('open', link) != true) say('Nothing on this phone opens links.');
+  }
+
+  Future<void> share(String text) => here('share', text);
+  Future<bool> mayReadMusic() async => await here('music') == true;
+  Future<bool> install(String file) async => await here('install', file) == true;
 
   void changed() {
     libraryVersion++;
     notifyListeners();
   }
 
-  void say(String text) => message.value = text;
+  void say(String text, [String? action, VoidCallback? act]) => message.value = (text, action, act);
 }
 
 /// The lock screen, the notification and the buttons on a headset.
@@ -184,7 +398,7 @@ class Controls extends BaseAudioHandler with SeekHandler {
     final p = App.it.playing;
     final t = p.track;
     if (t == null) return;
-    final now = '${t.id} ${p.duration.round()} ${t.liked}';
+    final now = '${t.id} ${p.duration.round()} ${t.liked} ${t.art}';
     if (now != _last) {
       _last = now;
       mediaItem.add(MediaItem(
@@ -194,23 +408,32 @@ class Controls extends BaseAudioHandler with SeekHandler {
         album: t.album,
         duration: Duration(milliseconds: (p.duration * 1000).round()),
         artUri: t.art.startsWith('http') ? Uri.tryParse(t.art) : t.art.startsWith('/') ? Uri.file(t.art) : null,
+        rating: Rating.newHeartRating(t.liked),
       ));
     }
     // Android counts the seconds itself; it is told when something else changed.
-    final state = '${p.playing} ${p.loading} $now';
+    final state = '${p.playing} ${p.loading} ${p.shuffle} ${p.repeat} $now';
     final expected = _at == null ? -9.0 : _pos + (_ran ? DateTime.now().difference(_at!).inMilliseconds / 1000 : 0);
     if (state == _state && (p.position - expected).abs() < 1.5) return;
     _state = state;
-    _ran = p.playing;
+    _ran = p.playing && !p.loading;
     _at = DateTime.now();
     _pos = p.position;
     playbackState.add(PlaybackState(
-      controls: [MediaControl.skipToPrevious, p.playing ? MediaControl.pause : MediaControl.play, MediaControl.skipToNext],
-      systemActions: const {MediaAction.seek},
-      androidCompactActionIndices: const [0, 1, 2],
+      controls: [
+        MediaControl.custom(androidIcon: t.liked ? 'drawable/ic_liked' : 'drawable/ic_like', label: t.liked ? 'Liked' : 'Like', name: 'like'),
+        MediaControl.skipToPrevious,
+        p.playing ? MediaControl.pause : MediaControl.play,
+        MediaControl.skipToNext,
+        MediaControl.custom(androidIcon: 'drawable/ic_download', label: 'Download', name: 'download'),
+      ],
+      systemActions: const {MediaAction.seek, MediaAction.setShuffleMode, MediaAction.setRepeatMode},
+      androidCompactActionIndices: const [1, 2, 3],
       processingState: p.loading ? AudioProcessingState.buffering : AudioProcessingState.ready,
       playing: p.playing,
       updatePosition: Duration(milliseconds: (p.position * 1000).round()),
+      shuffleMode: p.shuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
+      repeatMode: const [AudioServiceRepeatMode.none, AudioServiceRepeatMode.all, AudioServiceRepeatMode.one][p.repeat.clamp(0, 2)],
     ));
   }
 
@@ -224,6 +447,18 @@ class Controls extends BaseAudioHandler with SeekHandler {
   Future<void> skipToPrevious() => App.it.act('previous');
   @override
   Future<void> seek(Duration position) => App.it.act('seek', {'to': position.inMilliseconds / 1000});
+  @override
+  Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) => App.it.act('shuffle');
+  @override
+  Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) => App.it.act('repeat');
+  @override
+  Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
+    final t = App.it.playing.track;
+    if (t == null) return;
+    if (name == 'like') await App.it.like(t);
+    if (name == 'download') await App.it.act('download', {'tracks': [t]});
+  }
+
   @override
   Future<void> stop() async {
     await App.it.act('pause');

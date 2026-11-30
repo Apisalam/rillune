@@ -268,12 +268,18 @@ impl Drop for Held {
 
 /// A file's samples as FFmpeg reads them, in stereo.
 struct Pipe {
-    out: BufReader<ChildStdout>,
+    from: From,
     rate: u32,
-    _held: Held,
+}
+enum From {
+    Ffmpeg(BufReader<ChildStdout>, #[allow(dead_code)] Held),
+    Own(Box<dyn Iterator<Item = f32> + Send>),
 }
 impl Pipe {
     fn open(ffmpeg: &Path, file: &Path, rate: u32) -> Result<Self> {
+        if !ffmpeg.is_file() {
+            return Ok(Self { from: From::Own(crate::bare::samples(file, rate)?), rate });
+        }
         let mut child = Command::new(ffmpeg)
             .args(["-nostdin", "-hide_banner", "-loglevel", "error", "-i"])
             .arg(file)
@@ -285,14 +291,18 @@ impl Pipe {
             .spawn()
             .context("FFmpeg could not be started.")?;
         let out = BufReader::with_capacity(256 * 1024, child.stdout.take().context("FFmpeg gave nothing.")?);
-        Ok(Self { out, rate, _held: Held(child) })
+        Ok(Self { from: From::Ffmpeg(out, Held(child)), rate })
     }
 }
 impl Iterator for Pipe {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
+        let out = match &mut self.from {
+            From::Ffmpeg(out, _) => out,
+            From::Own(samples) => return samples.next(),
+        };
         let mut four = [0; 4];
-        self.out.read_exact(&mut four).ok()?;
+        out.read_exact(&mut four).ok()?;
         let x = f32::from_le_bytes(four);
         Some(if x.is_finite() { x } else { 0. })
     }
@@ -504,6 +514,11 @@ fn tag(file: &Path, track: &Track, title: &str, options: &Options, extras: &Extr
     Ok(())
 }
 
+#[cfg(test)]
+pub(crate) fn tag_for_test(file: &Path, track: &Track) {
+    tag(file, track, &track.title, &Options::default(), &Extras::default()).unwrap();
+}
+
 /// Words with their times, as other players read them.
 pub fn lyric_text(l: &crate::lyrics::Lyrics) -> String {
     l.lines
@@ -516,9 +531,11 @@ pub fn lyric_text(l: &crate::lyrics::Lyrics) -> String {
 /// Make the file, or the files, out of a recording that is on the disk. Nothing has its
 /// final name before it is whole.
 pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, folder: &Path, extras: &Extras, canceled: &dyn Fn() -> bool, progress: &mut dyn FnMut(f32)) -> Result<Vec<PathBuf>> {
-    anyhow::ensure!(ffmpeg.is_file(), "Downloading needs FFmpeg. Settings has a button that gets it.");
+    // Without FFmpeg there is what this program can make by itself.
+    let bare = !ffmpeg.is_file();
+    anyhow::ensure!(!bare || matches!(options.format.as_str(), "same" | "flac" | "wav"), "Downloading in that format needs FFmpeg. Settings has a button that gets it.");
     std::fs::create_dir_all(folder).map_err(|e| anyhow::anyhow!("The folder cannot be used: {e}"))?;
-    let found = probe(ffmpeg, source);
+    let found = if bare { crate::bare::probe(source) } else { probe(ffmpeg, source) };
     let duration = if found.duration > 0. { found.duration } else { track.duration };
     let (from, end) = (options.from.max(0.), options.end(duration));
     anyhow::ensure!(end - from > 0.05 || duration <= 0., "There is nothing between the two ends of the cut.");
@@ -530,7 +547,7 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
     let touched = options.touches(duration);
     let (copied, key) = own_ending(&codec);
     let carry = !touched && (chosen.key == "same" || chosen.ending == copied && chosen.key == "flac");
-    let made = if chosen.key == "same" { format(key) } else { chosen };
+    let made = if chosen.key != "same" { chosen } else { format(if bare && key != "wav" && !carry { "flac" } else { key }) };
     let ending = if carry { copied } else { made.ending };
     // The parts, each with where it starts and ends in the song.
     let mut cuts: Vec<(f64, f64, String)> = Vec::new();
@@ -545,7 +562,7 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
         }
         anyhow::ensure!(!cuts.is_empty(), "None of the parts begins inside the song.");
     }
-    let rate = if [44_100, 48_000, 88_200, 96_000, 176_400, 192_000].contains(&found.sample_rate) { found.sample_rate } else { 48_000 };
+    let rate = if bare && found.sample_rate > 0 { found.sample_rate } else if [44_100, 48_000, 88_200, 96_000, 176_400, 192_000].contains(&found.sample_rate) { found.sample_rate } else { 48_000 };
     // Opus knows 48 kHz alone.
     let rate = if made.ending == "opus" && !carry { 48_000 } else { rate };
     let deep = found.bit_depth > 16 || touched && lossless(&Track { codec: codec.clone(), ..Track::default() });
@@ -557,6 +574,9 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
     for (i, (start, until, name)) in cuts.iter().enumerate() {
         let temp = folder.join(format!(".rillune-{}-{}.{ending}", std::process::id(), NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed)));
         let result = (|| -> Result<()> {
+            if carry && bare {
+                return crate::bare::copy(source, &temp, ending);
+            }
             if carry {
                 return copy(ffmpeg, source, &temp, ending, canceled);
             }
@@ -584,10 +604,15 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
                 }
                 if gain >= 1. { x } else { x * gain as f32 }
             });
-            encode(ffmpeg, &mut samples, rate, &args, &temp, canceled, &mut |done| {
+            let mut told = |done: u64| {
                 let part = (done as f64 / frames.max(1.)).min(1.) * (until - start);
                 progress(((before + part) / total).min(0.99) as f32);
-            })?;
+            };
+            if bare {
+                crate::bare::encode(&mut samples, rate, made.key, deep, &temp, canceled, &mut told)?;
+            } else {
+                encode(ffmpeg, &mut samples, rate, &args, &temp, canceled, &mut told)?;
+            }
             // A recording that cannot be read, or stops half way, is not a song.
             let got = (n / 2) as f64;
             anyhow::ensure!(got > 0., "The recording could not be read.");

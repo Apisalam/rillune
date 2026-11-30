@@ -882,6 +882,11 @@ fn described(t: &Track, file: &Path) -> Track {
     info
 }
 
+/// Where the recording of a song is on this device, if all of it is.
+pub fn kept(t: &Track, cache: &Path) -> Option<PathBuf> {
+    let path = if t.is_local() { PathBuf::from(&t.location) } else { cache.join(format!("{}.audio", digest(t.id.as_bytes()))) };
+    path.metadata().is_ok_and(|m| m.is_file() && m.len() > 0).then_some(path)
+}
 pub fn prepare(
     tools: &Tools,
     t: &Track,

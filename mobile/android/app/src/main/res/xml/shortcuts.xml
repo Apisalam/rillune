@@ -1,0 +1,17 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="search" android:enabled="true" android:icon="@drawable/s_search" android:shortcutShortLabel="@string/s_search">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="app.rillune.player" android:targetClass="app.rillune.player.MainActivity">
+            <extra android:name="open" android:value="search"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="liked" android:enabled="true" android:icon="@drawable/s_liked" android:shortcutShortLabel="@string/s_liked">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="app.rillune.player" android:targetClass="app.rillune.player.MainActivity">
+            <extra android:name="open" android:value="liked"/>
+        </intent>
+    </shortcut>
+    <shortcut android:shortcutId="downloads" android:enabled="true" android:icon="@drawable/s_download" android:shortcutShortLabel="@string/s_downloads">
+        <intent android:action="android.intent.action.VIEW" android:targetPackage="app.rillune.player" android:targetClass="app.rillune.player.MainActivity">
+            <extra android:name="open" android:value="downloads"/>
+        </intent>
+    </shortcut>
+</shortcuts>

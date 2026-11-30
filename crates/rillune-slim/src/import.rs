@@ -21,6 +21,37 @@ pub(crate) struct Import {
     lists: Vec<Listed>,
     /// Counts what was asked for, so an answer to an earlier question is dropped.
     asked: usize,
+    /// When the watched folders are read again.
+    again: Option<std::time::Instant>,
+}
+
+/// Soon after the start and every few minutes, the folders the listener added are read
+/// again, quietly: only files that are new or changed cost anything.
+pub(crate) fn step(app: &mut App) {
+    let now = std::time::Instant::now();
+    let next = *app.import.again.get_or_insert(now + std::time::Duration::from_secs(6));
+    if now < next || app.imports.is_some() {
+        return;
+    }
+    app.import.again = Some(now + std::time::Duration::from_secs(5 * 60));
+    let paths = app.settings.watched_now();
+    if paths.is_empty() {
+        return;
+    }
+    let (database, covers) = (app.data.join("library.sqlite"), app.data.join("covers"));
+    app.prefs.away(move || {
+        let found = rillune_core::library::scan(rillune_core::library::Scan { paths, database, covers }, &Ticket::detached()).map_or(0, |(_, new, _)| new);
+        Box::new(move |ui, app| {
+            if found > 0 {
+                rillune_core::better::forget();
+                app.tiles_stale = true;
+                if app.view.page == crate::Page::Library {
+                    crate::load_library(ui, app);
+                }
+                ui.global::<Nav>().invoke_say(shared(&format!("{} in your folders.", plural(found, "new song"))));
+            }
+        })
+    });
 }
 
 /// Every playlist the signed-in accounts hold. One that does not answer is left out, with

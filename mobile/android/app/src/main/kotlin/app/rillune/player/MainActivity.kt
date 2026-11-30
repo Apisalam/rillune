@@ -1,58 +1,49 @@
 package app.rillune.player
 
-import android.Manifest
 import android.content.Intent
 import android.content.pm.PackageManager
-import android.net.Uri
-import android.os.Build
-import androidx.core.content.FileProvider
+import android.os.Bundle
+import android.view.View
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
-import io.flutter.plugin.common.MethodChannel
-import java.io.File
 
 class MainActivity : AudioServiceActivity() {
-    private var asked: MethodChannel.Result? = null
+    override fun onCreate(savedInstanceState: Bundle?) {
+        Phone.show(this)
+        if (savedInstanceState == null) Phone.opened(wanted(intent), Phone.started)
+        super.onCreate(savedInstanceState)
+    }
+
+    /** With a keyboard Android would draw its own frame round the whole app; the app shows its focus itself. */
+    override fun onPostCreate(savedInstanceState: Bundle?) {
+        super.onPostCreate(savedInstanceState)
+        findViewById<View>(FLUTTER_VIEW_ID)?.defaultFocusHighlightEnabled = false
+    }
 
     override fun configureFlutterEngine(flutterEngine: FlutterEngine) {
         super.configureFlutterEngine(flutterEngine)
-        MethodChannel(flutterEngine.dartExecutor.binaryMessenger, "rillune").setMethodCallHandler { call, result ->
-            when (call.method) {
-                "open" -> result.success(start(Intent(Intent.ACTION_VIEW, Uri.parse(call.arguments as String))))
-                "install" -> {
-                    val file = File(call.arguments as String)
-                    val uri = FileProvider.getUriForFile(this, "$packageName.files", file)
-                    result.success(start(Intent(Intent.ACTION_VIEW)
-                        .setDataAndType(uri, "application/vnd.android.package-archive")
-                        .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)))
-                }
-                "music" -> {
-                    val need = if (Build.VERSION.SDK_INT >= 33) Manifest.permission.READ_MEDIA_AUDIO
-                    else Manifest.permission.READ_EXTERNAL_STORAGE
-                    if (checkSelfPermission(need) == PackageManager.PERMISSION_GRANTED) result.success(true)
-                    else {
-                        asked?.success(false)
-                        asked = result
-                        requestPermissions(arrayOf(need), 7)
-                    }
-                }
-                else -> result.notImplemented()
-            }
-        }
+        Phone.show(this)
+        Phone.attach(flutterEngine, this)
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        Phone.opened(wanted(intent), true)
     }
 
     override fun onRequestPermissionsResult(code: Int, names: Array<out String>, grants: IntArray) {
         super.onRequestPermissionsResult(code, names, grants)
-        if (code == 7) {
-            asked?.success(grants.firstOrNull() == PackageManager.PERMISSION_GRANTED)
-            asked = null
-        }
+        if (code == 7) Phone.granted(grants.isNotEmpty() && grants.all { it == PackageManager.PERMISSION_GRANTED })
     }
 
-    private fun start(intent: Intent): Boolean = try {
-        startActivity(intent)
-        true
-    } catch (e: Exception) {
-        false
+    /** A page that was asked for, or the link in a text that another app shared. */
+    private fun wanted(intent: Intent?): String {
+        if (intent == null || intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY != 0) return ""
+        if (intent.action == Intent.ACTION_SEND) {
+            val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return ""
+            return Regex("https://\\S+").find(text)?.value ?: ""
+        }
+        val what = intent.getStringExtra("open") ?: return ""
+        return if (what.startsWith("http")) "" else what
     }
 }
