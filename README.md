@@ -63,7 +63,7 @@ files, with synced lyrics, playlists made for you every day, a sound lab and thr
    takes a few seconds.
 3. Rillune opens when it is done. It is in the Start Menu from then on.
 
-Windows 10 or 11, 64-bit. The download is about 15 MB and the installed app about 50 MB.
+Windows 10 or 11, 64-bit. The download is about 19 MB and the installed app about 70 MB.
 
 Updates arrive by themselves: when a new version is out, Rillune says so, and
 **Settings → About → Install** downloads it, checks it against the SHA-256 published

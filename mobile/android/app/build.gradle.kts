@@ -32,6 +32,16 @@ android {
         versionName = flutter.versionName
     }
 
+    // Only for phones the player core was built for: a library's leftovers for others would
+    // let the app be installed where it cannot start.
+    packaging {
+        jniLibs {
+            excludes += listOf("arm64-v8a", "armeabi-v7a", "x86_64", "x86")
+                .filter { !file("src/main/jniLibs/$it").exists() }
+                .map { "lib/$it/**" }
+        }
+    }
+
     // The key stays on the publisher's computer; without it a release build is only for testing.
     val keys = rootProject.file("key.properties").takeIf { it.exists() }?.let { file ->
         Properties().apply { FileInputStream(file).use { load(it) } }
