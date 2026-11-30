@@ -195,7 +195,7 @@ struct Flac<W: Write + Seek> {
 impl<W: Write + Seek> Flac<W> {
     fn new(mut out: W, rate: u32, bits: u32) -> std::io::Result<Self> {
         let mut b = Bits::default();
-        b.bytes.extend_from_slice(b"fLaC\x80\0\0\x22");
+        b.bytes.extend_from_slice(b"fLaC\0\0\0\x22");
         b.put(BLOCK as u64, 16);
         b.put(BLOCK as u64, 16);
         b.zeros(48);
@@ -203,6 +203,10 @@ impl<W: Write + Seek> Flac<W> {
         b.put(1, 3);
         b.put(u64::from(bits - 1), 5);
         b.zeros(36 + 128);
+        // An empty last block: tags written behind the only one would stand after a header
+        // that says nothing follows, and players would take them for sound.
+        b.bytes.extend_from_slice(&[0x81, 0, 4, 0]);
+        b.bytes.extend_from_slice(&[0; 1024]);
         out.write_all(&b.bytes)?;
         Ok(Self { out, bits, number: 0 })
     }
@@ -534,6 +538,38 @@ mod tests {
             assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
             assert_eq!(out.stdout.len(), all.len() * 4);
         }
+    }
+    #[test]
+    fn a_tagged_flac_keeps_its_tags_and_every_sample() {
+        let all = music(44_100 * 2 + 777);
+        let path = place("tagged.flac");
+        encode(&mut all.iter().copied(), 44_100, "flac", false, &path, &|| false, &mut |_| ()).unwrap();
+        let track = crate::model::Track { title: "Tagged".into(), artist: "Somebody".into(), ..Default::default() };
+        crate::render::tag_for_test(&path, &track);
+        // Every block but the last says that more follow, and the sound stands behind the last.
+        let bytes = std::fs::read(&path).unwrap();
+        let mut at = 4;
+        let mut kinds = Vec::new();
+        loop {
+            let (head, long) = (bytes[at], usize::from(bytes[at + 1]) << 16 | usize::from(bytes[at + 2]) << 8 | usize::from(bytes[at + 3]));
+            kinds.push(head & 127);
+            at += 4 + long;
+            if head & 128 != 0 {
+                break;
+            }
+        }
+        assert!(kinds.contains(&4), "{kinds:?}");
+        assert_eq!(bytes[at..at + 2], [0xff, 0xf8]);
+        assert_eq!(read(&path).len(), all.len());
+        let ffmpeg = crate::provider::Tools::discover("", "").ffmpeg;
+        if !ffmpeg.is_file() {
+            return;
+        }
+        let out = std::process::Command::new(&ffmpeg).args(["-v", "warning", "-i"]).arg(&path).args(["-f", "f32le", "-"]).output().unwrap();
+        assert!(out.stderr.is_empty(), "{}", String::from_utf8_lossy(&out.stderr));
+        assert_eq!(out.stdout.len(), all.len() * 4);
+        let shown = std::process::Command::new(&ffmpeg).arg("-i").arg(&path).output().unwrap();
+        assert!(String::from_utf8_lossy(&shown.stderr).contains("Tagged"));
     }
     #[test]
     fn a_song_that_came_in_pieces_is_saved_whole() {

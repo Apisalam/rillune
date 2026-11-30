@@ -626,8 +626,18 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
             // A file without its tags is better than no file.
             let _ = tag(&temp, track, &title, options, extras);
             let stem = if name.is_empty() { stem.clone() } else { crate::download::sanitize(&format!("{stem} - {:02} {name}", i + 1), "Part") };
-            let path = free(folder, &stem, ending);
-            std::fs::rename(&temp, &path)?;
+            let mut path = free(folder, &stem, ending);
+            let mut moved = std::fs::rename(&temp, &path);
+            // Android hides a file that the app saved before it was installed anew, and lets
+            // nothing take its place: the next name is tried.
+            for n in 2..20 {
+                if !moved.as_ref().is_err_and(|e| e.kind() == std::io::ErrorKind::PermissionDenied) {
+                    break;
+                }
+                path = free(folder, &format!("{stem} ({n})"), ending);
+                moved = std::fs::rename(&temp, &path);
+            }
+            moved?;
             Ok(path)
         });
         match finished {

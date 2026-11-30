@@ -27,7 +27,7 @@ YouTube Music, your own server, concerts in FLAC and your own files, in one calm
   <img src="docs/hero-dark.webp" alt="Rillune's window with Home and the words of the song that plays, and the phone app with its player and Home" width="100%">
 </picture>
 
-<sub>The real apps. The music in the pictures is made up, covers and all.</sub>
+<sub>Pictures of the real apps. The music in them is made up, covers and all.</sub>
 
 </div>
 
@@ -101,7 +101,7 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 <div align="center">
 <img src="docs/phone-more.webp" alt="The phone app in light mode, the Sound Lab, and the sleep timer with its moon" width="100%">
 <br><br>
-<img src="docs/widgets.webp" alt="Home-screen widgets: a player with the waveform, a ring, a mix, and a bar" width="100%">
+<img src="docs/widgets.webp" alt="The five home-screen widgets: a player with the waveform, a ring, a mix, the words that are sung, and a bar" width="100%">
 </div>
 
 <br>
@@ -114,7 +114,7 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 | **Your music server** | Navidrome, Jellyfin and other Subsonic servers, in the files' own quality | Your own server's |
 | **Internet Archive** | Concerts and public-domain recordings in FLAC | None |
 | **SoundCloud** | Search and playback, on the computer | None |
-| **Your own files** | MP3, FLAC, WAV, M4A, OGG and Opus. Folders you add are looked through by themselves | None |
+| **Your own files** | MP3, FLAC, WAV, M4A, OGG and Opus. New songs in folders you add come in by themselves (in the window from 0.3.1 on) | None |
 | **Playlist links** | Spotify, Deezer, Apple Music and YouTube Music, and SoundCloud on the computer; M3U, PLS, XSPF, CSV and JSON files | None, for public ones |
 
 **The best copy plays.** When a song is also in your files or on your server, that is what you hear.
@@ -129,7 +129,7 @@ Everything is on the [latest release](https://github.com/Apisalam/rillune/releas
 | | File | Good to know |
 |---|---|---|
 | **Windows** 10 and 11 | `Rillune-Setup-<version>.exe` | Installs for you alone, no administrator needed, in a few seconds. About 19 MB. |
-| **Android** 8 and later, 64-bit | `Rillune-<version>.apk` | Open it on the phone; Android asks once to allow it. About 32 MB. |
+| **Android** 8 and later, 64-bit | `Rillune-<version>.apk` | Open it on the phone; Android asks once to allow it. About 32 MB. Tried on Android 15 so far. |
 | **Debian, Ubuntu, Mint** | `rillune_<version>_amd64.deb` | `sudo apt install ./rillune_*_amd64.deb` |
 | **Any other Linux** | `Rillune-<version>-x86_64.AppImage` | Make it executable and run it. |
 | **macOS** | `Rillune-<version>.dmg` | Not signed by Apple: the first time, right-click and choose Open. |
@@ -147,7 +147,8 @@ own copies.
 - **Windows** is where Rillune is made and tested most.
 - **Linux** packages are built and started on GitHub's machines, on Ubuntu.
 - **macOS** has been built and started on GitHub's machines, and not yet tried by hand on a Mac.
-- **Android** has been tested on an emulator with Android 15, in many sizes, and not yet on many real phones.
+- **Android** has been tested on an emulator with Android 15: phones small and large, sideways, tablets, large text, the widgets and tiles. Not yet on real phones, on older versions, or with a screen reader.
+- **FLAC files saved by the phone app of 0.3.0** have no tags or cover, and some players leave out their first tenth of a second. Files saved as they are, and WAV, are fine. It is mended in the code, for the next package.
 - **Televisions and speakers** are tested against emulated devices only, so they are called experimental.
 
 Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).

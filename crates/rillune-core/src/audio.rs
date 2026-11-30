@@ -732,8 +732,11 @@ impl Owner {
             let written = ready.path.clone();
             let track = ready.track.clone();
             let web = ready.stream.is_some();
+            let coming = ready.progress.clone();
             if let Err(e) = self.open(ready, 0.) {
-                self.fail(if web { e.to_string() } else { Self::load_message(&track, &written, &e) })
+                // A song that was still arriving says why it did not.
+                let why = coming.and_then(|p| p.error());
+                self.fail(why.unwrap_or_else(|| if web { e.to_string() } else { Self::load_message(&track, &written, &e) }))
             }
             self.preload();
         } else if t.is_local() {
@@ -1188,8 +1191,11 @@ impl Owner {
                             let written = ready.path.clone();
                             let t = ready.track.clone();
                             let web = ready.stream.is_some();
+                            let coming = ready.progress.clone();
                             if let Err(e) = self.open(ready, 0.) {
-                                self.fail(if web { e.to_string() } else { Self::load_message(&t, &written, &e) })
+                                // A song that was still arriving says why it did not.
+                                let why = coming.and_then(|p| p.error());
+                                self.fail(why.unwrap_or_else(|| if web { e.to_string() } else { Self::load_message(&t, &written, &e) }))
                             }
                         }
                     }
