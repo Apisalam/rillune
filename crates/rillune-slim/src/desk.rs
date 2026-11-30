@@ -2,7 +2,7 @@
 //! taskbar buttons, the media keys, Last.fm and the sleep timer. All of it is the
 //! core's, shared with the full player; this only says when.
 
-use crate::{App, AppWindow, Nav, Player, Prefs, Sound};
+use crate::{App, AppWindow, Nav, Player, Sleep};
 use rillune_core::{
     audio::{Command, State},
     integrations::{Action, NowPlaying, hotkeys, lastfm, media, sleep, taskbar, tray, unix_now},
@@ -46,6 +46,16 @@ impl Desk {
         }
     }
 
+    /// Who is signed in to Last.fm, what it said last, and why a shortcut does not work.
+    pub fn user(&self) -> Option<&str> {
+        self.lastfm_user.as_deref()
+    }
+    pub fn note(&self) -> &str {
+        &self.lastfm_note
+    }
+    pub fn hotkey_note(&self) -> &str {
+        &self.hotkey_note
+    }
     /// How much of the listener's volume the sleep fade leaves.
     pub fn scale(&self) -> f32 {
         self.sleep_scale
@@ -70,7 +80,6 @@ pub(crate) fn start(ui: &AppWindow, app: &mut App) {
         app.desk.media = media::Controls::new(hwnd, app.engine.command_sender()).ok();
         apply_hotkeys(app);
     }
-    note(ui, app);
 }
 
 pub(crate) fn apply_hotkeys(app: &mut App) {
@@ -92,31 +101,8 @@ pub(crate) fn apply_hotkeys(app: &mut App) {
     }
 }
 
-/// What the settings page says under the switches.
-pub(crate) fn note(ui: &AppWindow, app: &App) {
-    let prefs = ui.global::<Prefs>();
-    prefs.set_global_shortcuts(app.settings.global_shortcuts && !hotkeys::wayland());
-    prefs.set_shortcuts_note(SharedString::from(if hotkeys::wayland() {
-        hotkeys::WAYLAND_NOTE.to_owned()
-    } else if app.desk.hotkey_note.is_empty() {
-        "Ctrl+Shift with Space and the arrows: play or pause, previous, next and volume, from any app.".into()
-    } else {
-        app.desk.hotkey_note.clone()
-    }));
-    prefs.set_keep_in_tray(app.settings.keep_in_tray);
-    prefs.set_lastfm_key(SharedString::from(&app.settings.lastfm_key));
-    prefs.set_lastfm_secret(SharedString::from(&app.settings.lastfm_secret));
-    prefs.set_lastfm_scrobble(app.settings.lastfm_scrobble);
-    prefs.set_lastfm_connected(app.desk.lastfm_user.is_some());
-    prefs.set_lastfm_note(SharedString::from(match &app.desk.lastfm_user {
-        _ if !app.desk.lastfm_note.is_empty() => app.desk.lastfm_note.clone(),
-        Some(name) => format!("Connected as {name}."),
-        None => "Not connected. Your own API account, from last.fm/api/account/create.".into(),
-    }));
-}
-
 /// The Connect or Disconnect button.
-pub(crate) fn lastfm_press(ui: &AppWindow, app: &mut App) {
+pub(crate) fn lastfm_press(app: &mut App) {
     if app.desk.lastfm_user.take().is_some() {
         app.desk.lastfm.send(lastfm::Job::Disconnect);
         app.desk.lastfm_note = "Disconnected. Nothing more is scrobbled.".into();
@@ -127,7 +113,6 @@ pub(crate) fn lastfm_press(ui: &AppWindow, app: &mut App) {
         app.desk.lastfm.send(lastfm::Job::Connect);
         app.desk.lastfm_note = "Asking Last.fm for a sign-in page…".into();
     }
-    note(ui, app);
 }
 
 pub(crate) fn account(app: &App) {
@@ -157,7 +142,7 @@ pub(crate) fn step(ui: &AppWindow, app: &mut App, st: &State, song: Option<&NowP
         told = true;
         app.desk.lastfm_note = match report {
             lastfm::Report::Approve(link) => {
-                let _ = open::that_detached(&link);
+                crate::outside::open(&link);
                 "Allow Rillune on the Last.fm page that just opened. This finishes by itself.".into()
             }
             lastfm::Report::Connected(name) => {
@@ -173,7 +158,7 @@ pub(crate) fn step(ui: &AppWindow, app: &mut App, st: &State, song: Option<&NowP
         };
     }
     if told {
-        note(ui, app);
+        crate::prefs::fill(ui, app);
     }
     scrobble(app, song);
     sleep_step(ui, app, st);
@@ -212,7 +197,12 @@ pub(crate) fn set_sleep(ui: &AppWindow, app: &mut App, choice: &str) {
             let id = app.engine.state().queue.current().map(|t| t.id.clone()).unwrap_or_default();
             app.desk.sleep.end_of_track(&id);
         }
+        "queue" => app.desk.sleep.end_of_queue(),
         "plus" => app.desk.sleep.add_five(now),
+        "minus" => {
+            let m = app.desk.sleep.remaining(now).map_or(0, |d| (d.as_secs() / 60) as u32);
+            app.desk.sleep.set_minutes(m.saturating_sub(5).max(5), now);
+        }
         minutes => match minutes.parse() {
             Ok(m) => app.desk.sleep.set_minutes(m, now),
             Err(_) => app.desk.sleep.cancel(),
@@ -225,22 +215,46 @@ pub(crate) fn set_sleep(ui: &AppWindow, app: &mut App, choice: &str) {
     show_sleep(ui, app);
 }
 
-fn show_sleep(ui: &AppWindow, app: &App) {
-    let sound = ui.global::<Sound>();
-    let sleep = &app.desk.sleep;
-    sound.set_sleep_on(sleep.is_set());
-    sound.set_sleep_label(SharedString::from(if sleep.is_set() {
-        sleep.label(Instant::now())
-    } else {
-        "Off".into()
-    }));
-    sound.set_sleep_choice(SharedString::from(if sleep.at_end_of_track() {
-        "end".into()
-    } else {
-        sleep.minutes().map(|m| m.to_string()).unwrap_or_default()
-    }));
+/// The timer in the bar and on its card.
+pub(crate) fn show_sleep(ui: &AppWindow, app: &App) {
+    let g = ui.global::<Sleep>();
+    let (sleep, now) = (&app.desk.sleep, Instant::now());
+    let st = app.engine.state();
+    let left = sleep.remaining(now).map(|d| d.as_secs_f32());
+    let clock = |s: f32| {
+        let s = s.max(0.) as u64;
+        if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
+    };
+    let song_left = ((st.duration - st.position) / app.settings.speed.max(0.1)).max(0.);
+    let choice = match () {
+        _ if sleep.at_end_of_track() => "end".to_owned(),
+        _ if sleep.at_end_of_queue() => "queue".to_owned(),
+        _ => sleep.minutes().map(|m| m.to_string()).unwrap_or_default(),
+    };
+    let (share, big, small, label) = match left {
+        Some(s) => {
+            let whole = sleep.minutes().map_or(1., |m| m as f32 * 60.);
+            let stops = chrono::Local::now() + chrono::Duration::seconds(s as i64);
+            let small = if st.playing { format!("stops at {}", stops.format("%H:%M")) } else { "music is paused".into() };
+            ((s / whole).clamp(0., 1.), clock(s), small, ((s / 60.).ceil() as u32).to_string())
+        }
+        None if sleep.at_end_of_track() => ((song_left / st.duration.max(1.)).clamp(0., 1.), clock(song_left), "to the end of this song".into(), "end".into()),
+        None if sleep.at_end_of_queue() => (1., "\u{221E}".into(), "until the queue has played".into(), "\u{221E}".into()),
+        None => (0., "Off".into(), "Choose when to stop".into(), "Off".to_owned()),
+    };
+    g.set_on(sleep.is_set());
+    g.set_choice(SharedString::from(choice));
+    g.set_label(SharedString::from(label));
+    g.set_fade(app.settings.sleep_fade as f32);
+    if g.get_shown() {
+        if g.get_big() != big.as_str() {
+            let t = ui.global::<crate::Theme>();
+            g.set_ring(crate::draw::ring(share, t.get_accent(), t.get_highest()));
+        }
+        g.set_big(SharedString::from(big));
+        g.set_small(SharedString::from(small));
+    }
 }
-
 fn sleep_step(ui: &AppWindow, app: &mut App, st: &State) {
     if !app.desk.sleep.is_set() {
         return;
@@ -255,6 +269,10 @@ fn sleep_step(ui: &AppWindow, app: &mut App, st: &State) {
     }
     let (id, length) = st.queue.current().map(|t| (t.id.clone(), t.duration)).unwrap_or_default();
     let length = if st.duration > 0. { f64::from(st.duration) } else { length };
+    let last = st.queue.current.is_none_or(|i| i + 1 >= st.queue.tracks.len());
+    app.desk.sleep.is_last(last);
+    let fade = app.settings.sleep_fade;
+    app.desk.sleep.set_fade(fade);
     let step = app.desk.sleep.step(Instant::now(), &id, f64::from(st.position), length);
     if step.pause {
         let _ = app.engine.send(Command::Pause);

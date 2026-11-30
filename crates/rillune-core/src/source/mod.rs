@@ -10,7 +10,6 @@ pub mod archive;
 pub mod http;
 pub mod spotify;
 pub mod subsonic;
-pub mod tidal;
 pub mod ytm;
 
 use crate::model::Track;
@@ -175,6 +174,69 @@ impl Stream {
             "AUDIO"
         }
         .into()
+    }
+}
+
+/// An address a provider hands over for FFmpeg to play: plain audio, over http or https.
+/// It may carry a sign-in, so it is never saved and never printed.
+#[derive(Clone, Default, PartialEq)]
+pub struct RemoteStream {
+    pub url: String,
+    /// Sent with every request, in this order.
+    pub headers: Vec<(String, String)>,
+    pub agent: String,
+    /// Samples a second, when the provider knows. It saves a conversion.
+    pub sample_rate: u32,
+    /// Seconds since the Unix epoch after which the address stops working; 0 for never.
+    pub expires: u64,
+    /// Whether the server can start in the middle. Found out by `check`.
+    pub seekable: bool,
+}
+impl std::fmt::Debug for RemoteStream {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("RemoteStream(…)")
+    }
+}
+impl RemoteStream {
+    /// Whether the address is one Rillune plays at all.
+    pub fn sound(&self) -> anyhow::Result<()> {
+        let url = url::Url::parse(&self.url).map_err(|_| anyhow::anyhow!("The source gave an address that is not one."))?;
+        anyhow::ensure!(
+            matches!(url.scheme(), "http" | "https") && url.host_str().is_some(),
+            "The source gave an address that is not on the web."
+        );
+        let plain = |s: &str| !s.chars().any(|c| c.is_control());
+        anyhow::ensure!(
+            plain(&self.agent) && self.headers.iter().all(|(k, v)| plain(k) && plain(v) && !k.trim().is_empty() && !k.contains(':')),
+            "The source gave a header that cannot be sent."
+        );
+        Ok(())
+    }
+    /// Ask for its first byte: whether it answers, where it really is, and whether it
+    /// can start in the middle.
+    pub fn check(mut self) -> anyhow::Result<Self> {
+        self.sound()?;
+        let mut ask = http::media()
+            .get(&self.url)
+            .header("Range", "bytes=0-0")
+            .header("User-Agent", if self.agent.is_empty() { "Rillune" } else { &self.agent });
+        for (k, v) in &self.headers {
+            ask = ask.header(k, v);
+        }
+        let answer = ask.send().and_then(|r| r.error_for_status()).map_err(|e| anyhow::anyhow!(http::explain(&e.without_url())))?;
+        self.seekable = answer.status().as_u16() == 206;
+        // FFmpeg would send the headers on to wherever it is sent. They are for the
+        // server they were given for, so it is told the last address, and not them.
+        let asked = url::Url::parse(&self.url)?;
+        if answer.url().host_str() != asked.host_str() {
+            self.headers.clear();
+        }
+        self.url = answer.url().to_string();
+        Ok(self)
+    }
+    pub fn expired(&self) -> bool {
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map_or(0, |d| d.as_secs());
+        self.expires > 0 && now + 10 >= self.expires
     }
 }
 

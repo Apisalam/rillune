@@ -94,3 +94,9 @@ any other system library (every Linux desktop has it; building needs
 fixes it when the window is created, so a window with a mini player had to be created
 at the mini player's floor and could be shrunk until nothing fitted. Elsewhere the
 call does nothing.
+
+## The manifest (`resources/windows/gpui.manifest.xml`)
+
+It is Rillune's: run as whoever starts it, long paths, and Windows' segment heap, which
+gives back what is freed. With the old heap the window held on to up to 75 MB for 29 MB
+in use; with this one it stays at 42.

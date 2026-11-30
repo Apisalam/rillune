@@ -12,24 +12,30 @@ import "../../../assets/fonts/Inter-Bold.ttf";
 import { Palette } from "std-widgets.slint";
 import { Theme, Type, Metrics } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Page, Song, Tile, Line, Choice, Swatch, Player, Nav, Lists, Prefs, Tip, SongMenu, Sound } from "state.slint";
+import { Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow } from "state.slint";
 import { Sidebar, TopBar, NowPlayingPanel, PlayBar } from "shell.slint";
-import { HomePage, SearchPage, LibraryPage, CollectionPage, QueuePage, LyricsPage } from "pages.slint";
-import { SettingsPage } from "settings.slint";
-import { WindowButtons, SongMenuLayer, SoundLayer, TipLayer, ToastLayer } from "popups.slint";
+import { HomePage, SearchPage, LibraryPage, CollectionPage, StatsPage, QueuePage, LyricsPage } from "pages.slint";
+import { SettingsLayer } from "settings.slint";
+import { WindowButtons, MenuLayer, NameLayer, Clipboard, TipLayer, ToastLayer } from "popups.slint";
+import { SoundLayer, SleepLayer } from "sound.slint";
+import { ImportLayer } from "import.slint";
+import { MiniPlayer } from "mini.slint";
+import { DevicesLayer, LostLayer } from "devices.slint";
+import { WelcomeLayer, NewsLayer } from "welcome.slint";
+import { QuickSave, SaveLayer, DownloadsPage } from "saving.slint";
 
-export { Theme, Page, Song, Tile, Line, Choice, Swatch, Player, Nav, Lists, Prefs, Tip, SongMenu, Sound }
+export { Theme, Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow }
 
 // The page the main pane shows, faded and lifted in over 150 ms when it changes.
 component PageHost inherits Rectangle {
     property <bool> entered: true;
     property <Page> shown: Nav.page;
-    changed shown => { self.entered = false; }
+    changed shown => { self.entered = false; Nav.arriving = Theme.rich && !Theme.reduced-motion; }
     // One tick after a page changes, let it in. The timer runs only for that tick.
     Timer {
         interval: 16ms;
         running: !root.entered;
-        triggered => { root.entered = true; }
+        triggered => { root.entered = true; Nav.arriving = false; }
     }
     Rectangle {
         y: root.entered ? 0px : 10px;
@@ -39,8 +45,8 @@ component PageHost inherits Rectangle {
         // Home carries a wash of the accent at its top, as the main design does.
         if Nav.page == Page.home: Rectangle {
             y: 0;
-            height: min(parent.height, 260px);
-            background: @linear-gradient(180deg, Theme.accent-container 0%, Theme.background 100%);
+            height: min(parent.height, 320px);
+            background: @linear-gradient(180deg, Theme.wash 0%, Theme.background 100%);
         }
         if Nav.page == Page.home: HomePage { }
         if Nav.page == Page.search: SearchPage { }
@@ -52,7 +58,6 @@ component PageHost inherits Rectangle {
             subtitle: Lists.count-note;
             glyph: Icons.liked;
             gradient: true;
-            tint: Theme.accent-container;
         }
         if Nav.page == Page.recent: CollectionPage {
             list: "songs";
@@ -61,31 +66,22 @@ component PageHost inherits Rectangle {
             subtitle: Lists.count-note;
             glyph: Icons.history;
             gradient: true;
-            tint: Theme.accent-container;
         }
-        if Nav.page == Page.stats: CollectionPage {
-            list: "songs";
-            kind: "Stats";
-            title: "Most played";
-            subtitle: Lists.count-note;
-            glyph: Icons.stats;
-            gradient: true;
-            tint: Theme.accent-container;
-        }
+        if Nav.page == Page.stats: StatsPage { }
+        if Nav.page == Page.downloads: DownloadsPage { }
         if Nav.page == Page.collection: CollectionPage {
             list: "songs";
             kind: Lists.header-kind;
             title: Lists.header-title;
             artist: Lists.header-artist;
             subtitle: Lists.header-detail;
+            note: Lists.header-note;
             quality: Lists.header-quality;
             cover: Lists.header-cover;
             has-cover: Lists.header-has-cover;
-            tint: Lists.header-tint;
             glyph: Lists.header-kind == "Artist" ? Icons.headphones : Lists.header-kind == "Album" ? Icons.albums : Icons.playlists;
         }
         if Nav.page == Page.queue: QueuePage { }
-        if Nav.page == Page.settings: SettingsPage { }
     }
 }
 
@@ -93,11 +89,12 @@ export component AppWindow inherits Window {
     title: "Rillune";
     in property <bool> frameless;
     no-frame: root.frameless;
-    icon: @image-url("../../../assets/hicolor/64x64/apps/rillune.png");
+    icon: Theme.window-icon;
     preferred-width: 1440px;
     preferred-height: 900px;
-    min-width: 960px;
-    min-height: 600px;
+    min-width: Nav.mini ? 300px : 960px;
+    min-height: Nav.mini ? 116px : 600px;
+    always-on-top: Nav.mini;
     background: Theme.lowest;
     default-font-family: "Inter";
     default-font-size: 14px;
@@ -109,9 +106,10 @@ export component AppWindow inherits Window {
     out property <bool> system-dark: Palette.color-scheme != ColorScheme.light;
     callback system-scheme-changed();
     changed width => { Nav.window-width = self.width; }
+    changed height => { Nav.window-height = self.height; }
     changed system-dark => { root.system-scheme-changed(); }
 
-    init => { Nav.window-width = self.width; }
+    init => { Nav.window-width = self.width; Nav.window-height = self.height; }
     forward-focus: keys;
     keys := FocusScope {
         x: 0;
@@ -126,15 +124,40 @@ export component AppWindow inherits Window {
             }
             if (e.modifiers.control && e.text == "b") { Nav.toggle-sidebar(); return accept; }
             if (e.modifiers.control && e.text == "l") { Nav.navigate(Nav.page == Page.lyrics ? Page.home : Page.lyrics); return accept; }
-            if (e.modifiers.control && e.text == ",") { Nav.navigate(Page.settings); return accept; }
+            if (e.modifiers.control && e.text == ",") { Nav.show-settings(!Nav.settings-shown); return accept; }
             if (e.modifiers.control && e.text == Key.RightArrow) { Player.next(); return accept; }
             if (e.modifiers.control && e.text == Key.LeftArrow) { Player.previous(); return accept; }
             if (e.modifiers.alt && e.text == Key.LeftArrow) { Nav.back(); return accept; }
             if (e.modifiers.alt && e.text == Key.RightArrow) { Nav.forward(); return accept; }
+            if (e.modifiers.shift && e.text == Key.RightArrow) { Player.nudge(5); return accept; }
+            if (e.modifiers.shift && e.text == Key.LeftArrow) { Player.nudge(-5); return accept; }
+            if (e.modifiers.control && e.text == Key.UpArrow) { Player.set-volume(min(1, Player.volume + 0.05)); return accept; }
+            if (e.modifiers.control && e.text == Key.DownArrow) { Player.set-volume(max(0, Player.volume - 0.05)); return accept; }
             if (e.text == " ") { Player.toggle(); return accept; }
-            if (e.text == Key.Escape && SongMenu.shown) { SongMenu.shown = false; return accept; }
+            if (e.text == Key.Escape && Nav.mini) { Nav.mini-player(); return accept; }
+            if (e.text == Key.Escape && Welcome.news) { Welcome.news = false; return accept; }
+            if (e.text == Key.Escape && Welcome.shown) { Welcome.skip(); return accept; }
+            if (e.text == Key.Escape && Devices.lost) { Devices.here(); return accept; }
+            if (e.text == Key.Escape && Devices.shown) { Devices.shown = false; return accept; }
+            if (e.text == Key.Escape && (Saving.quick || Saving.sheet)) { Saving.closed(); return accept; }
+            if (e.text == Key.Escape && Menu.naming) { Menu.naming = false; return accept; }
+            if (e.text == Key.Escape && Menu.shown) { Menu.shown = false; return accept; }
+            if (e.text == Key.Escape && Lists.chosen > 1 && !Nav.settings-shown && !Sound.shown && !Sleep.shown && !Importing.shown && !Saving.sheet) { Lists.with-chosen("none"); return accept; }
+            if (e.modifiers.control && (e.text == "a" || e.text == "A")) { Lists.choose-all(); return accept; }
+            if (e.text == Key.Delete && Lists.chosen > 0 && Nav.page == Page.collection && Lists.page-kind == "playlist") { Lists.with-chosen("leave"); return accept; }
+            if (e.text == Key.Escape && Nav.settings-shown) { Nav.show-settings(false); return accept; }
+            if (e.text == Key.Escape && Importing.shown) { Importing.shown = false; return accept; }
+            if (e.text == Key.Escape && Sleep.shown) { Sleep.shown = false; return accept; }
             if (e.text == Key.Escape && Sound.shown) { Sound.shown = false; return accept; }
-            if (e.text == Key.Escape && Nav.page == Page.lyrics) { Nav.back(); return accept; }
+            if ((e.text == Key.Escape || e.text == "f" || e.text == "F") && Nav.page == Page.lyrics) { Nav.back(); return accept; }
+            if (!e.modifiers.control && !e.modifiers.alt) {
+                if (e.text == "p" || e.text == "P") { Nav.mini-player(); return accept; }
+                if (e.text == "m" || e.text == "M") { Player.mute(); return accept; }
+                if (e.text == "h" || e.text == "H") { Player.cycle-shuffle(); return accept; }
+                if (e.text == "r" || e.text == "R") { Player.cycle-repeat(); return accept; }
+                if (e.text == "l" || e.text == "L") { Nav.panel-shown = !Nav.panel-shown; return accept; }
+                if (e.text == "f" || e.text == "F") { Nav.navigate(Page.lyrics); return accept; }
+            }
             reject
         }
 
@@ -146,7 +169,7 @@ export component AppWindow inherits Window {
             height: 64px;
             changed has-hover => { Nav.on-bar = self.has-hover; }
         }
-        if Nav.page != Page.lyrics: VerticalLayout {
+        if Nav.page != Page.lyrics && !Nav.mini: VerticalLayout {
             x: 0;
             y: 0;
             width: root.width;
@@ -167,7 +190,8 @@ export component AppWindow inherits Window {
                     PageHost { }
                 }
                 if root.panel: NowPlayingPanel {
-                    width: Metrics.right-panel;
+                    width: Nav.panel-width;
+                    tall: root.height;
                 }
             }
             PlayBar { compact: !root.roomy; }
@@ -175,7 +199,7 @@ export component AppWindow inherits Window {
 
         // The sidebar's edge: pulled to widen it, pushed in to fold it into its rail,
         // and pulled out of the rail again.
-        if Nav.page != Page.lyrics: Rectangle {
+        if Nav.page != Page.lyrics && !Nav.mini: Rectangle {
             x: (Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail) + 6px;
             y: 64px;
             width: 12px;
@@ -208,6 +232,34 @@ export component AppWindow inherits Window {
             }
         }
 
+        // The right panel's edge, pulled the same way; a double click puts it back.
+        if root.panel && Nav.page != Page.lyrics && !Nav.mini: Rectangle {
+            x: root.width - Nav.panel-width - 18px;
+            y: 64px;
+            width: 12px;
+            height: root.height - 64px - 88px;
+            Rectangle {
+                x: 5px;
+                y: parent.height * 0.14;
+                width: 2px;
+                height: parent.height * 0.72;
+                border-radius: 1px;
+                background: grip.has-hover || grip.pressed ? Theme.accent.transparentize(0.3) : transparent;
+            }
+            grip := TouchArea {
+                mouse-cursor: ew-resize;
+                moved => {
+                    // Pushed against the side it closes.
+                    if (self.pressed && root.width - parent.x - self.mouse-x < 170px) { Nav.panel-shown = false; Nav.pulled(); }
+                    else if (self.pressed) { Nav.panel-wide = clamp(root.width - parent.x - self.mouse-x - 12px, 260px, Nav.panel-room); }
+                }
+                pointer-event(e) => {
+                    if (e.kind == PointerEventKind.up) { Nav.pulled(); }
+                }
+                double-clicked => { Nav.panel-wide = 340px; Nav.pulled(); }
+            }
+        }
+
         if Nav.page == Page.lyrics: LyricsPage {
             x: 0;
             y: 0;
@@ -215,14 +267,35 @@ export component AppWindow inherits Window {
             height: root.height;
         }
 
+        if Nav.settings-shown && Nav.page != Page.lyrics: SettingsLayer { width: root.width; height: root.height; }
+        if Devices.shown && Nav.page != Page.lyrics: DevicesLayer { width: root.width; height: root.height; }
+        if Devices.lost: LostLayer { width: root.width; height: root.height; }
+        if Saving.quick: QuickSave { width: root.width; height: root.height; }
+        if Saving.sheet: SaveLayer { width: root.width; height: root.height; }
+        if Importing.shown: ImportLayer { width: root.width; height: root.height; }
         if Sound.shown: SoundLayer { width: root.width; height: root.height; }
-        if SongMenu.shown: SongMenuLayer { width: root.width; height: root.height; }
-        if root.frameless: WindowButtons {
+        if Sleep.shown: SleepLayer { width: root.width; height: root.height; }
+        if Menu.shown: MenuLayer { width: root.width; height: root.height; }
+        if Menu.naming: NameLayer { width: root.width; height: root.height; }
+        if Welcome.news: NewsLayer { width: root.width; height: root.height; }
+        if Welcome.shown: WelcomeLayer { width: root.width; height: root.height; }
+        Clipboard { }
+        if Nav.mini: MiniPlayer { width: root.width; height: root.height; }
+        if root.frameless && Nav.page != Page.lyrics && !Nav.mini && !(root.height < 980px && (Nav.settings-shown || Saving.sheet || Sound.shown || Sleep.shown || Importing.shown)): WindowButtons {
             ink: Nav.page == Page.lyrics ? white : Theme.muted;
             x: root.width - self.width - 10px;
             y: 16px;
             width: 124px;
             height: 32px;
+        }
+        if Lists.dragging: Rectangle {
+            x: clamp(Lists.drag-x + 14px, 0px, root.width - self.width);
+            y: clamp(Lists.drag-y + 10px, 0px, root.height - self.height);
+            width: min(280px, pulled.preferred-width + 28px);
+            height: 36px;
+            border-radius: 18px;
+            background: Lists.drag-onto != "" ? Theme.accent : Theme.highest;
+            pulled := Text { x: 14px; width: parent.width - 28px; text: Lists.drag-words; font-size: 13px; font-weight: 600; color: Lists.drag-onto != "" ? Theme.on-accent : Theme.foreground; vertical-alignment: center; overflow: elide; }
         }
         TipLayer { width: root.width; height: root.height; }
         ToastLayer { width: root.width; height: root.height; }

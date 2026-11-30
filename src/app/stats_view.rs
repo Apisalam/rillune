@@ -32,7 +32,7 @@ impl PlayerApp {
                     .cursor_pointer()
                     .text_size(desktop::fs(13.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(on, |pill| pill.bg(self.foreground()).text_color(self.background()))
+                    .when(on, |pill| pill.bg(self.accent_container()).text_color(self.on_accent_container()))
                     .when(!on, |pill| {
                         pill.bg(wash.opacity(0.08))
                             .text_color(self.foreground())

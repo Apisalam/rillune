@@ -1,0 +1,197 @@
+// Play on: where the music comes out, after its boards.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Devices, DeviceRow, Player } from "state.slint";
+import { Bar, Button, Switch, IconButton, Scrim, Sheet } from "widgets.slint";
+
+// Three bars that dance while it plays there.
+component Dancing inherits Rectangle {
+    in property <color> ink;
+    property <float> t;
+    width: 14px;
+    height: 14px;
+    Timer {
+        interval: 120ms;
+        running: Player.playing && Theme.rich && !Theme.reduced-motion;
+        triggered => { root.t += 1; }
+    }
+    for k in 3: Rectangle {
+        property <float> h: [0.5, 0.95, 0.65][k] * (0.72 + 0.28 * sin((root.t * (44 + k * 17) + k * 90) * 1deg));
+        x: k * 5px;
+        y: parent.height - self.height;
+        width: 3px;
+        height: parent.height * self.h;
+        border-radius: 1px;
+        background: root.ink;
+        animate height { duration: Theme.t-hover; }
+    }
+}
+
+component Row inherits Rectangle {
+    in property <DeviceRow> d;
+    height: d.quiet ? 58px : d.toggle ? max(56px, words.preferred-height + 18px) : 56px;
+    border-radius: 14px * Theme.corner;
+    property <color> ink: d.on ? Theme.on-accent-container : Theme.foreground;
+    background: d.on ? Theme.accent-container : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
+    accessible-role: radio-button;
+    accessible-label: d.name + (d.note == "" ? "" : ", " + d.note);
+    accessible-checked: d.on || d.tick;
+    accessible-action-default => { if (!root.d.quiet) { Devices.pick(root.d.key); } }
+    ta := TouchArea {
+        enabled: !root.d.quiet;
+        mouse-cursor: root.d.quiet ? default : pointer;
+        clicked => { Devices.pick(root.d.key); }
+    }
+    fs := FocusScope {
+        focus-on-click: false;
+        focus-on-tab-navigation: !root.d.quiet;
+        key-pressed(e) => {
+            if (e.text == " " || e.text == "\n") { Devices.pick(root.d.key); return accept; }
+            reject
+        }
+    }
+    if fs.has-focus: Rectangle { border-radius: root.border-radius; border-width: 2px; border-color: Theme.lit; }
+    HorizontalLayout {
+        padding-left: 12px;
+        padding-right: 14px;
+        spacing: 14px;
+        Rectangle {
+            width: 38px;
+            Rectangle {
+                width: 38px;
+                height: 38px;
+                border-radius: 12px * Theme.corner;
+                background: root.d.on ? Theme.accent : Theme.raised;
+                Image {
+                    source: root.d.quiet ? Icons.devices : root.d.toggle ? Icons.lock : root.d.icon == 0 ? Icons.computer : root.d.icon == 1 ? Icons.speaker : root.d.icon == 2 ? Icons.headphones : Icons.tv;
+                    width: 20px;
+                    height: 20px;
+                    colorize: root.d.on ? Theme.on-accent : Theme.muted;
+                }
+            }
+        }
+        words := VerticalLayout {
+            alignment: center;
+            spacing: 1px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            Text { text: root.d.name; font-size: 14.5px; font-weight: 600; color: root.ink; overflow: elide; }
+            if root.d.note != "": Text { text: root.d.note; font-size: 12.5px; color: root.d.lost ? Theme.danger : root.d.on ? root.ink : Theme.muted; overflow: elide; wrap: root.d.quiet || root.d.toggle ? word-wrap : no-wrap; }
+        }
+        if root.d.bluetooth: Image { y: (parent.height - self.height) / 2; source: Icons.bluetooth; width: 17px; height: 17px; colorize: Theme.muted; }
+        if root.d.toggle: Switch { y: (parent.height - self.height) / 2; checked: root.d.tick; toggled => { Devices.pick(root.d.key); } }
+        if root.d.tick && !root.d.toggle: Image { y: (parent.height - self.height) / 2; source: Icons.check; width: 18px; height: 18px; colorize: Theme.lit; }
+        if root.d.tag != "" && !(root.d.on && Player.playing && !root.d.lost): Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: word.preferred-width + 16px;
+            height: 21px;
+            border-radius: 10.5px;
+            border-width: 1px;
+            border-color: root.d.on ? root.ink.transparentize(0.5) : Theme.border;
+            word := Text { text: root.d.tag; font-size: 11px; font-weight: 600; color: root.d.on ? root.ink : Theme.muted; }
+        }
+        if root.d.on && Player.playing && !root.d.lost && !root.d.starting: Dancing { y: (parent.height - self.height) / 2; ink: root.ink; }
+    }
+}
+
+export component DevicesLayer inherits Rectangle {
+    in property <length> bar-height: 96px;
+    property <length> most: root.height - root.bar-height - 64px;
+    TouchArea { clicked => { Devices.shown = false; } }
+    Sheet {
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - root.bar-height;
+        width: 384px;
+        height: min(root.most, body.preferred-height);
+        TouchArea { }
+        Flickable {
+            content-height: body.preferred-height;
+            body := VerticalLayout {
+                padding: 10px;
+                padding-top: 18px;
+                spacing: 3px;
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 8px;
+                    padding-bottom: 8px;
+                    spacing: 10px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        spacing: 1px;
+                        Text { text: "Play on"; font-size: 19px; font-weight: 700; color: Theme.foreground; }
+                        Text { text: Devices.words; font-size: 13px; color: Theme.muted; overflow: elide; }
+                    }
+                    IconButton {
+                        y: (parent.height - self.height) / 2;
+                        size: 36px;
+                        glyph: 17px;
+                        icon: Icons.reset;
+                        seat: true;
+                        enabled: !Devices.looking;
+                        label: Devices.looking ? "Looking" : "Look again";
+                        clicked => { Devices.look(); }
+                    }
+                }
+                for d in Devices.rows: VerticalLayout {
+                    if d.section != "": HorizontalLayout {
+                        padding-left: 14px;
+                        Text { text: d.section; font-size: 13px; font-weight: 700; color: Theme.muted; height: 34px; vertical-alignment: center; }
+                    }
+                    Row { d: d; }
+                    // A device is as loud as it was made there, not as this computer is.
+                    if d.on && d.tag != "" && !d.lost: HorizontalLayout {
+                        height: 38px;
+                        padding-left: 24px;
+                        padding-right: 16px;
+                        spacing: 14px;
+                        Image { y: (parent.height - self.height) / 2; source: Player.volume <= 0.001 ? Icons.volume-off : Icons.volume; width: 17px; height: 17px; colorize: Theme.muted; }
+                        Bar {
+                            y: (parent.height - self.height) / 2;
+                            horizontal-stretch: 1;
+                            value: Player.volume;
+                            fill: Theme.lit;
+                            track: Theme.highest;
+                            moved(v) => { Player.set-volume(v); }
+                            released(v) => { Player.set-volume(v); }
+                        }
+                        Text { width: 28px; text: round(Player.volume * 100); font-size: 12.5px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+                    }
+                }
+                Rectangle { height: 13px; Rectangle { x: 12px; y: 6px; width: parent.width - 24px; height: 1px; background: Theme.border.transparentize(0.5); } }
+                HorizontalLayout {
+                    Button { ghost: true; has-icon: true; icon: Icons.bluetooth; font-size: 13px; text: "Pair a Bluetooth device"; clicked => { Devices.system("pair"); } }
+                    Rectangle { horizontal-stretch: 1; }
+                    Button { ghost: true; font-size: 13px; text: "Sound settings"; clicked => { Devices.system("sound"); } }
+                }
+            }
+        }
+    }
+}
+
+// The device that played has gone.
+export component LostLayer inherits Rectangle {
+    Scrim { width: root.width; height: root.height; }
+    TouchArea { }
+    Sheet {
+        x: (root.width - self.width) / 2;
+        y: (root.height - self.height) / 2;
+        width: 440px;
+        height: lost.preferred-height;
+        lost := VerticalLayout {
+            padding: 24px;
+            spacing: 8px;
+            Text { text: Devices.why; font-size: 18px; font-weight: 700; color: Theme.foreground; wrap: word-wrap; }
+            Text { text: "The music is paused at " + Devices.place + "."; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
+            HorizontalLayout {
+                padding-top: 14px;
+                spacing: 8px;
+                alignment: end;
+                Button { text: "Try again"; clicked => { Devices.again(); } }
+                Button { primary: true; text: "Play here"; clicked => { Devices.here(); } }
+            }
+        }
+    }
+}

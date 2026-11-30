@@ -24,6 +24,8 @@ mod row_menu;
 mod search;
 mod settings_view;
 mod shell;
+mod sound_view;
+mod sources_view;
 mod vizlayer;
 mod system;
 mod updates;
@@ -176,6 +178,7 @@ enum Modal {
     Playlist(Option<i64>),
     Import,
     Sound,
+    Sleep,
     Mode(String),
     Welcome,
     Track(Track),
@@ -184,22 +187,10 @@ enum Modal {
     About,
     Tools,
     Keys,
-    /// TIDAL sign-in: the client fields, then the code to confirm in a browser.
-    Tidal,
     /// Asked before a playlist is deleted: its id and name.
     ConfirmDelete(i64, String),
 }
 
-/// The TIDAL sign-in runs in two steps: ask for a code, then wait for the listener
-/// to confirm it.
-enum TidalJob {
-    Start(String),
-    Wait(String, String, crate::source::tidal::DeviceCode),
-}
-enum TidalDone {
-    Code(crate::source::tidal::DeviceCode),
-    Account(crate::source::tidal::Account),
-}
 
 pub struct PlayerApp {
     data: PathBuf,
@@ -245,6 +236,8 @@ pub struct PlayerApp {
     /// Whether a save has already been armed for the current rectangle.
     remembering: bool,
     viewport_height: f32,
+    /// The accent the window's icon was last drawn in.
+    icon_accent: u32,
     /// True while the now playing edge is being dragged, which is the only time
     /// the edge bar is painted.
     panel_drag: bool,
@@ -260,9 +253,7 @@ pub struct PlayerApp {
     scroll_sidebar: ScrollHandle,
     toast_ids: u64,
     settings_filter: Entity<InputState>,
-    searcher: Worker<(Tools, Fetch)>,
-    search_results: mpsc::Receiver<(u64, TracksResult)>,
-    search_version: u64,
+    seek: rillune_core::seek::Seek,
     home_worker: Worker<(Tools, Fetch)>,
     home_results: mpsc::Receiver<(u64, TracksResult)>,
     home_version: u64,
@@ -351,21 +342,7 @@ pub struct PlayerApp {
     shelf_worker: Worker<String>,
     shelf_results: mpsc::Receiver<(u64, Result<Vec<crate::source::Shelf>, String>)>,
     shelf_version: u64,
-    tidal_id: Entity<InputState>,
-    tidal_secret: Entity<InputState>,
-    tidal_worker: Worker<TidalJob>,
-    tidal_results: mpsc::Receiver<(u64, Result<TidalDone, String>)>,
-    tidal_version: u64,
     /// The code the listener is asked to confirm, while a sign-in is under way.
-    tidal_code: Option<crate::source::tidal::DeviceCode>,
-    tidal_busy: bool,
-    tidal_message: String,
-    /// Spotify: the listener's own client ID, and the sign-in waiting on the browser.
-    pub(super) spotify_input: Entity<InputState>,
-    pub(super) spotify_worker: Worker<crate::source::spotify::Login>,
-    spotify_results: mpsc::Receiver<(u64, Result<crate::source::spotify::Account, String>)>,
-    pub(super) spotify_version: u64,
-    pub(super) spotify_busy: bool,
     download_asked: mpsc::Sender<download::Job>,
     download_results: mpsc::Receiver<download::Report>,
     download_keys: HashSet<String>,
@@ -483,6 +460,15 @@ pub struct PlayerApp {
     /// karaoke sliders in the customise panel.
     progress_bounds: [std::rc::Rc<std::cell::Cell<Bounds<Pixels>>>; 6],
     effects: Vec<Entity<SliderState>>,
+    preamp_slider: Entity<SliderState>,
+    /// The equaliser's curve, and the dial beside it.
+    stage: Entity<sound_view::Stage>,
+    dial_bounds: std::rc::Rc<std::cell::RefCell<Option<Bounds<Pixels>>>>,
+    dial_held: Option<(f32, f32, f32)>,
+    /// Comparing: the song is heard as it was made.
+    sound_without: bool,
+    preset_naming: Option<String>,
+    preset_input: Entity<InputState>,
     _subscriptions: Vec<Subscription>,
     devices: Vec<String>,
     writable: bool,
@@ -524,6 +510,11 @@ pub struct PlayerApp {
     columns: columns::ColumnsState,
     /// The Stats page's report for the range on show.
     stats_report: Option<stats::Report>,
+    /// What an attached source is saying as it signs in, and how to stop it.
+    /// How much each kind of cache takes, and when that was counted.
+    storage: std::cell::RefCell<Option<(Instant, Vec<(rillune_core::storage::Kind, u64)>)>>,
+    source_said: HashMap<&'static str, String>,
+    source_waits: HashMap<&'static str, Arc<std::sync::atomic::AtomicU64>>,
     /// Square copies of covers, cut once so round and rounded frames draw true.
     squares: square::Squares,
 }
@@ -641,31 +632,12 @@ impl PlayerApp {
                 .masked(true)
                 .default_value(settings.deepl_key.clone())
         });
-        crate::source::tidal::load(&data);
         crate::source::subsonic::load(&data);
-        crate::source::spotify::load(&data);
-        let spotify_input = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Spotify client ID")
-                .default_value(settings.spotify_client.clone())
-        });
-        let (spotify_worker, spotify_results) = Worker::new(
-            "rillune-spotify",
-            |login: crate::source::spotify::Login, ticket| {
-                crate::source::spotify::finish(login, ticket).map_err(|e| e.to_string())
-            },
-        );
+        crate::source::spotify::forget_sign_in(&data);
         let (browse_worker, browse_results) = Worker::new(
             "rillune-browse",
             |id: String, ticket| -> Result<crate::source::Page, String> {
-                if id.starts_with("tidal-") {
-                    crate::source::tidal::page(&id, ticket)
-                } else if id.starts_with("spotify-") {
-                    crate::source::spotify::page(&id, ticket)
-                } else {
-                    crate::source::ytm::page(&id, ticket)
-                }
-                .map_err(|e| e.to_string())
+                crate::source::ytm::page(&id, ticket).map_err(|e| e.to_string())
             },
         );
         let (card_art_asked, card_art_inbox) = mpsc::channel::<(String, String)>();
@@ -689,87 +661,16 @@ impl PlayerApp {
             });
         let (card_worker, card_results) = Worker::new(
             "rillune-cards",
-            |(query, source): (String, String), ticket| -> Result<Vec<crate::source::Card>, String> {
-                if source == crate::source::tidal::SOURCE {
-                    crate::source::tidal::search(&query, ticket).map(|f| f.cards)
-                } else if source == crate::source::spotify::SOURCE {
-                    crate::source::spotify::search(&query, ticket).map(|f| f.cards)
-                } else {
-                    crate::source::ytm::search(&query, crate::source::Filter::All, ticket)
-                        .map(|f| f.cards)
-                }
-                .map_err(|e| e.to_string())
+            |(query, _): (String, String), ticket| -> Result<Vec<crate::source::Card>, String> {
+                crate::source::ytm::search(&query, crate::source::Filter::All, ticket)
+                    .map(|f| f.cards)
+                    .map_err(|e| e.to_string())
             },
         );
         let (shelf_worker, shelf_results) = Worker::new(
             "rillune-shelves",
             |_: String, ticket| -> Result<Vec<crate::source::Shelf>, String> {
                 crate::source::ytm::home(ticket).map_err(|e| e.to_string())
-            },
-        );
-        crate::source::tidal::set_quality(&settings.tidal_quality);
-        let tidal_id = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("TIDAL client ID")
-                .default_value(settings.tidal_client.clone())
-        });
-        let tidal_secret = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Client secret (if the client has one)")
-                .masked(true)
-                .default_value(settings.tidal_secret.clone())
-        });
-        let (tidal_worker, tidal_results) = Worker::new(
-            "rillune-tidal",
-            |job: TidalJob, ticket| -> Result<TidalDone, String> {
-                use crate::source::tidal;
-                match job {
-                    TidalJob::Start(id) => tidal::start_login(&id)
-                        .map(TidalDone::Code)
-                        .map_err(|e| e.to_string()),
-                    TidalJob::Wait(id, secret, code) => {
-                        let started = Instant::now();
-                        loop {
-                            if ticket.canceled() {
-                                return Err("Sign-in canceled.".into());
-                            }
-                            if started.elapsed().as_secs() > code.expires_in {
-                                return Err("The sign-in code expired. Start again.".into());
-                            }
-                            match tidal::poll_login(&id, &secret, &code.device_code) {
-                                Ok(Some(account)) => return Ok(TidalDone::Account(account)),
-                                Ok(None) => {}
-                                Err(e) => return Err(e.to_string()),
-                            }
-                            let pause = tidal::poll_interval(&code);
-                            let until = Instant::now() + pause;
-                            while Instant::now() < until {
-                                if ticket.canceled() {
-                                    return Err("Sign-in canceled.".into());
-                                }
-                                std::thread::sleep(std::time::Duration::from_millis(100));
-                            }
-                        }
-                    }
-                }
-            },
-        );
-        let (searcher, search_results) = Worker::new(
-            "rillune-search",
-            |(tools, request): (Tools, Fetch), ticket| match request {
-                Fetch::Search(q, s) => {
-                    provider::search(&tools, &q, &s, ticket).map_err(|e| e.to_string())
-                }
-                Fetch::Playlist(link) => {
-                    provider::playlist(&tools, &link, ticket).map_err(|e| e.to_string())
-                }
-                Fetch::Home(seed, mode, source) => {
-                    home_songs(&tools, seed, &mode, &source, ticket)
-                }
-                Fetch::Radio(seed, mode, _) => {
-                    radio_songs(&seed, &mode, ticket).map_err(|e| e.to_string())
-                }
-                Fetch::Autoplay(..) => Ok(Vec::new()),
             },
         );
         let (home_worker, home_results) = Worker::new(
@@ -855,7 +756,7 @@ impl PlayerApp {
             });
         let (download_asked, download_results) = download::queue();
         let specs = [
-            (0.5, 1.75, 0.01, settings.speed),
+            (0.5, 2., 0.01, settings.speed),
             (-12., 12., 0.1, settings.pitch),
             (0., 1., 0.01, settings.reverb),
             (0., 1., 0.01, settings.echo),
@@ -897,6 +798,18 @@ impl PlayerApp {
                 .step(5.)
                 .default_value(settings.panel_viz_smooth as f32)
         });
+        let preamp_slider = cx.new(|_| SliderState::new().min(-12.).max(12.).step(0.5).default_value(settings.preamp));
+        let preset_input = cx.new(|cx| InputState::new(window, cx).placeholder("Name"));
+        let stage = {
+            let levels = engine.levels_handle();
+            let app = cx.weak_entity();
+            let eq = settings.eq;
+            cx.new(|_| {
+                let mut stage = sound_view::Stage::new(app, levels);
+                stage.eq = eq;
+                stage
+            })
+        };
         let mut effects: Vec<_> = specs
             .into_iter()
             .map(|(min, max, step, value)| {
@@ -940,9 +853,13 @@ impl PlayerApp {
                     this.search_deadline = Some(
                         Instant::now() + Duration::from_millis(crate::theme::SEARCH_SETTLE_MS),
                     );
-                    this.searcher.cancel();
-                    this.search_version = 0;
-                    this.results.clear();
+                    this.seek.cancel();
+                    if !this.settings.offline {
+                        let source = this.source.clone();
+                        this.seek.warm(&source);
+                    }
+                    // The listener's own songs are found with every letter.
+                    this.results = if q.is_empty() { Vec::new() } else { this.store.page(&q, "", "Title", 0, 80).unwrap_or_default() };
                     this.searching = !q.is_empty();
                     // The classic and column skins have no suggestion list under the
                     // field: their results go straight to the search page.
@@ -1004,28 +921,30 @@ impl PlayerApp {
                 cx.notify();
             }));
         }
+        subscriptions.push(cx.subscribe_in(&preamp_slider, window, |this, _, event, _, cx| {
+            let SliderEvent::Change(value) = event;
+            this.settings.preamp = value.start();
+            this.sound_without = false;
+            this.apply_audio_live(cx);
+        }));
+        subscriptions.push(cx.subscribe_in(&preset_input, window, |this, _, event, _, cx| {
+            if matches!(event, InputEvent::PressEnter { .. }) {
+                this.preset_named(cx);
+            }
+        }));
         for (i, slider) in effects.iter().enumerate() {
             subscriptions.push(cx.subscribe_in(slider, window, move |this, _, event, window, cx| {
                 let SliderEvent::Change(value) = event;
                 let value = value.start();
+                this.sound_without = false;
                 match i {
-                    // Linked, the two are one control seen two ways.
-                    0 => {
-                        this.settings.speed = value;
-                        if this.settings.link_pitch {
-                            this.settings.pitch = 12. * value.log2();
-                            let pitch = this.settings.pitch;
-                            this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
-                        }
-                    }
-                    1 if this.settings.link_pitch => {
-                        this.settings.speed = 2f32.powf(value / 12.).clamp(0.5, 1.75);
-                        this.settings.pitch = 12. * this.settings.speed.log2();
+                    // Speed and pitch are one control seen two ways, until they are parted.
+                    0 | 1 => {
+                        if i == 0 { this.settings.set_speed(value) } else { this.settings.set_pitch(value) }
                         let (speed, pitch) = (this.settings.speed, this.settings.pitch);
                         this.effects[0].update(cx, |s, cx| s.set_value(speed, window, cx));
                         this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
                     }
-                    1 => this.settings.pitch = value,
                     2 => this.settings.reverb = value,
                     3 => this.settings.echo = value,
                     4 => this.settings.distortion = value,
@@ -1059,6 +978,16 @@ impl PlayerApp {
         let mut app = Self {
             squares,
             stats_report: None,
+            storage: std::cell::RefCell::default(),
+            source_said: HashMap::new(),
+            source_waits: HashMap::new(),
+            preamp_slider,
+            stage,
+            dial_bounds: std::rc::Rc::default(),
+            dial_held: None,
+            sound_without: false,
+            preset_naming: None,
+            preset_input,
             columns: columns_state,
             scroll_settings: ScrollHandle::new(),
             desktop: desktop_prefs,
@@ -1087,6 +1016,7 @@ impl PlayerApp {
             window_seen: [0., 0., 0., 0.],
             remembering: false,
             viewport_height: 900.,
+            icon_accent: 0,
             panel_drag: false,
             toasts: Vec::new(),
             scroll_home: ScrollHandle::new(),
@@ -1098,9 +1028,7 @@ impl PlayerApp {
             scroll_sidebar: ScrollHandle::new(),
             toast_ids: 0,
             settings_filter,
-            searcher,
-            search_results,
-            search_version: 0,
+            seek: rillune_core::seek::Seek::new(|| {}),
             home_worker,
             home_results,
             home_version: 0,
@@ -1163,19 +1091,6 @@ impl PlayerApp {
             shelf_worker,
             shelf_results,
             shelf_version: 0,
-            tidal_id,
-            tidal_secret,
-            tidal_worker,
-            tidal_results,
-            tidal_version: 0,
-            tidal_code: None,
-            tidal_busy: false,
-            tidal_message: String::new(),
-            spotify_input,
-            spotify_worker,
-            spotify_results,
-            spotify_version: 0,
-            spotify_busy: false,
             download_asked,
             download_results,
             download_keys: HashSet::new(),
@@ -1450,7 +1365,7 @@ impl PlayerApp {
             ("recommendation", &["Familiar", "Balanced", "Discovery"]),
             (
                 "lyricssource",
-                &["auto", "lrclib", "ytmusic", "tidal", "netease", "kugou", "musixmatch"],
+                &["auto", "lrclib", "ytmusic", "netease", "kugou", "musixmatch"],
             ),
             ("translateto", &["en", "es", "fr", "de", "pt", "ru", "ja", "ar"]),
             ("source", &[crate::provider::MUSIC, "SoundCloud"]),
@@ -1955,7 +1870,7 @@ impl PlayerApp {
         }
     }
     fn apply_audio(&mut self, cx: &mut Context<Self>) {
-        let _ = self.engine.send(Command::Settings(self.settings.clone()));
+        let _ = self.engine.send(Command::Settings(self.heard_settings()));
         self.save();
         self.wake(cx);
         cx.notify();
@@ -2035,15 +1950,7 @@ impl PlayerApp {
     }
     /// Sets every effect and band from a preset, sliders included.
     fn apply_preset(&mut self, preset: crate::model::Preset, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings.speed = preset.speed.clamp(0.5, 1.75);
-        self.settings.pitch = preset.pitch.clamp(-12., 12.);
-        self.settings.link_pitch = false;
-        self.settings.reverb = preset.reverb.clamp(0., 1.);
-        self.settings.echo = preset.echo.clamp(0., 1.);
-        self.settings.distortion = preset.distortion.clamp(0., 1.);
-        for (i, band) in preset.eq.iter().enumerate() {
-            self.settings.eq[i] = band.clamp(-12., 12.);
-        }
+        self.settings.apply_preset(&preset);
         let values = [
             self.settings.speed,
             self.settings.pitch,
@@ -2062,7 +1969,7 @@ impl PlayerApp {
     /// What a slider does while it is dragged: the sound changes at once, the
     /// settings are written once the hand has stopped.
     fn apply_audio_live(&mut self, cx: &mut Context<Self>) {
-        let _ = self.engine.send(Command::Settings(self.settings.clone()));
+        let _ = self.engine.send(Command::Settings(self.heard_settings()));
         self.save_soon(cx);
         self.wake(cx);
         cx.notify();
@@ -2100,7 +2007,7 @@ impl PlayerApp {
         self.ticking = true;
         cx.spawn(async move |this, cx| {
             loop {
-                gpui::Timer::after(Duration::from_millis(100)).await;
+                gpui::Timer::after(Duration::from_millis(40)).await;
                 let active = this
                     .update(cx, |app, cx| {
                         let active = app.poll(cx);
@@ -2141,14 +2048,12 @@ impl PlayerApp {
                     .unwrap_or_default();
                 if !self.settings.offline && self.source != "Local" {
                     self.cards.clear();
-                    if self.source == provider::MUSIC || self.source == crate::source::tidal::SOURCE {
+                    if self.source == provider::MUSIC {
                         self.card_version = self
                             .card_worker
                             .submit((query.clone(), self.source.clone()));
                     }
-                    self.search_version = self
-                        .searcher
-                        .submit((self.tools(), Fetch::Search(query, self.source.clone())));
+                    self.seek.ask(self.tools(), &query, &self.source);
                     self.searching = true;
                 } else {
                     self.searching = false;
@@ -2216,34 +2121,23 @@ impl PlayerApp {
             }
             changed = true;
         }
-        while let Ok((version, result)) = self.search_results.try_recv() {
-            if version != self.search_version {
-                continue;
-            }
+        while let Some(found) = self.seek.next() {
             self.searching = false;
-            match result {
+            match found.tracks {
                 Ok(tracks) => {
-                    {
-                        let mut ids: HashSet<_> =
-                            self.results.iter().map(|t| t.id.clone()).collect();
-                        let fresh: Vec<Track> = tracks
-                            .into_iter()
-                            .filter(|t| ids.insert(t.id.clone()))
-                            .collect();
-                        for saved in self.store.ingest_all(&fresh).unwrap_or_default() {
-                            if !saved.blocked {
-                                self.results.push(saved)
-                            }
-                        }
-                        self.request_art(self.results.iter().take(12).cloned().collect());
-                        if self.page == Page::Search {
-                            self.rows = self.results.clone();
+                    let mut ids: HashSet<_> = self.results.iter().map(|t| t.id.clone()).collect();
+                    let fresh: Vec<Track> = tracks.into_iter().filter(|t| ids.insert(t.id.clone())).collect();
+                    for saved in self.store.ingest_all(&fresh).unwrap_or_default() {
+                        if !saved.blocked {
+                            self.results.push(saved)
                         }
                     }
+                    self.request_art(self.results.iter().take(12).cloned().collect());
+                    if self.page == Page::Search {
+                        self.rows = self.results.clone();
+                    }
                 }
-                Err(e) => {
-                    self.status = e;
-                }
+                Err(e) => self.status = e,
             }
             changed = true;
         }
@@ -2382,60 +2276,6 @@ impl PlayerApp {
                     if let Some(entry) = list.iter_mut().find(|e| e.id == t.id) {
                         entry.cover = t.cover.clone();
                     }
-                }
-            }
-            changed = true;
-        }
-        while let Ok((v, result)) = self.spotify_results.try_recv() {
-            if v != self.spotify_version {
-                continue;
-            }
-            self.spotify_busy = false;
-            match result {
-                Ok(account) => {
-                    let who = if account.name.is_empty() { "your account".to_string() } else { account.name.clone() };
-                    self.say(format!("Signed in to Spotify as {who}."), ToastKind::Success, cx);
-                }
-                Err(error) => self.say(error, ToastKind::Error, cx),
-            }
-            changed = true;
-        }
-        while let Ok((v, result)) = self.tidal_results.try_recv() {
-            if v != self.tidal_version {
-                continue;
-            }
-            match result {
-                Ok(TidalDone::Code(code)) => {
-                    self.tidal_message = format!(
-                        "Confirm the code {} in your browser. Rillune is waiting for TIDAL.",
-                        code.user_code
-                    );
-                    cx.open_url(&code.link);
-                    let id = self.settings.tidal_client.clone();
-                    let secret = self.settings.tidal_secret.clone();
-                    self.tidal_code = Some(code.clone());
-                    self.tidal_version = self.tidal_worker.submit(TidalJob::Wait(id, secret, code));
-                }
-                Ok(TidalDone::Account(account)) => {
-                    self.tidal_busy = false;
-                    self.tidal_code = None;
-                    self.tidal_message.clear();
-                    let who = if account.name.is_empty() {
-                        "your account".to_string()
-                    } else {
-                        account.name.clone()
-                    };
-                    self.say(format!("Signed in to TIDAL as {who}."), ToastKind::Success, cx);
-                    if matches!(self.modal, Modal::Tidal) {
-                        self.modal = Modal::None;
-                    }
-                    self.apply_audio(cx);
-                }
-                Err(error) => {
-                    self.tidal_busy = false;
-                    self.tidal_code = None;
-                    self.tidal_message = error.clone();
-                    self.say(error, ToastKind::Error, cx);
                 }
             }
             changed = true;
@@ -2619,6 +2459,7 @@ impl PlayerApp {
                     .len()
                     .saturating_sub(self.state.queue.current.unwrap_or(0) + 1);
                 if self.settings.autoplay
+                    && !self.system.sleep.at_end_of_queue()
                     && self.state.queue.repeat == 0
                     && (self.settings.offline || self.source == "Local")
                     && left <= crate::recommend::REFILL_AT
@@ -2652,6 +2493,7 @@ impl PlayerApp {
                 // going: asked for once per song when three or fewer remain, and not at
                 // all while repeat is on, since the listener asked for the list again.
                 if self.settings.autoplay
+                    && !self.system.sleep.at_end_of_queue()
                     && !self.settings.offline
                     && self.source != "Local"
                     && self.state.queue.repeat == 0
@@ -2675,8 +2517,6 @@ impl PlayerApp {
             || self.squares.pending()
             // A suggestions list waiting to close keeps the loop alive until it has.
             || self.suggestions_until.is_some()
-            || self.tidal_busy
-            || self.spotify_busy
             || self.remote_loading
             || !self.card_art_pending.is_empty()
             || self.searching
@@ -2704,6 +2544,9 @@ impl PlayerApp {
                 self.settings.lyrics_source.clone(),
             ));
             self.lyric_loading = true;
+            if let Some(next) = self.state.queue.next(true).and_then(|i| self.state.queue.tracks.get(i)) {
+                lyrics::prefetch(next, &self.data.join("lyrics"), &self.settings.lyrics_source);
+            }
         } else if track.is_local() {
             self.lyrics = Lyrics::local(&PathBuf::from(&track.location).with_extension("lrc"))
                 .unwrap_or_default();
@@ -3351,12 +3194,10 @@ impl PlayerApp {
         // A song waiting to be filed belongs to the dialog that was open, so it
         // goes when the dialog goes — cancelling must not file it later by accident.
         self.pick_pending = None;
-        // Closing the sign-in stops the wait for TIDAL as well.
-        if matches!(self.modal, Modal::Tidal) && self.tidal_busy {
-            self.tidal_worker.cancel();
-            self.tidal_busy = false;
-            self.tidal_code = None;
+        if std::mem::take(&mut self.sound_without) {
+            let _ = self.engine.send(Command::Settings(self.settings.clone()));
         }
+        self.preset_naming = None;
         self.modal = Modal::None;
         cx.notify();
     }
@@ -3370,6 +3211,7 @@ impl PlayerApp {
             Modal::Playlist(..) => "playlist",
             Modal::Import => "import",
             Modal::Sound => "sound",
+            Modal::Sleep => "sleep",
             Modal::Mode(..) => "mode",
             Modal::Welcome => "welcome",
             Modal::Track(..) => "track",
@@ -3378,7 +3220,6 @@ impl PlayerApp {
             Modal::About => "about",
             Modal::Tools => "tools",
             Modal::Keys => "keys",
-            Modal::Tidal => "tidal",
             Modal::ConfirmDelete(..) => "confirm delete",
         }
     }
@@ -3467,7 +3308,7 @@ impl PlayerApp {
         let count = add.len();
         if count > 0 {
             Arc::make_mut(&mut self.state.queue).tracks.extend(add.iter().cloned());
-            let _ = self.engine.send(Command::Append(add));
+            let _ = self.engine.send(Command::Continue(add));
             if self.page == Page::Queue {
                 self.refresh();
             }
@@ -3495,6 +3336,11 @@ impl Render for PlayerApp {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.viewport_width = f32::from(window.viewport_size().width);
         self.viewport_height = f32::from(window.viewport_size().height);
+        let accent = self.tint().accent;
+        if self.icon_accent != accent {
+            self.icon_accent = accent;
+            shell::window_icon(window, accent);
+        }
         self.scale = window.scale_factor();
         if let Some(name) = self.import_name.take() {
             self.name.update(cx, |i, cx| i.set_value(name, window, cx));
@@ -3619,6 +3465,15 @@ impl Render for PlayerApp {
                 move |event, _, cx| {
                     let x = f32::from(event.event.position.x);
                     dragged.update(cx, |this, cx| {
+                        // Pushed against the side it closes; pulled back it is there again.
+                        let shown = width - x >= crate::theme::RIGHT_PANEL_CLOSE;
+                        if shown != this.right_panel {
+                            this.right_panel = shown;
+                            cx.notify();
+                        }
+                        if !shown {
+                            return;
+                        }
                         let next = crate::theme::panel_width_from_edge(width, x);
                         if (next - this.settings.right_panel_width).abs() > 0.5 {
                             this.settings.right_panel_width = next;

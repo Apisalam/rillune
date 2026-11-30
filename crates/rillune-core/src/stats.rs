@@ -94,6 +94,18 @@ pub fn logged_since(path: &Path, since: i64) -> HashMap<String, u32> {
         .unwrap_or_default()
 }
 
+/// Each play with its time since `since`, the oldest first.
+pub fn plays_since(path: &Path, since: i64) -> Vec<(String, i64)> {
+    if !path.is_file() {
+        return Vec::new();
+    }
+    let Ok(connection) = open_log(path) else { return Vec::new() };
+    connection
+        .prepare("SELECT id, at FROM plays WHERE at >= ?1 ORDER BY at LIMIT 60000")
+        .and_then(|mut st| st.query_map([since], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default()
+}
+
 /// When the log started, if it has anything in it.
 pub fn log_start(path: &Path) -> Option<i64> {
     if !path.is_file() {
@@ -104,6 +116,24 @@ pub fn log_start(path: &Path) -> Option<i64> {
         .query_row("SELECT min(at) FROM plays", [], |r| r.get::<_, Option<i64>>(0))
         .ok()
         .flatten()
+}
+
+/// A day, as it is written everywhere: 2026-11-29.
+pub fn date(seconds: u64) -> String {
+    if seconds == 0 {
+        return String::new();
+    }
+    // Days to a civil date (Howard Hinnant's algorithm).
+    let days = (seconds / 86_400) as i64 + 719_468;
+    let era = days.div_euclid(146_097);
+    let doe = days - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let day = doy - (153 * mp + 2) / 5 + 1;
+    let month = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = yoe + era * 400 + i64::from(month <= 2);
+    format!("{year:04}-{month:02}-{day:02}")
 }
 
 /// The ranges the Stats page offers, with how far back each reaches.

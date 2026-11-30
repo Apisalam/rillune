@@ -7,7 +7,11 @@
 use crate::{Song, covers::Covers};
 use rillune_core::model::Track;
 use slint::{Model, ModelNotify, ModelTracker, SharedString};
-use std::{cell::RefCell, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeSet,
+    rc::Rc,
+};
 
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.) as u64;
@@ -17,6 +21,9 @@ pub fn clock(seconds: f64) -> String {
 pub struct SongModel {
     tracks: RefCell<Vec<Track>>,
     playing: RefCell<String>,
+    /// The rows chosen, and the most plays any of them has.
+    chosen: RefCell<BTreeSet<usize>>,
+    top: Cell<u32>,
     covers: Rc<RefCell<Covers>>,
     size: u32,
     notify: ModelNotify,
@@ -28,6 +35,8 @@ impl SongModel {
         Rc::new(Self {
             tracks: RefCell::new(Vec::new()),
             playing: RefCell::new(String::new()),
+            chosen: RefCell::default(),
+            top: Cell::new(0),
             covers,
             size,
             notify: ModelNotify::default(),
@@ -35,8 +44,33 @@ impl SongModel {
     }
 
     pub fn set(&self, tracks: Vec<Track>) {
+        // The same songs again (a cover has come) keep what is chosen of them.
+        let same = {
+            let old = self.tracks.borrow();
+            old.len() == tracks.len() && old.iter().zip(&tracks).all(|(a, b)| a.id == b.id)
+        };
+        if !same {
+            self.chosen.borrow_mut().clear();
+        }
+        self.top.set(tracks.iter().map(|t| t.plays).max().unwrap_or(0));
         *self.tracks.borrow_mut() = tracks;
         self.notify.reset();
+    }
+
+    pub fn chosen(&self) -> Vec<usize> {
+        self.chosen.borrow().iter().copied().collect()
+    }
+
+    /// Choose these rows and no others.
+    pub fn choose(&self, rows: &[usize]) {
+        let n = self.tracks.borrow().len();
+        let new: BTreeSet<usize> = rows.iter().copied().filter(|r| *r < n).collect();
+        let old = self.chosen.replace(new.clone());
+        for row in old.symmetric_difference(&new) {
+            if *row < n {
+                self.notify.row_changed(*row);
+            }
+        }
     }
 
     pub fn tracks(&self) -> Vec<Track> {
@@ -85,8 +119,8 @@ impl SongModel {
         }
     }
 
-    fn song(&self, t: &Track) -> Song {
-        let cover = self.covers.borrow_mut().get(t.cover.as_deref(), self.size);
+    fn song(&self, row: usize, t: &Track) -> Song {
+        let cover = self.covers.borrow_mut().of(t, self.size);
         Song {
             title: SharedString::from(t.title.as_str()),
             artist: SharedString::from(if t.artist.is_empty() { "Unknown artist" } else { t.artist.as_str() }),
@@ -96,6 +130,9 @@ impl SongModel {
             cover: cover.unwrap_or_default(),
             playing: *self.playing.borrow() == t.id,
             liked: t.liked,
+            chosen: self.chosen.borrow().contains(&row),
+            share: if self.top.get() > 0 { t.plays as f32 / self.top.get() as f32 } else { 0. },
+            count: crate::shared(&crate::plural(t.plays as usize, "play")),
             plays: if t.plays > 0 { crate::grouped(t.plays as usize).into() } else { SharedString::default() },
         }
     }
@@ -110,7 +147,7 @@ impl Model for SongModel {
 
     fn row_data(&self, row: usize) -> Option<Song> {
         let track = self.tracks.borrow().get(row).cloned()?;
-        Some(self.song(&track))
+        Some(self.song(row, &track))
     }
 
     fn model_tracker(&self) -> &dyn ModelTracker {
@@ -139,6 +176,18 @@ mod tests {
         model.update("c", |t| t.liked = true);
         assert!(model.row_data(2).unwrap().liked);
         assert!(model.row_data(3).is_none());
+    }
+
+    #[test]
+    fn what_is_chosen_stays_chosen_until_the_songs_are_others() {
+        let model = SongModel::new(Rc::new(RefCell::new(Covers::default())), crate::covers::ROW);
+        model.set(vec![track("a"), track("b"), track("c")]);
+        model.choose(&[2, 0, 9]);
+        assert_eq!(model.chosen(), [0, 2]);
+        model.set(vec![track("a"), track("b"), track("c")]);
+        assert!(model.row_data(2).unwrap().chosen);
+        model.set(vec![track("b"), track("a"), track("c")]);
+        assert!(model.chosen().is_empty());
     }
 
     #[test]

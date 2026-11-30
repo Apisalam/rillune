@@ -92,6 +92,10 @@ pub const fn mix(left: u32, right: u32, percent: u32) -> u32 {
     red << 16 | green << 8 | blue
 }
 
+/// What light mode wears where nobody chose an accent: a soft peach, terracotta where
+/// something is lit.
+pub const LIGHT_ACCENT: u32 = 0xD49C83;
+
 /// The accent row a person sees in Riff: seven named swatches in index.html.
 pub const ACCENTS: [(&str, u32); 7] = [
     ("Purple", 0xb69df8),
@@ -187,8 +191,8 @@ pub const RIGHT_PANEL_KEEP: f32 = 300.;
 /// left edge; inside it a 2 pixel bar at radius 1 runs from 14% to 86% of the
 /// height in `primary`, invisible until you are on it or dragging it, when it
 /// sits at 70%.
-pub const PANEL_EDGE_WIDTH: f32 = 12.;
-pub const PANEL_EDGE_OFFSET: f32 = -5.;
+pub const PANEL_EDGE_WIDTH: f32 = 18.;
+pub const PANEL_EDGE_OFFSET: f32 = -12.;
 pub const PANEL_EDGE_BAR: f32 = 2.;
 pub const PANEL_EDGE_INSET: f32 = 0.14;
 pub const PANEL_EDGE_ALPHA: f32 = 0.7;
@@ -199,6 +203,15 @@ pub fn panel_width(requested: f32, viewport: f32) -> f32 {
     let cap = (viewport - RIGHT_PANEL_KEEP).max(RIGHT_PANEL_MIN);
     requested.clamp(RIGHT_PANEL_MIN, RIGHT_PANEL_MAX.min(cap))
 }
+
+/// The cover in the now playing column: as wide as the column allows, and never so tall
+/// that the words under it have no room.
+pub fn panel_art(width: f32, window_height: f32) -> f32 {
+    (width - 2. * RIGHT_PANEL_PADDING).min((window_height * 0.4).max(160.)).max(120.)
+}
+
+/// Pulled in further than this the column closes.
+pub const RIGHT_PANEL_CLOSE: f32 = 170.;
 
 /// The width the panel ends up with when the edge is dragged to `x` in a window
 /// this wide: the panel sits on the right, so its width is whatever is left of
@@ -772,9 +785,11 @@ pub fn live(
         Skin::Columns => return COLUMNS,
         Skin::Rillune => {}
     }
+    let light = theme.eq_ignore_ascii_case("light");
+    let warm = light && accent(stored_accent) == DEFAULT_ACCENT;
     let settings = crate::palette::Theme {
-        accent: accent(stored_accent),
-        light: theme.eq_ignore_ascii_case("light"),
+        accent: if warm { LIGHT_ACCENT } else { accent(stored_accent) },
+        light,
         style: crate::palette::Style::parse(style),
         intensity: intensity.clamp(0, 100),
         brightness: brightness.clamp(0, 100),
@@ -782,7 +797,7 @@ pub fn live(
         ..crate::palette::Theme::default()
     };
     let tokens = crate::palette::generate(&settings);
-    Palette {
+    let mut p = Palette {
         background: tokens.background,
         lowest: tokens.container_lowest,
         low: tokens.container_low,
@@ -802,7 +817,83 @@ pub fn live(
         on_accent_container: tokens.on_primary_container,
         secondary_container: tokens.secondary_container,
         on_secondary_container: tokens.on_secondary_container,
+    };
+    if warm {
+        (p.accent, p.on_accent) = (LIGHT_ACCENT, 0x381A0D);
+        (p.accent_container, p.on_accent_container) = (0xF2D9CC, 0x4A2414);
+        (p.secondary_container, p.on_secondary_container) = (0xF6E7DF, 0x4A2414);
     }
+    // In light mode a pale accent is taken down until it reads: as a lit icon on a panel,
+    // and under the words of a button.
+    if settings.light {
+        for _ in 0..if warm { 0 } else { 20 } {
+            if contrast(p.accent, p.on_accent) >= 4.6 && contrast(p.accent, p.panel) >= 3.1 {
+                break;
+            }
+            p.accent = blend(p.accent, 0x000000, 0.06);
+        }
+        // The red of the source is one for both modes, and made for dark.
+        if p.danger == 0xf2b8b5 {
+            p.danger = 0xb3261e;
+        }
+        for _ in 0..20 {
+            if contrast(p.danger, p.panel) >= 4.6 {
+                break;
+            }
+            p.danger = blend(p.danger, 0x000000, 0.06);
+        }
+    }
+    p
+}
+
+/// The two colours of the logo's tile, from the accent: its hue, lit at the top and deep
+/// at the foot, and both dark enough for the white mark on it.
+pub fn brand(accent: u32) -> (u32, u32) {
+    let (hue, saturation, _) = crate::palette::rgb_to_hsl(accent);
+    // A grey accent keeps a grey logo.
+    let saturation = if saturation > 8 { saturation.clamp(50, 75) } else { saturation };
+    let shade = |from: i32, needs: f32| {
+        (5..=from).rev().map(|l| crate::palette::hsl(hue, saturation, l)).find(|c| contrast(*c, 0xffffff) >= needs).unwrap_or(0x101014)
+    };
+    (shade(62, 3.4), shade(30, 7.))
+}
+
+/// The accent as words are written in it: on this ground, at 4.5 and more.
+pub fn lit(accent: u32, ground: u32) -> u32 {
+    let mut c = accent;
+    for _ in 0..40 {
+        if contrast(c, ground) >= 4.6 {
+            break;
+        }
+        c = blend(c, if contrast(0xffffff, ground) > contrast(0, ground) { 0xffffff } else { 0x000000 }, 0.05);
+    }
+    c
+}
+
+/// A surface washed with a cover's colour, no stronger than lets `text` be read on it.
+pub fn wash(ground: u32, cover: u32, strength: f32, text: u32) -> u32 {
+    let mut strength = strength;
+    while strength > 0. {
+        let washed = blend(ground, cover, strength);
+        if contrast(washed, text) >= 4.6 {
+            return washed;
+        }
+        strength -= 0.03;
+    }
+    ground
+}
+
+/// How far apart two colours are in lightness: 1 for the same, 21 for black and white.
+pub fn contrast(a: u32, b: u32) -> f32 {
+    let light = |rgb: u32| {
+        let part = |shift: u32| {
+            let c = ((rgb >> shift) & 0xff) as f32 / 255.;
+            if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
+        };
+        0.2126 * part(16) + 0.7152 * part(8) + 0.0722 * part(0)
+    };
+    let (a, b) = (light(a), light(b));
+    (a.max(b) + 0.05) / (a.min(b) + 0.05)
 }
 
 /// The palette for a stored theme name: anything but "Light" keeps the dark set,
@@ -1646,7 +1737,7 @@ pub fn panel_viz_surface_height(viewport_height: f32) -> f32 {
 /// itself only searches on Enter; Rillune answers as you type as well, and waits
 /// this long after the last keystroke so a six letter word costs one search and not
 /// six. Enter skips the wait.
-pub const SEARCH_SETTLE_MS: u64 = 280;
+pub const SEARCH_SETTLE_MS: u64 = 120;
 
 /// Riff's `.empty-hint`, the line a list shows when it has nothing in it. Riff
 /// gives it no styling of its own, so it is body text in the list's colour.
@@ -1816,6 +1907,33 @@ mod tests {
     use super::*;
 
     #[test]
+    fn light_mode_is_warm_where_nobody_chose_an_accent() {
+        let light = super::live("Light", "", "classic", 85, 20, false);
+        let (hue, saturation, _) = crate::palette::rgb_to_hsl(light.accent);
+        assert!((8..=28).contains(&hue) && (25..=70).contains(&saturation), "{hue} {saturation}");
+        assert!(super::contrast(light.accent, light.on_accent) >= 4.5);
+        assert!(super::contrast(light.on_accent_container, light.accent_container) >= 4.5);
+        assert!(super::contrast(super::lit(light.accent, light.panel), light.panel) >= 4.5);
+        // The same for who has the default saved; an accent that was chosen stays.
+        assert_eq!(super::live("Light", "#5247D1", "classic", 85, 20, false).accent, light.accent);
+        let (hue, ..) = crate::palette::rgb_to_hsl(super::live("Light", "#10B981", "classic", 85, 20, false).accent);
+        assert!((130..=190).contains(&hue), "{hue}");
+        let (hue, ..) = crate::palette::rgb_to_hsl(super::live("Dark", "", "classic", 85, 20, false).accent);
+        assert!((230..=290).contains(&hue), "{hue}");
+    }
+
+    #[test]
+    fn a_covers_colour_never_costs_the_words_on_it() {
+        let covers = [0xff0000, 0x00ff00, 0x0000ff, 0xffff00, 0xf0f0f0, 0x101010, 0x8a6d3b, 0xe08ac0, 0x3fb0a0];
+        for (light, ground, text, muted) in [(false, 0x121214, 0xe6e6e8, 0xcac4d0), (true, 0xf3f3f3, 0x1b1b1f, 0x49454f)] {
+            for cover in covers {
+                let washed = super::wash(ground, cover, 0.75, muted);
+                assert!(super::contrast(washed, muted) >= 4.5 && super::contrast(washed, text) >= 4.5, "{cover:06x} {light}");
+            }
+        }
+    }
+
+    #[test]
     fn the_seven_riff_swatches_are_offered() {
         let names: Vec<&str> = ACCENTS.iter().map(|(name, _)| *name).collect();
         assert_eq!(
@@ -1884,7 +2002,7 @@ mod tests {
         assert_eq!(dark.border, 0x282a33);
         let light = live("light", "#5247d1", "classic", 85, 20, false);
         assert_eq!(light.background, 0xebebeb);
-        assert_eq!(light.accent, 0x433c90);
+        assert_eq!(light.accent, LIGHT_ACCENT);
         assert_ne!(
             live("Dark", "#f28b82", "classic", 85, 20, false).accent,
             dark.accent
@@ -1980,6 +2098,12 @@ mod tests {
     #[test]
     fn the_now_playing_column_respects_riffs_clamp() {
         assert_eq!(panel_width(RIGHT_PANEL, 1600.), 340.);
+        for width in [RIGHT_PANEL_MIN, 340., 500., RIGHT_PANEL_MAX] {
+            for height in [540., 900., 1440.] {
+                assert!(panel_art(width, height) <= width - 2. * RIGHT_PANEL_PADDING, "the cover never clips");
+            }
+        }
+        assert!(panel_art(500., 900.) > panel_art(340., 900.), "and grows with the column");
         assert_eq!(panel_width(900., 1600.), 720.);
         assert_eq!(panel_width(700., 800.), 500.);
         assert_eq!(panel_width(340., 520.), 260.);

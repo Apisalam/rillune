@@ -1,0 +1,178 @@
+// The import window, after its board: four ways in at the left, what was found at the
+// right, under the name it will have.
+
+import { ListView } from "std-widgets.slint";
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Importing, Nav, Prefs } from "state.slint";
+import { Empty, Button, Field, IconButton, Sheet, Scrim } from "widgets.slint";
+
+export component ImportLayer inherits Rectangle {
+    property <bool> narrow: self.width < 900px;
+    property <length> room: min(1000px, root.width - 64px) - (root.narrow ? 76px : 300px) - 64px;
+    Scrim { }
+    TouchArea { clicked => { Importing.shown = false; } }
+    Sheet {
+        width: min(1000px, root.width - 64px);
+        height: min(640px, root.height - 64px);
+        radius: 28px * Theme.corner;
+        fill: Theme.low;
+        rise: 18px;
+        TouchArea { }
+        HorizontalLayout {
+            Rectangle {
+                width: root.narrow ? 76px : 300px;
+                background: Theme.lowest;
+                VerticalLayout {
+                    padding: 16px;
+                    padding-top: 28px;
+                    spacing: 6px;
+                    alignment: start;
+                    if !root.narrow: Text { height: 44px; text: "  Import"; font-size: 24px; font-weight: 700; color: Theme.foreground; vertical-alignment: top; }
+                    for w[i] in [
+                        { icon: Icons.link, name: "Paste a link", note: "Spotify, YouTube, SoundCloud, Apple Music, Deezer" },
+                        { icon: Icons.headphones, name: "From an account", note: "Your music server" },
+                        { icon: Icons.files, name: "From this computer", note: "Songs, or a folder with everything in it" },
+                        { icon: Icons.playlists, name: "A playlist file", note: "M3U, PLS, XSPF, CSV or JSON" },
+                    ]: Rectangle {
+                        property <bool> on: Importing.way == i;
+                        height: max(56px, inside.preferred-height);
+                        border-radius: 14px * Theme.corner;
+                        background: on ? Theme.accent-container : ta.has-hover ? Theme.hover : transparent;
+                        accessible-role: tab;
+                        accessible-label: w.name;
+                        accessible-checked: on;
+                        ta := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Importing.turn(i); }
+                        }
+                        inside := HorizontalLayout {
+                            padding: root.narrow ? 11px : 14px;
+                            spacing: 14px;
+                            Image { y: (parent.height - self.height) / 2; source: w.icon; width: 21px; height: 21px; colorize: on ? Theme.on-accent-container : Theme.muted; }
+                            if !root.narrow: VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                alignment: center;
+                                Text { text: w.name; font-size: 15px; font-weight: 600; color: on ? Theme.on-accent-container : Theme.foreground; }
+                                Text { text: w.note; font-size: 12.5px; color: on ? Theme.on-accent-container : Theme.muted; wrap: word-wrap; min-width: 0px; }
+                            }
+                        }
+                    }
+                }
+            }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                padding-top: 64px;
+                padding-left: 32px;
+                padding-right: 32px;
+                padding-bottom: 28px;
+                spacing: 16px;
+                alignment: start;
+                if !Importing.found && Importing.way == 0: HorizontalLayout {
+                    spacing: 10px;
+                    link := Field { width: root.room - 120px; height: 44px; placeholder: "Paste a playlist link"; text <=> Importing.link; }
+                    look := Button { width: 110px; height: 44px; primary: true; enabled: !Importing.busy; text: Importing.busy ? "Looking" : "Look"; clicked => { Importing.look(Importing.link); } }
+                }
+                if !Importing.found && !Importing.busy && Importing.note == "" && Importing.way != 1: VerticalLayout {
+                    padding-top: 84px;
+                    spacing: 10px;
+                    HorizontalLayout {
+                        alignment: center;
+                        Rectangle {
+                            width: 84px;
+                            height: 84px;
+                            border-radius: 28px * Theme.corner;
+                            background: Theme.accent.transparentize(0.88);
+                            Image { source: Importing.way == 0 ? Icons.link : Importing.way == 2 ? Icons.files : Icons.playlists; width: 36px; height: 36px; colorize: Theme.lit; }
+                        }
+                    }
+                    Text { text: Importing.way == 0 ? "See the songs before anything is saved" : Importing.way == 2 ? "Your files stay where they are" : "From another player, or saved from here"; font-size: 17px; font-weight: 600; color: Theme.foreground; horizontal-alignment: center; }
+                    Text { text: Importing.way == 0 ? "A playlist or an album, from any of the services at the left." : Importing.way == 2 ? "Rillune reads them in and finds their covers and words." : "The songs are looked up where they can be played."; font-size: 13.5px; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+                }
+                if !Importing.found && Importing.way == 1 && Importing.lists.length == 0 && !Importing.busy: VerticalLayout {
+                    padding-top: 60px;
+                    Empty {
+                        icon: Icons.server;
+                        title: "No account here yet";
+                        note: Importing.note != "" ? Importing.note : "Connect your music server in Settings, and its playlists are here.";
+                        action: "Open Settings";
+                        act => { Importing.shown = false; Nav.show-settings(true); Prefs.turn(2); }
+                    }
+                }
+                if !Importing.found && Importing.way == 1 && Importing.lists.length > 0: ListView {
+                    height: root.height > 704px ? 500px : root.height - 220px;
+                    for l[i] in Importing.lists: Rectangle {
+                        height: 56px;
+                        border-radius: 10px * Theme.corner;
+                        background: lt.has-hover ? Theme.hover : transparent;
+                        lt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Importing.take(i); }
+                        }
+                        HorizontalLayout {
+                            padding-left: 12px;
+                            padding-right: 12px;
+                            spacing: 14px;
+                            Image { y: (parent.height - self.height) / 2; source: Icons.playlists; width: 20px; height: 20px; colorize: Theme.muted; }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                alignment: center;
+                                Text { text: l.label; font-size: 15px; font-weight: 500; color: Theme.foreground; overflow: elide; }
+                                Text { text: l.value; font-size: 12.5px; color: Theme.muted; overflow: elide; }
+                            }
+                            Image { y: (parent.height - self.height) / 2; source: Icons.forward; width: 16px; height: 16px; colorize: Theme.muted; }
+                        }
+                    }
+                }
+                if !Importing.found && Importing.way == 2: HorizontalLayout {
+                    alignment: start;
+                    spacing: 10px;
+                    Button { primary: true; text: "Choose a folder"; clicked => { Importing.choose("folder"); } }
+                    Button { text: "Choose songs"; clicked => { Importing.choose("songs"); } }
+                }
+                if !Importing.found && Importing.way == 3: HorizontalLayout {
+                    alignment: start;
+                    Button { primary: true; text: "Choose a file"; clicked => { Importing.choose("file"); } }
+                }
+                if Importing.found: Field { width: root.room; height: 44px; placeholder: "Name"; text <=> Importing.name; }
+                if Importing.found: Text { text: Importing.found-note; font-size: 13px; color: Theme.muted; }
+                if Importing.found: Rectangle {
+                    height: min(640px, root.height - 64px) - 306px;
+                    border-radius: 14px * Theme.corner;
+                    background: Theme.lowest;
+                    clip: true;
+                    ListView {
+                        x: 6px;
+                        y: 6px;
+                        width: parent.width - 12px;
+                        height: parent.height - 12px;
+                        for s in Importing.songs: HorizontalLayout {
+                            height: 52px;
+                            padding-left: 12px;
+                            padding-right: 16px;
+                            spacing: 14px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                alignment: center;
+                                Text { text: s.title; font-size: 14px; font-weight: 500; color: Theme.foreground; overflow: elide; }
+                                Text { text: s.artist; font-size: 12.5px; color: Theme.muted; overflow: elide; }
+                            }
+                            Text { text: s.source; font-size: 12.5px; color: Theme.muted; vertical-alignment: center; }
+                        }
+                    }
+                }
+                if Importing.found && Importing.count > 200: Text { text: "and " + (Importing.count - 200) + " more"; font-size: 13px; color: Theme.muted; }
+                if Importing.found: HorizontalLayout {
+                    spacing: 10px;
+                    Text { text: "Saved as a playlist. Nothing is downloaded."; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+                    Button { ghost: true; text: "Back"; clicked => { Importing.back(); } }
+                    Button { primary: true; text: "Import " + Importing.count + (Importing.count == 1 ? " song" : " songs"); clicked => { Importing.save(); } }
+                }
+                if Importing.busy || (Importing.note != "" && !(Importing.way == 1 && Importing.lists.length == 0)): Text { text: Importing.busy ? "Reading the songs." : Importing.note; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+            }
+        }
+        IconButton { x: parent.width - self.width - 20px; y: 18px; icon: Icons.close; size: 36px; glyph: 18px; tint: Theme.muted; label: "Close"; clicked => { Importing.shown = false; } }
+    }
+}

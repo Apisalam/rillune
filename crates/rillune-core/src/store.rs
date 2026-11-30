@@ -131,6 +131,10 @@ impl Store {
         tx.commit()?;
         Ok(())
     }
+    /// Whether anything was ever kept under a name.
+    pub fn has_state(&self, key: &str) -> bool {
+        self.connection.query_row("SELECT 1 FROM state WHERE key=?", [key], |_| Ok(())).is_ok()
+    }
     pub fn state<T: serde::de::DeserializeOwned + Default>(&self, key: &str) -> Result<T> {
         let data: Option<String> = self
             .connection
@@ -159,6 +163,16 @@ impl Store {
         Ok(())
     }
     pub fn upsert(&self, t: &Track) -> Result<()> {
+        // Copies of a song made before its cover came never take the cover away again.
+        let kept = if t.cover.is_none() { self.get(&t.id).ok().flatten().and_then(|old| old.cover) } else { None };
+        let with;
+        let t = match kept {
+            Some(cover) => {
+                with = Track { cover: Some(cover), ..t.clone() };
+                &with
+            }
+            None => t,
+        };
         self.connection.execute(
             UPSERT,
             params![
@@ -343,7 +357,8 @@ impl Store {
         Ok(rows.filter_map(|r| r.ok()).filter_map(|d| serde_json::from_str(&d).ok()).collect())
     }
     pub fn heard(&self, t: &Track, skipped: bool) -> Result<()> {
-        self.upsert(t)?;
+        // The queue's copy may be old: what the library knows (a like, a cover) stays.
+        self.ingest(t)?;
         self.connection.execute("INSERT INTO history VALUES(?1,unixepoch(),?2,?3) ON CONFLICT(id) DO UPDATE SET played=unixepoch(),count=count+?2,skips=skips+?3",params![t.id,(!skipped) as i32,skipped as i32])?;
         Ok(())
     }
@@ -451,7 +466,7 @@ impl Store {
         let mut statement = self.connection.prepare(&format!(
             "SELECT {column}, count(*) FROM tracks WHERE coalesce(json_extract(data,'$.blocked'),0)=0 GROUP BY {column} ORDER BY {column} COLLATE NOCASE LIMIT ?1 OFFSET ?2"
         ))?;
-        let rows = statement.query_map(params![limit.min(500) as i64, offset as i64], |r| {
+        let rows = statement.query_map(params![limit.min(20_000) as i64, offset as i64], |r| {
             Ok((r.get::<_, String>(0)?, r.get::<_, i64>(1)? as usize))
         })?;
         let mut out = Vec::new();
@@ -576,7 +591,7 @@ impl Store {
     /// came from a search or an import still has a record of its own, and a song
     /// already in the playlist is left where it is rather than listed twice.
     pub fn add_to_playlist(&mut self, playlist: i64, track: &Track) -> Result<bool> {
-        self.upsert(track)?;
+        self.ingest(track)?;
         let ids = self.playlist_ids(playlist)?;
         anyhow::ensure!(ids.len() < 5000, "Playlist is limited to 5,000 tracks");
         if ids.contains(&track.id) {
@@ -615,6 +630,77 @@ impl Store {
             |r| r.get(0),
         )?;
         Ok(serde_json::from_str(&ids)?)
+    }
+    /// Another name for a playlist. Its songs are not touched: some of them may be ones
+    /// that cannot be read today, and saving what was read would lose the rest.
+    pub fn rename_playlist(&self, id: i64, name: &str) -> Result<()> {
+        let name: String = name.trim().chars().filter(|c| !c.is_control()).take(80).collect();
+        anyhow::ensure!(!name.is_empty(), "Enter a playlist name");
+        let taken: i64 = self.connection.query_row(
+            "SELECT count(*) FROM playlists WHERE name=?1 AND id<>?2",
+            params![name, id],
+            |r| r.get(0),
+        )?;
+        anyhow::ensure!(taken == 0, "There is a playlist with this name already");
+        self.connection.execute("UPDATE playlists SET name=?1 WHERE id=?2", params![name, id])?;
+        Ok(())
+    }
+    /// A playlist exactly as it is kept, to put back with `put_playlist`.
+    pub fn kept_playlist(&self, id: i64) -> Result<(String, String)> {
+        Ok(self
+            .connection
+            .query_row("SELECT name,tracks FROM playlists WHERE id=?", [id], |r| Ok((r.get(0)?, r.get(1)?)))?)
+    }
+    /// Put a playlist back as it was: over the one that has its number, or as a new one.
+    pub fn put_playlist(&self, id: i64, name: &str, kept: &str) -> Result<()> {
+        self.connection.execute(
+            "INSERT INTO playlists(id,name,tracks) VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET name=?2,tracks=?3",
+            params![id, name, kept],
+        )?;
+        Ok(())
+    }
+    /// Move the songs at these places in a playlist so that they stand together before
+    /// the song at `to`, in the order they had.
+    pub fn move_in_playlist(&self, id: i64, from: &[usize], to: usize) -> Result<()> {
+        let ids = crate::playlist::moved(self.playlist_ids(id)?, from, to);
+        self.connection
+            .execute("UPDATE playlists SET tracks=?1 WHERE id=?2", params![serde_json::to_string(&ids)?, id])?;
+        Ok(())
+    }
+    /// Put a playlist's songs in this order, given by their places. What is not named
+    /// (a song that cannot be read) goes to the end.
+    pub fn order_playlist(&self, id: i64, places: &[usize]) -> Result<()> {
+        let old = self.playlist_ids(id)?;
+        let mut new: Vec<&String> = places.iter().filter_map(|p| old.get(*p)).collect();
+        new.extend(old.iter().enumerate().filter(|(i, _)| !places.contains(i)).map(|(_, t)| t));
+        anyhow::ensure!(new.len() == old.len(), "The playlist has changed. Try again.");
+        self.connection
+            .execute("UPDATE playlists SET tracks=?1 WHERE id=?2", params![serde_json::to_string(&new)?, id])?;
+        Ok(())
+    }
+    /// Take the songs at these places out of a playlist.
+    pub fn drop_from_playlist(&self, id: i64, places: &[usize]) -> Result<()> {
+        let ids: Vec<String> = self
+            .playlist_ids(id)?
+            .into_iter()
+            .enumerate()
+            .filter(|(i, _)| !places.contains(i))
+            .map(|(_, t)| t)
+            .collect();
+        self.connection
+            .execute("UPDATE playlists SET tracks=?1 WHERE id=?2", params![serde_json::to_string(&ids)?, id])?;
+        Ok(())
+    }
+    /// A playlist's songs, each with its place in what is kept, which counts songs that
+    /// cannot be read.
+    pub fn placed_playlist(&self, id: i64) -> Result<Vec<(usize, Track)>> {
+        let mut out = Vec::new();
+        for (place, id) in self.playlist_ids(id)?.into_iter().enumerate().take(5000) {
+            if let Some(track) = self.get(&id)? {
+                out.push((place, track));
+            }
+        }
+        Ok(out)
     }
     pub fn delete_playlist(&self, id: i64) -> Result<()> {
         self.connection
@@ -1075,6 +1161,29 @@ mod tests {
         assert_eq!(loaded.len(), 2000, "every song came back");
         println!("2000-song playlist opened in {} ms", opened.as_millis());
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// A queue holds its songs as they were when it was made. Playing one of them to the
+    /// end once took away the cover that had come since, and the like given since.
+    #[test]
+    fn playing_an_old_copy_of_a_song_takes_nothing_away() {
+        let dir = std::env::temp_dir().join(format!("rillune-heard-{}", std::process::id()));
+        let mut db = Store::open(&dir.join("t.sqlite")).unwrap();
+        let old = Track { id: "a".into(), title: "A".into(), ..Track::default() };
+        db.upsert(&old).unwrap();
+        db.upsert(&Track { liked: true, blocked: false, cover: Some("c.jpg".into()), ..old.clone() }).unwrap();
+        db.heard(&old, false).unwrap();
+        let list = db.save_playlist(None, "L", &[]).unwrap();
+        db.add_to_playlist(list, &old).unwrap();
+        let now = db.get("a").unwrap().unwrap();
+        assert!(now.liked && now.cover.is_some());
+        // A like taken back is a change, and is kept; the cover stays all the same.
+        db.upsert(&old).unwrap();
+        let now = db.get("a").unwrap().unwrap();
+        assert!(!now.liked && now.cover.is_some());
+        assert_eq!(db.history().unwrap().len(), 1);
+        drop(db);
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     /// A playlist is only useful if songs can be put into it and taken back out

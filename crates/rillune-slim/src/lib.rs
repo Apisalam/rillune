@@ -12,10 +12,23 @@ slint::include_modules!();
 
 mod covers;
 mod desk;
+mod devices;
+mod draw;
 mod frame;
+mod home;
+mod import;
+mod list;
 mod look;
+mod outside;
+mod pages;
+mod menus;
+mod prefs;
+mod saving;
 mod shots;
 mod songs;
+mod welcome;
+mod words;
+mod sound;
 
 use covers::Covers;
 use rillune_core::{
@@ -46,10 +59,35 @@ struct SlimState {
     panel_tab: String,
     /// How wide the open sidebar was pulled, in pixels.
     drawer: f32,
+    /// And the panel at the right.
+    wide: f32,
+    /// Playlists kept at the top of the library, by id.
+    pinned: Vec<i64>,
+    /// Pictures of the listener's own for playlists.
+    pictures: std::collections::HashMap<i64, PathBuf>,
+    /// Performance mode: none of the details that cost memory or work.
+    plain: bool,
+    /// The song that plays may change the accent, of the whole window at once.
+    follow_song: bool,
+    /// What the listener was in, the last first, and the parts of Home they hid.
+    back_in: Vec<home::Back>,
+    /// The version whose news the listener has been told.
+    seen: String,
+    home_hidden: Vec<String>,
+    /// How the sidebar is sorted.
+    library_sort: String,
+    /// The typeface of the lyrics, and how large everything is drawn, in percent.
+    words_font: String,
+    text_size: u32,
+    /// How songs are saved, as the listener last kept it.
+    save: rillune_core::render::Options,
+    save_sound: bool,
+    /// The time the Stats page speaks of.
+    stats: String,
 }
 impl Default for SlimState {
     fn default() -> Self {
-        Self { panel: true, panel_tab: "lyrics".into(), drawer: 320. }
+        Self { panel: true, panel_tab: "lyrics".into(), drawer: 320., wide: 340., pinned: Vec::new(), pictures: Default::default(), plain: false, follow_song: false, back_in: Vec::new(), seen: String::new(), home_hidden: Vec::new(), library_sort: "Recent".into(), words_font: "Sans".into(), text_size: 100, save: Default::default(), save_sound: false, stats: "4 weeks".into() }
     }
 }
 
@@ -65,7 +103,37 @@ const GRID_PAGE: usize = 48;
 /// Songs per page in the library's song list (Riff's `PAGE_ROWS`).
 const SONG_PAGE: usize = rillune_core::theme::PAGE_ROWS;
 /// How long the search field waits for typing to settle before asking online.
-const SEARCH_SETTLE: Duration = Duration::from_millis(rillune_core::theme::SEARCH_SETTLE_MS);
+const SEARCH_SETTLE: Duration = rillune_core::seek::SETTLE;
+
+thread_local! {
+    /// The app, for what goes on by itself in this window.
+    static WEAR: RefCell<Option<std::rc::Weak<RefCell<App>>>> = const { RefCell::new(None) };
+    /// What looks at everything once; set when the window opens, on its thread.
+    static LOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    /// The engine's last word and when it came, to carry the song's place on from.
+    static HEARD: std::cell::Cell<(u64, f32, Option<Instant>)> = const { std::cell::Cell::new((0, 0., None)) };
+}
+/// Look now, from any thread, instead of when the timer comes round. Many asked for at
+/// once are one look.
+pub(crate) fn wake() {
+    static ASKED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    if ASKED.swap(true, std::sync::atomic::Ordering::AcqRel) {
+        return;
+    }
+    let sent = slint::invoke_from_event_loop(|| {
+        slint::Timer::single_shot(Duration::from_millis(8), || {
+            ASKED.store(false, std::sync::atomic::Ordering::Release);
+            LOOK.with(|l| {
+                if let Some(look) = l.borrow().as_ref() {
+                    look();
+                }
+            });
+        });
+    });
+    if sent.is_err() {
+        ASKED.store(false, std::sync::atomic::Ordering::Release);
+    }
+}
 
 struct App {
     engine: Engine,
@@ -80,6 +148,9 @@ struct App {
     found_local: Rc<SongModel>,
     found_online: Rc<SongModel>,
     up_next: Rc<SongModel>,
+    /// What would suit the playlist that is open, or what a search for it found.
+    ideas: Rc<SongModel>,
+    list: list::List,
     /// The tracks behind the Made for you shelf, in card order.
     mix: Vec<Track>,
     view: View,
@@ -91,16 +162,10 @@ struct App {
     lyric_shown: Option<Option<usize>>,
     lyric_worker: Worker<(Track, String)>,
     lyric_results: mpsc::Receiver<(u64, (String, Lyrics, String))>,
-    search_worker: Worker<(String, String)>,
-    search_results: mpsc::Receiver<(u64, (String, Result<Vec<Track>, String>))>,
+    seek: rillune_core::seek::Seek,
     search_pending: Option<(String, Instant)>,
     searching: bool,
-    art_worker: Worker<Vec<Track>>,
-    art_results: mpsc::Receiver<(u64, Vec<(String, PathBuf)>)>,
-    /// Songs on screen whose cover has to be downloaded first, and the ones asked for.
-    art_wanted: Vec<Track>,
-    art_asked: HashSet<String>,
-    art_busy: bool,
+    art: rillune_core::art::Art,
     /// Covers arrived for cards on the open page; it is refilled at the next tick.
     tiles_stale: bool,
     desk: desk::Desk,
@@ -118,10 +183,38 @@ struct App {
     system_dark: bool,
     /// The colour of the cover on show, for the lyrics wash.
     cover_rgb: Option<u32>,
+    /// The accent the song lends the window, and the way to it.
+    worn: Option<u32>,
+    wearing: Option<slint::Timer>,
+    /// What was going on when the window last came to rest, since when, and whether what
+    /// could go has gone.
+    resting: ((usize, Page, usize), Instant, bool),
+    sizes: covers::Sizes,
+    /// The picture at the head of the list that is open.
+    head: Option<PathBuf>,
+    /// The cover its glow was made from.
+    art_of: Option<PathBuf>,
     unmuted: f32,
     /// Set by "Open Rillune" in Settings: hand the queue to the full player on exit.
     open_full: bool,
-    /// Home's chips: 0 all, 1 music from the services, 2 lossless.
+    /// The same for the Classic window.
+    open_classic: bool,
+    sound: sound::Lab,
+    import: import::Import,
+    menus: menus::Menus,
+    transfers: rillune_core::transfers::Transfers,
+    saving: saving::Sheet,
+    play: devices::Play,
+    home: home::Home,
+    welcome: welcome::Welcome,
+    found: pages::Found,
+    /// Since when a song is on its way, and what the engine said last.
+    waiting: Option<Instant>,
+    said: String,
+    words: words::Words,
+    /// Settings, and what is under way in them.
+    prefs: prefs::Panel,
+    /// Home's chips: 0 all, 1 music from the services.
     home_filter: i32,
     /// A folder import running on its own thread, and what it found.
     imports: Option<mpsc::Receiver<Result<(usize, usize, usize), String>>>,
@@ -134,16 +227,26 @@ impl App {
             "found-local" => self.found_local.clone(),
             "found-online" => self.found_online.clone(),
             "up-next" => self.up_next.clone(),
+            "ideas" => self.ideas.clone(),
             _ => self.songs.clone(),
         }
     }
 
-    fn every_model(&self) -> [&Rc<SongModel>; 5] {
-        [&self.songs, &self.jump_back, &self.found_local, &self.found_online, &self.up_next]
+    fn every_model(&self) -> [&Rc<SongModel>; 6] {
+        [&self.songs, &self.jump_back, &self.found_local, &self.found_online, &self.up_next, &self.ideas]
     }
 
     fn tools(&self) -> Tools {
         Tools::discover(&self.settings.yt_dlp, &self.settings.ffmpeg).with_cookies(&self.settings.cookies)
+    }
+
+    /// The settings as the window wears them: the accent may be the song's.
+    fn dressed(&self) -> Settings {
+        let mut s = self.settings.clone();
+        if let Some(rgb) = self.worn {
+            s.accent = format!("#{rgb:06X}");
+        }
+        s
     }
 
     fn save(&self) {
@@ -157,25 +260,47 @@ impl App {
 
     /// Ask for the covers these songs are missing, if the service has a picture.
     fn want_art<'a>(&mut self, tracks: impl IntoIterator<Item = &'a Track>) {
-        if self.settings.offline {
-            return;
-        }
+        // A cover that is on the disk, though the library does not know: it does from here on.
+        let dir = self.data.join("covers");
+        let mut missing = Vec::new();
         for t in tracks {
-            if t.thumbnail.is_empty() || t.cover.as_ref().is_some_and(|c| c.is_file()) || !self.art_asked.insert(t.id.clone()) {
+            if t.cover.as_ref().is_some_and(|c| c.is_file()) {
                 continue;
             }
-            self.art_wanted.push(t.clone());
+            match rillune_core::library::kept_thumbnail(t, &dir) {
+                Some(path) => {
+                    if let Ok(Some(mut known)) = self.store.get(&t.id)
+                        && known.cover.as_ref() != Some(&path)
+                    {
+                        known.cover = Some(path);
+                        let _ = self.store.upsert(&known);
+                    }
+                }
+                None => missing.push(t.clone()),
+            }
         }
+        if !self.settings.offline {
+            self.art.want(missing);
+        }
+    }
+
+    /// The cover a song names, or the one kept for it.
+    fn cover_of(&self, track: &Track) -> Option<PathBuf> {
+        track
+            .cover
+            .clone()
+            .filter(|c| c.is_file())
+            .or_else(|| rillune_core::library::kept_thumbnail(track, &self.data.join("covers")))
     }
 
     /// A queue remembers its songs as they were when it was made, often before their
     /// covers had arrived; the library has them by now.
     fn with_cover(&self, mut track: Track) -> Track {
-        if !track.cover.as_ref().is_some_and(|c| c.is_file())
-            && let Ok(Some(kept)) = self.store.get(&track.id)
-            && kept.cover.as_ref().is_some_and(|c| c.is_file())
-        {
-            track.cover = kept.cover;
+        if !track.cover.as_ref().is_some_and(|c| c.is_file()) {
+            let known = self.store.get(&track.id).ok().flatten().and_then(|t| t.cover).filter(|c| c.is_file());
+            if let Some(cover) = known.or_else(|| self.cover_of(&track)) {
+                track.cover = Some(cover);
+            }
         }
         track
     }
@@ -203,7 +328,7 @@ impl App {
                         list.into_iter().filter(|t| !have.contains(t.id.as_str())).take(20).collect();
                     if !add.is_empty() {
                         let _ = self.store.ingest_all(&add);
-                        let _ = self.engine.send(Command::Append(add));
+                        let _ = self.engine.send(Command::Continue(add));
                     }
                 }
                 Err(mpsc::TryRecvError::Disconnected) => self.radio = None,
@@ -221,6 +346,9 @@ impl App {
             self.tiles_stale = true;
         }
         let left = st.queue.tracks.len().saturating_sub(st.queue.current.unwrap_or(0) + 1);
+        if self.desk.sleep.at_end_of_queue() {
+            return;
+        }
         if !self.settings.autoplay
             || st.queue.repeat != 0
             || left > rillune_core::recommend::REFILL_AT
@@ -289,10 +417,9 @@ fn greeting() -> &'static str {
     }
 }
 
-/// Whether a song is stored without loss: FLAC, ALAC, WAV, AIFF, or a service's lossless tier.
+/// Whether a song is stored without loss: FLAC, ALAC, WAV or AIFF.
 fn lossless(t: &Track) -> bool {
     matches!(t.codec.to_ascii_lowercase().as_str(), "flac" | "alac" | "wav" | "aiff" | "aif" | "ape" | "wv")
-        || t.quality.contains("LOSSLESS")
 }
 
 /// The badge beside a lossless song: `FLAC 24/96`, or just the codec when the file
@@ -301,7 +428,7 @@ fn quality_badge(t: &Track) -> String {
     if !lossless(t) {
         return String::new();
     }
-    let codec = if t.codec.is_empty() { "Lossless".to_owned() } else { t.codec.to_ascii_uppercase() };
+    let codec = t.codec.to_ascii_uppercase();
     match (t.bit_depth, t.sample_rate) {
         (0, _) | (_, 0) => codec,
         (bits, rate) => {
@@ -319,7 +446,12 @@ fn minutes(tracks: &[Track]) -> String {
 }
 
 fn tile(app: &App, title: &str, subtitle: &str, cover: Option<&std::path::Path>, kind: &str, key: &str) -> Tile {
-    let image = app.covers.borrow_mut().get(cover, covers::CARD);
+    tile_at(app, title, subtitle, cover, kind, key, covers::CARD)
+}
+
+/// A card whose cover is drawn `size` wide: scaled on screen it would come out in blocks.
+fn tile_at(app: &App, title: &str, subtitle: &str, cover: Option<&std::path::Path>, kind: &str, key: &str, size: u32) -> Tile {
+    let image = app.covers.borrow_mut().get(cover, size);
     Tile {
         title: shared(title),
         subtitle: shared(subtitle),
@@ -328,6 +460,7 @@ fn tile(app: &App, title: &str, subtitle: &str, cover: Option<&std::path::Path>,
         kind: shared(kind),
         key: shared(key),
         current: false,
+        ..Tile::default()
     }
 }
 
@@ -340,6 +473,10 @@ fn tiles(list: Vec<Tile>) -> ModelRc<Tile> {
 fn group_art(store: &Store, kind: &str, name: &str) -> (Option<PathBuf>, Option<Track>) {
     let songs = store.group_page(kind, name, "Title", 0, 24).unwrap_or_default();
     if let Some(cover) = songs.iter().find_map(|t| t.cover.clone().filter(|c| c.is_file())) {
+        return (Some(cover), None);
+    }
+    let dir = rillune_core::store::data_dir().join("covers");
+    if let Some(cover) = songs.iter().take(8).find_map(|t| rillune_core::library::kept_thumbnail(t, &dir)) {
         return (Some(cover), None);
     }
     (None, songs.into_iter().find(|t| !t.thumbnail.is_empty()))
@@ -355,72 +492,32 @@ fn group_cover(app: &mut App, kind: &str, name: &str) -> Option<PathBuf> {
 
 // ---------------------------------------------------------------------- pages
 
-fn load_home(ui: &AppWindow, app: &mut App) {
-    let history = app.store.history().unwrap_or_default();
-    let filter = app.home_filter;
-    let keep = |t: &Track| match filter {
-        1 => t.source != "Local",
-        2 => lossless(t),
-        _ => true,
-    };
-    let mut seen = HashSet::new();
-    let recent: Vec<Track> =
-        history.iter().filter(|t| !t.blocked && keep(t) && seen.insert(t.id.clone())).take(8).cloned().collect();
-    app.want_art(recent.iter());
-    app.jump_back.set(recent);
-    // Made for you: a mix from what the library leans towards, covers first so the
-    // shelf reads as a shelf.
-    let mut mix = app.store.radio_pool(if filter == 0 { 40 } else { 400 }).unwrap_or_default();
-    mix.retain(|t| !t.blocked && keep(t) && !seen.contains(&t.id));
-    mix.sort_by_key(|t| t.cover.as_ref().is_none_or(|c| !c.is_file()));
-    mix.truncate(8);
-    let wanted = mix.clone();
-    app.want_art(wanted.iter());
-    let made: Vec<Tile> =
-        mix.iter().map(|t| tile(app, &t.title, &t.artist, t.cover.as_deref(), "song", &t.id)).collect();
-    app.mix = mix;
-    let mut artists = app.store.groups("Artist", 0, 500).unwrap_or_default();
-    artists.retain(|(name, _)| named(name));
-    artists.sort_by(|a, b| b.1.cmp(&a.1));
-    let artist_tiles: Vec<Tile> = artists
-        .iter()
-        .take(16)
-        .map(|(name, n)| {
-            let cover = group_cover(app, "Artist", name);
-            tile(app, name, &plural(*n, "song"), cover.as_deref(), "artist", name)
-        })
-        .collect();
-    let mut albums = app.store.groups("Album", 0, 500).unwrap_or_default();
-    albums.retain(|(name, n)| named(name) && *n > 1);
-    albums.sort_by(|a, b| b.1.cmp(&a.1));
-    let album_tiles: Vec<Tile> = albums
-        .iter()
-        .take(40)
-        .filter_map(|(name, n)| {
-            // A record with a cover, or one whose cover can still be fetched.
-            let (cover, fetch) = group_art(&app.store, "Album", name);
-            if cover.is_none() {
-                app.want_art([&fetch?]);
-            }
-            Some(tile(app, name, &plural(*n, "song"), cover.as_deref(), "album", name))
-        })
-        .take(16)
-        .collect();
-    let lists = ui.global::<Lists>();
-    lists.set_greeting(shared(greeting()));
-    lists.set_greeting_note(shared(if history.is_empty() {
-        "Find something you love. Your Home learns from what you play."
-    } else {
-        "Inspired by your listening"
-    }));
-    lists.set_made_for_you(tiles(made));
-    lists.set_artists(tiles(artist_tiles));
-    lists.set_albums(tiles(album_tiles));
-}
-
 /// Your Library: Liked Songs' count, the three songs heard last, and the playlists,
 /// artists, albums or local songs the chips choose, each marked when it holds the
 /// song playing now.
+/// The playlists, with those kept at the top first, in the order they were put there.
+fn pinned_first(app: &App) -> Vec<(i64, String, usize)> {
+    let mut picks = app.store.playlist_picks().unwrap_or_default();
+    picks.sort_by_key(|(id, _, _)| app.slim.pinned.iter().position(|p| p == id).unwrap_or(usize::MAX));
+    picks
+}
+
+/// Whether every word of a search is in a name.
+fn holds_words(name: &str, find: &str) -> bool {
+    let name = name.to_lowercase();
+    find.split_whitespace().all(|w| name.contains(w))
+}
+/// The playlists as the sidebar is sorted, the pinned ones first whichever way that is.
+fn playlists_sorted(app: &App) -> Vec<(i64, String, usize)> {
+    let mut all = pinned_first(app);
+    let pinned = |id: &i64| !app.slim.pinned.contains(id);
+    match app.slim.library_sort.as_str() {
+        "Name" => all.sort_by_cached_key(|(id, name, _)| (pinned(id), name.to_lowercase())),
+        "Most songs" => all.sort_by_key(|(id, _, n)| (pinned(id), std::cmp::Reverse(*n))),
+        _ => {}
+    }
+    all
+}
 fn load_sidebar(ui: &AppWindow, app: &mut App) {
     let nav = ui.global::<Nav>();
     let current = app.engine.state().queue.current().cloned();
@@ -433,7 +530,7 @@ fn load_sidebar(ui: &AppWindow, app: &mut App) {
         .filter(|t| !t.blocked && seen.insert(t.id.clone()))
         .take(3)
         .map(|t| {
-            let image = app.covers.borrow_mut().get(t.cover.as_deref(), covers::ROW);
+            let image = app.covers.borrow_mut().of(t, covers::ROW);
             Tile {
                 title: shared(&t.title),
                 subtitle: shared(&t.artist),
@@ -442,20 +539,28 @@ fn load_sidebar(ui: &AppWindow, app: &mut App) {
                 kind: shared("song"),
                 key: shared(&t.id),
                 current: t.id == now_id,
+                ..Tile::default()
             }
         })
         .collect();
     nav.set_recent(tiles(recent));
+    let find = nav.get_library_find().trim().to_lowercase();
+    nav.set_library_sort(shared(&app.slim.library_sort));
     let small = |app: &App, cover: Option<&std::path::Path>| app.covers.borrow_mut().get(cover, covers::ROW);
     let items: Vec<Tile> = match nav.get_library_filter().as_str() {
         "artists" | "albums" => {
             let (kind, column) = if nav.get_library_filter() == "artists" { ("Artist", "artist") } else { ("Album", "album") };
-            let mut groups = app.store.groups(kind, 0, 500).unwrap_or_default();
+            let mut groups = app.store.groups(kind, 0, 20_000).unwrap_or_default();
             groups.retain(|(name, _)| named(name));
-            groups.sort_by(|a, b| b.1.cmp(&a.1));
+            groups.retain(|(name, _)| holds_words(name, &find));
+            if app.slim.library_sort == "Name" {
+                groups.sort_by_cached_key(|(name, _)| name.to_lowercase());
+            } else {
+                groups.sort_by(|a, b| b.1.cmp(&a.1));
+            }
             groups
                 .into_iter()
-                .take(30)
+                .take(60)
                 .map(|(name, n)| {
                     let cover = group_cover(app, kind, &name);
                     let image = small(app, cover.as_deref());
@@ -468,13 +573,14 @@ fn load_sidebar(ui: &AppWindow, app: &mut App) {
                         kind: shared(column),
                         key: shared(&name),
                         current: holds,
+                        ..Tile::default()
                     }
                 })
                 .collect()
         }
         "local" => app
             .store
-            .page("", "Local", "Added (newest)", 0, 30)
+            .page(&find, "Local", if app.slim.library_sort == "Name" { "Title" } else { "Added (newest)" }, 0, 60)
             .unwrap_or_default()
             .into_iter()
             .map(|t| {
@@ -487,25 +593,25 @@ fn load_sidebar(ui: &AppWindow, app: &mut App) {
                     kind: shared("local"),
                     key: shared(&t.id),
                     current: t.id == now_id,
+                    ..Tile::default()
                 }
             })
             .collect(),
-        _ => app
-            .store
-            .playlist_picks()
-            .unwrap_or_default()
+        _ => playlists_sorted(app)
             .into_iter()
+            .filter(|(_, name, _)| holds_words(name, &find))
             .map(|(id, name, count)| {
-                let cover = app.store.playlist_page(id, 0, 8).unwrap_or_default().into_iter().find_map(|t| t.cover);
+                let cover = playlist_cover(app, id);
                 let image = small(app, cover.as_deref());
                 Tile {
                     title: shared(&name),
-                    subtitle: shared(&format!("Playlist · {}", plural(count, "song"))),
+                    subtitle: shared(&format!("{} · {}", if app.slim.pinned.contains(&id) { "Pinned" } else { "Playlist" }, plural(count, "song"))),
                     has_cover: image.is_some(),
                     cover: image.unwrap_or_default(),
                     kind: shared("playlist"),
                     key: shared(&id.to_string()),
                     current: !now_id.is_empty() && app.store.playlist_holds(id, &now_id).unwrap_or(false),
+                    ..Tile::default()
                 }
             })
             .collect(),
@@ -520,14 +626,16 @@ fn load_library(ui: &AppWindow, app: &mut App) {
     match tab {
         1 | 2 => {
             let kind = if tab == 1 { "Album" } else { "Artist" };
-            let total = app.store.count_groups(kind).unwrap_or(0);
-            let groups = app.store.groups(kind, offset, GRID_PAGE).unwrap_or_default();
+            let mut groups = app.store.groups(kind, 0, 20_000).unwrap_or_default();
+            groups.retain(|(name, _)| named(name));
+            let total = groups.len();
             let grid: Vec<Tile> = groups
                 .iter()
+                .skip(offset)
+                .take(GRID_PAGE)
                 .map(|(name, n)| {
                     let cover = group_cover(app, kind, name);
-                    let title = if name.trim().is_empty() { "Unknown" } else { name.as_str() };
-                    tile(app, title, &plural(*n, "song"), cover.as_deref(), &kind.to_lowercase(), name)
+                    tile(app, name, &plural(*n, "song"), cover.as_deref(), &kind.to_lowercase(), name)
                 })
                 .collect();
             lists.set_grid(tiles(grid));
@@ -536,11 +644,11 @@ fn load_library(ui: &AppWindow, app: &mut App) {
             lists.set_more_after(offset + GRID_PAGE < total);
         }
         3 => {
-            let picks = app.store.playlist_picks().unwrap_or_default();
+            let picks = pinned_first(app);
             let grid: Vec<Tile> = picks
                 .iter()
                 .map(|(id, name, n)| {
-                    let cover = app.store.playlist_page(*id, 0, 8).unwrap_or_default().into_iter().find_map(|t| t.cover);
+                    let cover = playlist_cover(app, *id);
                     tile(app, name, &plural(*n, "song"), cover.as_deref(), "playlist", &id.to_string())
                 })
                 .collect();
@@ -565,7 +673,20 @@ fn load_library(ui: &AppWindow, app: &mut App) {
     }
 }
 
+/// The listener's own picture for a playlist, while the file is there.
+fn own_picture(app: &App, id: i64) -> Option<PathBuf> {
+    app.slim.pictures.get(&id).filter(|p| p.is_file()).cloned()
+}
+fn playlist_cover(app: &App, id: i64) -> Option<PathBuf> {
+    own_picture(app, id).or_else(|| app.store.playlist_page(id, 0, 8).unwrap_or_default().iter().find_map(|t| app.cover_of(t)))
+}
+
 fn load_collection(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
+    ui.global::<Lists>().set_offline(app.settings.offline);
+    if home::open_page(ui, app, kind, key) {
+        return;
+    }
+    ui.global::<Lists>().set_header_note(SharedString::default());
     let lists = ui.global::<Lists>();
     let (label, title, songs) = match kind {
         "album" => ("Album", key.to_owned(), app.store.group_songs("Album", key).unwrap_or_default()),
@@ -579,19 +700,21 @@ fn load_collection(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
                 .into_iter()
                 .find(|(i, _)| *i == id)
                 .map_or_else(|| "Playlist".to_owned(), |(_, n)| n);
-            ("Playlist", name, app.store.playlist(id).unwrap_or_default())
+            let songs = list::load(ui, app, id, &name);
+            ("Playlist", name, songs)
         }
     };
-    let cover = songs.iter().find_map(|t| t.cover.clone().filter(|c| c.is_file()));
+    let own = if kind == "playlist" { own_picture(app, key.parse().unwrap_or_default()) } else { None };
+    let cover = own.or_else(|| songs.iter().take(60).find_map(|t| app.cover_of(t)));
     app.want_art(songs.iter().take(40));
-    let image = app.covers.borrow_mut().get(cover.as_deref(), covers::HEADER);
+    app.head.clone_from(&cover);
+    let size = app.sizes.head;
+    let image = app.covers.borrow_mut().get(cover.as_deref(), size);
     let by = match kind {
         "album" => songs.iter().map(|t| t.artist.clone()).find(|a| !a.is_empty()),
         _ => None,
     }
     .unwrap_or_default();
-    let tint = cover.as_deref().and_then(rillune_core::library::cover_colour);
-    lists.set_header_tint(look::header_tint(&app.settings, app.system_dark, tint));
     let badge = if !songs.is_empty() && songs.iter().all(lossless) { quality_badge(&songs[0]) } else { String::new() };
     lists.set_header_quality(shared(&badge));
     lists.set_header_artist(shared(&by));
@@ -602,15 +725,21 @@ fn load_collection(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
     lists.set_header_subtitle(shared(&detail));
     lists.set_header_has_cover(image.is_some());
     lists.set_header_cover(image.unwrap_or_default());
-    app.songs.set(songs);
+    if kind == "playlist" {
+        list::fill(app);
+    } else {
+        app.songs.set(songs);
+    }
 }
 
 /// Fill the page a view shows and remember it as the open one.
 fn show(ui: &AppWindow, app: &mut App, view: View) {
     let lists = ui.global::<Lists>();
     let nav = ui.global::<Nav>();
+    lists.set_page_loading(false);
+    lists.set_page_failed(SharedString::default());
     match view.page {
-        Page::Home => load_home(ui, app),
+        Page::Home => home::load(ui, app),
         Page::Library => load_library(ui, app),
         Page::Liked => {
             let rows = app.store.page("", "Liked", "Added (newest)", 0, SONG_PAGE).unwrap_or_default();
@@ -622,26 +751,8 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
             lists.set_count_note(shared(&plural(rows.len(), "song")));
             app.songs.set(rows);
         }
-        Page::Stats => {
-            let report = rillune_core::stats::report(&rillune_core::store::data_dir(), "6 months", rillune_core::integrations::unix_now());
-            let listened = (report.seconds / 60.).round() as usize;
-            lists.set_count_note(shared(&format!(
-                "{}, {} by {} in the last six months",
-                plural(report.plays as usize, "play"),
-                plural(listened, "minute"),
-                plural(report.distinct_artists, "artist"),
-            )));
-            let rows: Vec<Track> = report
-                .songs
-                .into_iter()
-                .map(|(mut t, n)| {
-                    t.plays = n;
-                    t
-                })
-                .collect();
-            app.want_art(rows.iter().take(40));
-            app.songs.set(rows);
-        }
+        Page::Stats => list::load_stats(ui, app),
+        Page::Downloads => app.saving.fresh(),
         Page::Collection => {
             if let Some((kind, key)) = &view.collection {
                 load_collection(ui, app, kind, key);
@@ -649,6 +760,14 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
         }
         _ => {}
     }
+    let (kind, key) = match (&view.page, &view.collection) {
+        (Page::Liked, _) => ("liked".to_owned(), String::new()),
+        (Page::Collection, Some((kind, key))) => (kind.clone(), key.clone()),
+        _ => Default::default(),
+    };
+    lists.set_page_kind(shared(&kind));
+    lists.set_page_key(shared(&key));
+    lists.set_chosen(app.songs.chosen().len() as i32);
     nav.set_selected_playlist(shared(&match (&view.page, &view.collection) {
         (Page::Liked, _) => "liked:liked".to_owned(),
         (Page::Collection, Some((kind, key))) => format!("{kind}:{key}"),
@@ -658,12 +777,23 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
     for model in app.every_model() {
         model.set_playing(&current);
     }
+    // The full lyrics have the whole screen, and give it back.
+    let full = view.page == Page::Lyrics;
+    if full != (nav.get_page() == Page::Lyrics) {
+        ui.window().set_fullscreen(full);
+    }
     nav.set_page(view.page);
     app.view = view;
+    if app.view.collection.as_ref().is_some_and(|(k, _)| k == "remote") && app.view.page == Page::Collection {
+        pages::fill(ui, app);
+    } else {
+        lists.set_page_shelves(ModelRc::default());
+    }
     let full = match app.engine.state().queue.current().cloned() {
         Some(track) if app.view.page == Page::Lyrics => {
             let cover = app.with_cover(track).cover;
-            app.covers.borrow_mut().get(cover.as_deref(), covers::FULL)
+            let size = app.sizes.full;
+            app.covers.borrow_mut().get(cover.as_deref(), size)
         }
         _ => None,
     };
@@ -689,6 +819,93 @@ fn go(ui: &AppWindow, app: &mut App, view: View) {
 
 // ------------------------------------------------------------------ playback
 
+/// What the song that plays colours: the panel, the bar, and the lyrics' ground.
+fn song_look(ui: &AppWindow, app: &App) {
+    let player = ui.global::<Player>();
+    let settings = app.dressed();
+    if player.get_has_glow()
+        && let Some(cover) = app.art_of.as_deref()
+        && player.get_glow_dark() == look::light(&settings, app.system_dark)
+    {
+        let dark = !player.get_glow_dark();
+        player.set_glow(look::glow(cover, 240, 0.13, dark).unwrap_or_default());
+        player.set_glow_dark(dark);
+    }
+    look::washes(ui, &settings, app.system_dark, !app.slim.plain);
+    let (ground, ink) = look::deep_tint(&settings, app.system_dark);
+    player.set_tint_deep(ground);
+    player.set_ink(ink);
+}
+/// Whether the accent is the song's.
+fn follows(app: &App) -> bool {
+    app.slim.follow_song && !app.slim.plain && app.cover_rgb.is_some()
+}
+/// The accent the window should have now, gone over to rather than jumped to.
+fn wear(ui: &AppWindow, app: &mut App) {
+    let to = if follows(app) { app.cover_rgb } else { None };
+    let own = rillune_core::theme::accent(&app.settings.accent);
+    let (from, until) = (app.worn.unwrap_or(own), to.unwrap_or(own));
+    if from == until || app.slim.plain || app.settings.reduced_motion || app.last_track.is_empty() {
+        app.worn = to;
+        dress(ui, app);
+        return;
+    }
+    const STEPS: i32 = 6;
+    let (weak, step) = (ui.as_weak(), Rc::new(std::cell::Cell::new(0)));
+    let timer = slint::Timer::default();
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(50), move || {
+        let Some(ui) = weak.upgrade() else { return };
+        step.set(step.get() + 1);
+        WEAR.with(|w| {
+            let Some(app) = w.borrow().as_ref().and_then(std::rc::Weak::upgrade) else { return };
+            let Ok(mut app) = app.try_borrow_mut() else { return };
+            let done = step.get() >= STEPS;
+            app.worn = if done { to } else { Some(rillune_core::theme::blend(from, until, step.get() as f32 / STEPS as f32)) };
+            dress(&ui, &app);
+            if done && let Some(t) = app.wearing.take() {
+                t.stop();
+            }
+        });
+    });
+    app.wearing = Some(timer);
+}
+
+/// The whole window in its colours, and the song's on top.
+fn dress(ui: &AppWindow, app: &App) {
+    look::apply(ui, &app.dressed(), app.system_dark);
+    song_look(ui, app);
+}
+
+/// The pictures that fill what room there is, at the size they have now.
+fn redraw_art(ui: &AppWindow, app: &mut App) {
+    let player = ui.global::<Player>();
+    let sizes = app.sizes;
+    if let Some(track) = app.engine.state().queue.current().cloned() {
+        let cover = app.with_cover(track).cover;
+        let mut held = app.covers.borrow_mut();
+        if let Some(art) = held.get(cover.as_deref(), sizes.panel) {
+            player.set_art(art);
+        }
+        if app.view.page == Page::Lyrics
+            && let Some(art) = held.get(cover.as_deref(), sizes.full)
+        {
+            player.set_art_full(art);
+        }
+    }
+    if let Some((kind, key)) = app.view.collection.clone().filter(|(k, _)| app.view.page == Page::Collection && k == "mix") {
+        let _ = kind;
+        let image = home::mix_art(app, &key, sizes.head);
+        ui.global::<Lists>().set_header_cover(image);
+        return;
+    }
+    if app.view.page == Page::Collection
+        && let Some(path) = app.head.clone()
+        && let Some(image) = app.covers.borrow_mut().get(Some(&path), sizes.head)
+    {
+        ui.global::<Lists>().set_header_cover(image);
+    }
+}
+
 fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
     let player = ui.global::<Player>();
     let Some(track) = st.queue.current().cloned() else {
@@ -704,22 +921,57 @@ fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
         let cover = track.cover.as_deref();
         let mut held = app.covers.borrow_mut();
         // The lyrics page's picture is only decoded while that page is open.
-        let full = if app.view.page == Page::Lyrics { held.get(cover, covers::FULL) } else { None };
-        player.set_art_full(full.unwrap_or_default());
-        (held.get(cover, covers::TILE), held.get(cover, covers::PANEL))
+        let full = if app.view.page == Page::Lyrics { held.get(cover, app.sizes.full) } else { None };
+        let large = held.get(cover, app.sizes.panel);
+        player.set_art_full(full.or_else(|| large.clone()).unwrap_or_default());
+        (held.get(cover, covers::BAR), large)
     };
     player.set_has_track(true);
     player.set_title(shared(&track.title));
     player.set_artist(shared(&track.artist));
     player.set_has_cover(small.is_some());
+    // One cover fades into the next; what was there is let go of after.
+    let rich = !app.slim.plain;
+    let other = app.art_of != track.cover;
+    if other && rich && !app.settings.reduced_motion {
+        player.set_art_before(player.get_art());
+        player.set_art_turn(!player.get_art_turn());
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(700), move || {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<Player>().set_art_before(Default::default());
+            }
+        });
+    }
     player.set_cover(small.unwrap_or_default());
     player.set_art(large.unwrap_or_default());
+    if other || player.get_has_glow() != rich {
+        app.art_of = track.cover.clone();
+        let glow = track.cover.as_deref().filter(|_| rich).and_then(|c| look::glow(c, 240, 0.13, !look::light(&app.settings, app.system_dark)));
+        player.set_has_glow(glow.is_some());
+        player.set_glow_dark(!look::light(&app.settings, app.system_dark));
+        player.set_glow(glow.unwrap_or_default());
+    }
     player.set_liked(app.liked(&track));
-    app.cover_rgb = track.cover.as_deref().and_then(rillune_core::library::cover_colour);
-    player.set_tint(look::cover_tint(&app.settings, app.system_dark, app.cover_rgb));
-    player.set_tint_deep(look::deep_tint(&app.settings, app.cover_rgb));
+    let before = app.cover_rgb;
+    app.cover_rgb = track
+        .cover
+        .as_deref()
+        .and_then(|c| rillune_core::library::cover_vivid(c).or_else(|| rillune_core::library::cover_colour(c)));
+    if app.cover_rgb != before || app.worn.is_some() != follows(app) {
+        wear(ui, app);
+    } else {
+        song_look(ui, app);
+    }
     player.set_album(shared(&track.album));
     player.set_quality(shared(&quality_badge(&track)));
+    player.set_sound(shared(&rillune_core::model::sound_badge(&track)));
+    let from = if track.plays_from.is_empty() { &track.source } else { &track.plays_from };
+    player.set_from(shared(match () {
+        _ if track.title.is_empty() => "",
+        _ if track.is_local() => "Your files",
+        _ => rillune_core::provider::current_source(from),
+    }));
     player.set_technical(shared(&rillune_core::theme::technical(
         &track.codec,
         track.bitrate,
@@ -731,14 +983,19 @@ fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
     }
     load_sidebar(ui, app);
     if app.lyric_for != track.id {
+        home::came(app, &track);
         app.lyric_for = track.id.clone();
         app.lyrics = Lyrics::default();
         app.lyric_shown = None;
         player.set_lines(ModelRc::default());
-        player.set_card_now(SharedString::default());
-        player.set_card_next(SharedString::default());
         player.set_lyrics_note(shared("Looking for lyrics…"));
+        words::fresh(ui, app);
         app.lyric_worker.submit((track, app.settings.lyrics_source.clone()));
+        if !app.settings.offline
+            && let Some(next) = st.queue.next(true).and_then(|i| st.queue.tracks.get(i))
+        {
+            rillune_core::lyrics::prefetch(next, &rillune_core::store::data_dir().join("lyrics"), &app.settings.lyrics_source);
+        }
     }
 }
 
@@ -753,36 +1010,30 @@ fn queue_changed(ui: &AppWindow, app: &mut App, st: &State) {
     player.set_repeat(i32::from(st.queue.repeat));
 }
 
-fn show_lines(ui: &AppWindow, app: &App, active: Option<usize>) {
-    let first = active.unwrap_or(0).saturating_sub(2);
-    let lines: Vec<Line> = app
-        .lyrics
-        .lines
-        .iter()
-        .enumerate()
-        .skip(first)
-        .take(12)
-        .map(|(i, (_, text))| Line {
-            text: shared(text.trim()),
-            index: i as i32,
-            state: match active {
-                Some(a) if i == a => 2,
-                Some(a) if i < a => 1,
-                _ => 0,
-            },
-        })
-        .collect();
+/// How much of a line with a time for each word is sung: by its letters, the word being
+/// sung counted in part.
+fn swept(words: &[(f64, String)], end: f64, now: f64) -> f32 {
+    let long = |w: &str| w.trim().chars().count() as f64 + 1.;
+    let whole: f64 = words.iter().map(|(_, w)| long(w)).sum();
+    let mut sung = 0.;
+    for (i, (at, word)) in words.iter().enumerate() {
+        if now < *at {
+            break;
+        }
+        let until = words.get(i + 1).map_or(end, |w| w.0);
+        sung += long(word) * if until > *at { ((now - at) / (until - at)).min(1.) } else { 1. };
+    }
+    (sung / whole) as f32
+}
+
+fn show_lines(ui: &AppWindow, app: &App, active: Option<usize>, fresh: bool) {
     let player = ui.global::<Player>();
-    player.set_lines(ModelRc::new(VecModel::from(lines)));
-    // The panel's card: the line being sung and the next one; before the first
-    // line, only what is coming.
-    let text = |i: usize| app.lyrics.lines.get(i).map(|(_, t)| t.trim().to_owned()).unwrap_or_default();
-    let (now, next) = match active {
-        Some(a) => (text(a), text(a + 1)),
-        None => (String::new(), text(0)),
-    };
-    player.set_card_now(shared(&now));
-    player.set_card_next(shared(&next));
+    if fresh {
+        // The whole song once; after that only the place in it moves.
+        player.set_lines(words::lines(app, None));
+        player.set_timed(app.lyrics.synchronized);
+    }
+    player.set_line(active.map_or(-1, |a| a as i32));
 }
 
 /// The clock, the sweep, and everything the workers have finished. Returns whether
@@ -803,10 +1054,23 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
     let status = app.discord.status();
     if status != app.discord_status {
         app.discord_status = status;
-        ui.global::<Prefs>().set_discord_status(shared(&discord_note(app)));
+        prefs::fill(ui, app);
     }
     if player.get_playing() != st.playing {
         player.set_playing(st.playing);
+    }
+    // Waiting is shown once it is long enough to be noticed.
+    app.waiting = if st.loading { app.waiting.or(Some(Instant::now())) } else { None };
+    let loading = app.waiting.is_some_and(|w| w.elapsed() > Duration::from_millis(350));
+    if player.get_loading() != loading {
+        player.set_loading(loading);
+    }
+    // What went wrong with a song or an output is said, once.
+    if app.said != st.status {
+        app.said.clone_from(&st.status);
+        if !st.status.is_empty() && !st.status.starts_with("Preparing audio") && !matches!(&st.elsewhere, Some(e) if matches!(e.stage, rillune_core::devices::Stage::Lost(_))) {
+            ui.global::<Nav>().invoke_say(shared(&provider::explain(&st.status)));
+        }
     }
     player.set_elapsed(shared(&clock(f64::from(st.position))));
     player.set_total(shared(&clock(f64::from(st.duration))));
@@ -821,6 +1085,7 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         now_playing(ui, app, &st);
     }
     // A window moved to a screen of another density decodes its covers again.
+    zoom(ui, app.slim.text_size);
     let rescaled = app.covers.borrow_mut().set_scale(ui.window().scale_factor());
     if rescaled {
         for model in app.every_model() {
@@ -829,6 +1094,7 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         app.last_track.clear();
         app.tiles_stale = true;
     }
+    home::note(app, &st);
     app.autoplay(&st);
     collect_workers(ui, app);
     if let Some((query, since)) = &app.search_pending
@@ -841,21 +1107,38 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         } else {
             app.searching = true;
             ui.global::<Lists>().set_searching(true);
-            app.search_worker.submit((query, app.settings.music_source.clone()));
+            app.seek.ask(app.tools(), &query, &app.settings.music_source);
         }
     }
     // The lyric line being sung.
-    let now = f64::from(st.position) + app.settings.offset_for(st.queue.current().map_or("", |t| t.id.as_str()));
+    // The engine says where it is five times a second; in between the clock carries on.
+    let place = HEARD.with(|h| {
+        let (revision, position, at) = h.get();
+        if revision != st.revision || at.is_none() {
+            h.set((st.revision, st.position, Some(Instant::now())));
+            return st.position;
+        }
+        let gone = at.map_or(0., |a| a.elapsed().as_secs_f32()).min(1.);
+        if st.playing && !st.loading { position + gone * app.settings.speed } else { position }
+    });
+    let now = f64::from(place) + app.settings.offset_for(st.queue.current().map_or("", |t| t.id.as_str()));
     let active = app.lyrics.active(now);
     if app.lyric_shown != Some(active) {
+        let fresh = app.lyric_shown.is_none();
         app.lyric_shown = Some(active);
-        show_lines(ui, app, active);
+        show_lines(ui, app, active, fresh);
+        if fresh {
+            words::ask(ui, app);
+        }
     }
     let sweep = active
         .and_then(|a| {
             let start = app.lyrics.lines[a].0;
             let end = app.lyrics.lines.get(a + 1).map_or(start + 4., |l| l.0).min(start + 6.);
-            (end > start).then(|| ((now - start) / (end - start)).clamp(0., 1.) as f32)
+            match app.lyrics.words.get(a) {
+                Some(words) if words.len() > 1 => Some(swept(words, end, now)),
+                _ => (end > start).then(|| ((now - start) / (end - start)).clamp(0., 1.) as f32),
+            }
         })
         .unwrap_or(0.);
     if (player.get_sweep() - sweep).abs() > 0.001 {
@@ -868,6 +1151,16 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
 
 fn collect_workers(ui: &AppWindow, app: &mut App) {
     let player = ui.global::<Player>();
+    let mut told = false;
+    while let Ok(done) = app.prefs.done.try_recv() {
+        done(ui, app);
+        told = true;
+    }
+    sound::follow(ui, app);
+    words::follow(ui, app);
+    if told || app.prefs.moving() {
+        prefs::fill(ui, app);
+    }
     while let Ok((_, (id, lyrics, note))) = app.lyric_results.try_recv() {
         if id != app.lyric_for {
             continue;
@@ -879,7 +1172,12 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
             player.set_lines(ModelRc::default());
         }
     }
-    while let Ok((_, (query, found))) = app.search_results.try_recv() {
+    list::found(ui, app);
+    saving::look(ui, app);
+    let st = app.engine.state();
+    devices::look(ui, app, &st);
+    home::step(app);
+    while let Some(rillune_core::seek::Found { query, tracks: found, more }) = app.seek.next() {
         let lists = ui.global::<Lists>();
         if query != lists.get_query().as_str() {
             continue;
@@ -888,11 +1186,23 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
         lists.set_searching(false);
         match found {
             Ok(tracks) => {
-                lists.set_search_note(shared(if tracks.is_empty() { "Nothing found there." } else { "" }));
+                lists.set_search_note(shared(if tracks.is_empty() && !more { "Nothing found there." } else { "" }));
+                // A cover that is here already is shown with the song.
+                let dir = app.data.join("covers");
+                let tracks = tracks
+                    .into_iter()
+                    .map(|mut t| {
+                        if t.cover.is_none() {
+                            t.cover = rillune_core::library::kept_thumbnail(&t, &dir);
+                        }
+                        t
+                    })
+                    .collect();
                 app.found_online.set(tracks);
+                pages::search(ui, app, &query);
                 app.found_online.set_playing(&app.last_track);
                 let shown = app.found_online.tracks();
-                app.want_art(shown.iter().take(16));
+                app.want_art(shown.iter().take(24));
             }
             Err(e) => {
                 app.found_online.set(Vec::new());
@@ -908,53 +1218,133 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
             Ok((added, _, _)) => format!("Added {}.", plural(added, "song")),
             Err(e) => format!("The import stopped: {e}"),
         };
-        ui.global::<Prefs>().set_library_note(shared(&note));
+        app.prefs.done_say(ui, &note);
         app.tiles_stale = true;
         if app.view.page == Page::Library {
             load_library(ui, app);
         }
     }
-    while let Ok((_, arrived)) = app.art_results.try_recv() {
-        app.art_busy = false;
-        for (id, path) in arrived {
-            app.covers.borrow_mut().arrived(&path);
-            for model in app.every_model() {
-                model.update(&id, |t| t.cover = Some(path.clone()));
-            }
-            for t in app.mix.iter_mut().filter(|t| t.id == id) {
-                t.cover = Some(path.clone());
-            }
-            // Kept in the library, as the full player does, so it is fetched once.
-            if let Ok(Some(mut t)) = app.store.get(&id) {
-                t.cover = Some(path.clone());
-                let _ = app.store.upsert(&t);
-            }
-            if id == app.last_track {
-                app.last_track.clear();
-            }
-            app.tiles_stale = true;
+    while let Some((id, path)) = app.art.next() {
+        app.covers.borrow_mut().arrived(&path);
+        for model in app.every_model() {
+            model.update(&id, |t| t.cover = Some(path.clone()));
         }
+        for t in app.mix.iter_mut().filter(|t| t.id == id) {
+            t.cover = Some(path.clone());
+        }
+        // Kept in the library, as the full player does, so it is fetched once.
+        if let Ok(Some(mut t)) = app.store.get(&id) {
+            t.cover = Some(path.clone());
+            let _ = app.store.upsert(&t);
+        }
+        if id == app.last_track {
+            app.last_track.clear();
+        }
+        app.tiles_stale = true;
     }
-    if !app.art_busy && !app.art_wanted.is_empty() {
-        let batch: Vec<Track> = app.art_wanted.drain(..app.art_wanted.len().min(24)).collect();
-        app.art_busy = true;
-        app.art_worker.submit(batch);
-    }
-    if app.tiles_stale && !app.art_busy {
+    if app.tiles_stale && !app.art.busy() {
         app.tiles_stale = false;
         match app.view.page {
-            Page::Home => load_home(ui, app),
+            Page::Home => home::load(ui, app),
             Page::Library if ui.global::<Lists>().get_library_tab() != 0 => load_library(ui, app),
+            Page::Collection if app.view.collection.as_ref().is_some_and(|(k, _)| k == "remote") => {
+                pages::fill(ui, app);
+                home::head(ui, app);
+            }
+            Page::Search => pages::refresh(ui, app),
             _ => {}
         }
+        welcome::refresh(ui, app);
         load_sidebar(ui, app);
     }
+}
+
+/// The typeface lyrics are set in. Ours is bundled; the others are what every desktop of
+/// that kind carries.
+fn words_font(name: &str) -> &'static str {
+    let (serif, mono) = if cfg!(windows) {
+        ("Georgia", "Consolas")
+    } else if cfg!(target_os = "macos") {
+        ("Georgia", "Menlo")
+    } else {
+        ("DejaVu Serif", "DejaVu Sans Mono")
+    };
+    match name {
+        "Serif" => serif,
+        "Mono" => mono,
+        _ => "Inter",
+    }
+}
+/// Everything larger or smaller than the system draws it, as it was asked for.
+fn zoom(ui: &AppWindow, percent: u32) {
+    use slint::{platform::WindowEvent, winit_030::WinitWindowAccessor};
+    let window = ui.window();
+    let Some(system) = window.with_winit_window(|w| w.scale_factor() as f32) else { return };
+    let wanted = system * percent.clamp(80, 140) as f32 / 100.;
+    if (window.scale_factor() - wanted).abs() > 0.004 {
+        let size = window.size();
+        let _ = window.try_dispatch_event(WindowEvent::ScaleFactorChanged { scale_factor: wanted });
+        let _ = window.try_dispatch_event(WindowEvent::Resized { size: size.to_logical(wanted) });
+        window.request_redraw();
+    }
+}
+
+/// Nobody is looking, or nothing has been asked for in a while: what can be had again is
+/// let go of, and what is free goes back to the system.
+fn rest(ui: &AppWindow, app: &mut App) {
+    use slint::winit_030::WinitWindowAccessor;
+    const AFTER: Duration = Duration::from_secs(60);
+    let (n, _) = app.covers.borrow().kept();
+    let seen = ui.window().with_winit_window(|w| w.has_focus() && !w.is_minimized().unwrap_or(false)).unwrap_or(true);
+    let stirred = (n, app.view.page, app.last_track.len());
+    if app.resting.0 != stirred {
+        app.resting = (stirred, Instant::now(), false);
+    }
+    let wait = if seen { AFTER * 2 } else { AFTER };
+    if app.resting.2 || app.resting.1.elapsed() < wait {
+        return;
+    }
+    app.covers.borrow_mut().shrink(if seen { 4 * 1024 * 1024 } else { 1024 * 1024 });
+    if app.view.page != Page::Search {
+        app.found_online.set(Vec::new());
+        app.found_local.set(Vec::new());
+        app.seek.forget();
+    }
+    rillune_core::memory::give_back();
+    let (n, _) = app.covers.borrow().kept();
+    app.resting = ((n, app.view.page, app.last_track.len()), app.resting.1, true);
+}
+
+/// Every ten seconds: the heap, and what is kept where.
+fn told(app: &App) {
+    thread_local! {
+        static LAST: std::cell::Cell<Option<Instant>> = const { std::cell::Cell::new(None) };
+    }
+    if LAST.get().is_some_and(|l| l.elapsed().as_secs() < 10) {
+        return;
+    }
+    LAST.set(Some(Instant::now()));
+    let (used, taken) = rillune_core::memory::heap();
+    let (n, bytes) = app.covers.borrow().kept();
+    let rows: usize = app.every_model().iter().map(|m| m.tracks().len()).sum();
+    eprintln!(
+        "memory: heap {:.1} of {:.1} MB, {n} covers {:.1} MB, {rows} rows, queue {}, back {}, seek {} + {}, art {}, lyrics {}, {:?}",
+        used as f64 / 1048576.,
+        taken as f64 / 1048576.,
+        bytes as f64 / 1048576.,
+        app.engine.state().queue.tracks.len(),
+        app.back.len(),
+        app.seek.kept(),
+        app.list.kept(),
+        app.art.kept(),
+        app.lyrics.lines.len(),
+        rillune_core::memory::kept(),
+    );
 }
 
 fn discord_note(app: &App) -> String {
     match &app.discord_status {
         _ if !app.settings.discord_presence => "Off.".into(),
-        _ if !discord::valid_id(&app.settings.discord_app_id) => "Needs your application ID below.".into(),
         discord::Status::Off | discord::Status::Waiting => "Waiting for Discord to open.".into(),
         discord::Status::Connected => "Connected: Discord shows what plays.".into(),
         discord::Status::Refused(why) => format!("Discord turned the ID down: {why}"),
@@ -964,180 +1354,19 @@ fn discord_note(app: &App) -> String {
 fn configure_discord(app: &mut App) {
     app.discord.configure(discord::Config {
         enabled: app.settings.discord_presence,
-        app_id: app.settings.discord_app_id.clone(),
+        app_id: rillune_core::integrations::discord::APP_ID.into(),
         show_artist: app.settings.discord_show_artist,
     });
 }
 
 // ------------------------------------------------------------------ settings
 
-fn fill_prefs(ui: &AppWindow, app: &App) {
-    let prefs = ui.global::<Prefs>();
-    let s = &app.settings;
-    prefs.set_color_mode(shared(match s.color_mode.as_str() {
-        "Light" | "System" => s.color_mode.as_str(),
-        _ => "Dark",
-    }));
-    prefs.set_accent(shared(&look::accent_key(rillune_core::theme::accent(&s.accent))));
-    let swatches: Vec<Swatch> = look::swatches()
-        .into_iter()
-        .map(|(name, rgb)| Swatch { label: shared(name), value: shared(&look::accent_key(rgb)), swatch: look::color(rgb) })
-        .collect();
-    prefs.set_accents(ModelRc::new(VecModel::from(swatches)));
-    prefs.set_corner_style(shared(match s.corner_style.as_str() {
-        "Sharp" | "Round" => s.corner_style.as_str(),
-        _ => "Soft",
-    }));
-    prefs.set_density(shared(match s.density.as_str() {
-        "Compact" | "Spacious" => s.density.as_str(),
-        _ => "Comfortable",
-    }));
-    prefs.set_reduced_motion(s.reduced_motion);
-    prefs.set_panel(app.slim.panel);
-    prefs.set_discord(s.discord_presence);
-    prefs.set_discord_app_id(shared(&s.discord_app_id));
-    prefs.set_discord_show_artist(s.discord_show_artist);
-    prefs.set_discord_status(shared(&discord_note(app)));
-    prefs.set_music_source(shared(&s.music_source));
-    let sources: Vec<Choice> = [provider::MUSIC, rillune_core::source::archive::SOURCE, "SoundCloud"]
-        .iter()
-        .map(|s| Choice { label: shared(if *s == provider::MUSIC { "YouTube Music" } else { s }), value: shared(s) })
-        .collect();
-    prefs.set_sources(ModelRc::new(VecModel::from(sources)));
-    prefs.set_offline(s.offline);
-    prefs.set_lyrics_source(shared(&s.lyrics_source));
-    let lyric_sources: Vec<Choice> = rillune_core::lyrics::SOURCES
-        .iter()
-        .take(4)
-        .map(|(label, value)| Choice { label: shared(label), value: shared(value) })
-        .collect();
-    prefs.set_lyrics_sources(ModelRc::new(VecModel::from(lyric_sources)));
-    prefs.set_autoplay(s.autoplay);
-    prefs.set_normalize(s.normalize);
-    prefs.set_custom_background(shared(&s.custom_background));
-    prefs.set_custom_surface(shared(&s.custom_surface));
-    prefs.set_custom_text(shared(&s.custom_text));
-    desk::note(ui, app);
-    prefs.set_version(shared(env!("CARGO_PKG_VERSION")));
-    let tools = app.tools();
-    prefs.set_tools_note(shared(if tools.available() {
-        "yt-dlp and ffmpeg are ready for streaming and downloads."
-    } else {
-        "yt-dlp or ffmpeg is missing. Open the full player once and it fetches them."
-    }));
-    prefs.set_library_note(shared(&format!(
-        "{} in {}",
-        plural(app.store.count().unwrap_or(0), "song"),
-        app.data.display()
-    )));
-    ui.global::<Lists>().set_source(shared(if s.music_source == provider::MUSIC { "YouTube Music" } else { &s.music_source }));
-}
-
-fn set_pref(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
-    let on = value == "true";
-    let s = &mut app.settings;
-    let mut restyle = false;
-    let mut engine = false;
-    match key {
-        "color_mode" => {
-            s.color_mode = value.into();
-            restyle = true;
-        }
-        "accent" => {
-            s.accent = value.into();
-            restyle = true;
-        }
-        "corner_style" => {
-            s.corner_style = value.into();
-            restyle = true;
-        }
-        "density" => {
-            s.density = value.into();
-            restyle = true;
-        }
-        "custom_background" | "custom_surface" | "custom_text" => {
-            let v = value.trim();
-            let v = if v.is_empty() || rillune_core::theme::hex(v).is_some() {
-                v.to_owned()
-            } else if rillune_core::theme::hex(&format!("#{v}")).is_some() {
-                format!("#{v}")
-            } else {
-                return fill_prefs(ui, app);
-            };
-            match key {
-                "custom_background" => s.custom_background = v,
-                "custom_surface" => s.custom_surface = v,
-                _ => s.custom_text = v,
-            }
-            restyle = true;
-        }
-        "reduced_motion" => {
-            s.reduced_motion = on;
-            restyle = true;
-        }
-        "panel" => {
-            app.slim.panel = on;
-            ui.global::<Nav>().set_panel_shown(on);
-        }
-        "autoplay" => {
-            s.autoplay = on;
-            engine = true;
-        }
-        "normalize" => {
-            s.normalize = on;
-            engine = true;
-        }
-        "music_source" => s.music_source = value.into(),
-        "offline" => {
-            s.offline = on;
-            engine = true;
-        }
-        "lyrics_source" => {
-            s.lyrics_source = value.into();
-            app.lyric_for.clear();
-            app.last_track.clear();
-        }
-        "discord" | "discord_app_id" | "discord_show_artist" => {
-            match key {
-                "discord" => s.discord_presence = on,
-                "discord_app_id" => s.discord_app_id = value.trim().into(),
-                _ => s.discord_show_artist = on,
-            }
-            configure_discord(app);
-        }
-        "global_shortcuts" => {
-            s.global_shortcuts = on;
-            desk::apply_hotkeys(app);
-        }
-        "keep_in_tray" => s.keep_in_tray = on,
-        "lastfm_scrobble" => s.lastfm_scrobble = on,
-        "lastfm_key" | "lastfm_secret" => {
-            *(if key == "lastfm_key" { &mut s.lastfm_key } else { &mut s.lastfm_secret }) = value.trim().into();
-            desk::account(app);
-        }
-        "lastfm_connect" => return desk::lastfm_press(ui, app),
-        "open_full" => {
-            app.open_full = true;
-            let _ = slint::quit_event_loop();
-        }
-        _ => return,
-    }
-    if restyle {
-        look::apply(ui, &app.settings, app.system_dark);
-        ui.global::<Player>().set_tint(look::cover_tint(&app.settings, app.system_dark, app.cover_rgb));
-    }
-    if engine {
-        let _ = app.engine.send(Command::Settings(app.settings.clone()));
-    }
-    app.save();
-    fill_prefs(ui, app);
-}
-
 // ---------------------------------------------------------------- workers
 
 fn lyric_job(data: PathBuf) -> impl Fn((Track, String), &Ticket) -> (String, Lyrics, String) + Send + 'static {
     move |(track, source), ticket| {
         let found = rillune_core::lyrics::fetch(&track, &data.join("lyrics"), &source, ticket);
+        wake();
         match found {
             Ok(mut lyrics) if !lyrics.lines.is_empty() => {
                 lyrics.estimate_words(track.duration);
@@ -1157,26 +1386,65 @@ pub enum Exit {
     Closed,
     /// "Open Rillune" was chosen in Settings; the full player has been started.
     FullPlayer,
+    /// Closed by picking the Classic design.
+    Classic,
 }
 
 /// Run performance mode until its window closes.
 pub fn run() -> anyhow::Result<()> {
-    if run_until_exit()? == Exit::FullPlayer {
-        // The full player takes over where this window left off. `--resume` makes it
-        // wait for this process's single-instance lock to go.
-        let exe = std::env::current_exe()?;
-        std::process::Command::new(exe).arg("--resume").spawn()?;
+    let exit = run_until_exit()?;
+    if exit != Exit::Closed {
+        // The other window takes over where this one left off. `--resume` makes it wait
+        // for this process's single-instance lock to go.
+        let mut command = std::process::Command::new(std::env::current_exe()?);
+        command.arg(if exit == Exit::Classic { "--lite" } else { "--full" });
+        command.arg("--resume").spawn()?;
     }
     Ok(())
+}
+
+/// What the old window kept of its own, as far as it means something in this one.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Old {
+    pinned: Vec<i64>,
+    playlist_covers: std::collections::HashMap<i64, String>,
+    lyrics_font: String,
+    font_size: String,
+}
+/// What somebody who comes from the old window had set there.
+fn moved_in(old: Old) -> SlimState {
+    SlimState {
+        pinned: old.pinned,
+        pictures: old.playlist_covers.into_iter().map(|(id, path)| (id, PathBuf::from(path))).collect(),
+        words_font: if matches!(old.lyrics_font.as_str(), "Serif" | "Mono") { old.lyrics_font } else { "Sans".into() },
+        text_size: match old.font_size.as_str() {
+            "Small" => 90,
+            "Large" => 110,
+            "Larger" => 125,
+            _ => 100,
+        },
+        ..SlimState::default()
+    }
 }
 
 fn run_until_exit() -> anyhow::Result<Exit> {
     let data = store::data_dir();
     std::fs::create_dir_all(&data)?;
     rillune_core::source::subsonic::load(&data);
+    rillune_core::source::spotify::forget_sign_in(&data);
     let store = Store::open(&data.join("library.sqlite"))?;
-    let settings: Settings = store.state("settings").unwrap_or_default();
-    let slim: SlimState = store.state("slim").unwrap_or_default();
+    let mut settings: Settings = store.state("settings").unwrap_or_default();
+    // Opened here, it opens here the next time.
+    settings.edition = "slim".into();
+    if rillune_core::theme::skin(&settings.theme) != rillune_core::theme::Skin::Rillune {
+        settings.theme = "Rillune".into();
+    }
+    if settings.music_source == rillune_core::source::spotify::SOURCE {
+        settings.music_source = rillune_core::provider::MUSIC.into();
+    }
+    let _ = store.save_state("settings", &settings);
+    let slim: SlimState = if store.has_state("slim") { store.state("slim").unwrap_or_default() } else { moved_in(store.state("desktop").unwrap_or_default()) };
     let mut queue: Queue = store.state("queue").unwrap_or_default();
     queue.tracks.truncate(5000);
     queue.current = queue.current.filter(|i| *i < queue.tracks.len());
@@ -1188,32 +1456,29 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     ui.set_frameless(frame::FRAMELESS);
     let held = Rc::new(RefCell::new(Covers::default()));
     held.borrow_mut().set_scale(ui.window().scale_factor());
+    held.borrow_mut().dir = data.join("covers");
     let (lyric_worker, lyric_results) = Worker::new("slim-lyrics", lyric_job(data.clone()));
-    let search_tools = Tools::discover(&settings.yt_dlp, &settings.ffmpeg).with_cookies(&settings.cookies);
-    let (search_worker, search_results) =
-        Worker::new("slim-search", move |(query, source): (String, String), ticket: &Ticket| {
-            let found = provider::search(&search_tools, &query, &source, ticket).map_err(|e| e.to_string());
-            (query, found)
-        });
-    let art_dir = data.join("covers");
-    let (art_worker, art_results) = Worker::new("slim-art", move |tracks: Vec<Track>, ticket: &Ticket| {
-        tracks
-            .into_iter()
-            .filter_map(|t| {
-                if ticket.canceled() {
-                    return None;
-                }
-                let path = rillune_core::library::thumbnail(&t, &art_dir, ticket).ok().flatten()?;
-                Some((t.id, path))
-            })
-            .collect::<Vec<_>>()
-    });
     let mut discord = Discord::new();
     discord.configure(discord::Config {
         enabled: settings.discord_presence,
-        app_id: settings.discord_app_id.clone(),
+        app_id: rillune_core::integrations::discord::APP_ID.into(),
         show_artist: settings.discord_show_artist,
     });
+    let transfers = rillune_core::transfers::Transfers::open(
+        &data,
+        rillune_core::transfers::Place {
+            tools: Tools::discover(&settings.yt_dlp, &settings.ffmpeg).with_cookies(&settings.cookies),
+            folder: rillune_core::download::folder(&settings.downloads).join("Rillune"),
+            cache: data.join("audio-cache"),
+            covers: data.join("covers"),
+            lyrics: data.join("lyrics"),
+            database: data.join("library.sqlite"),
+            lyrics_source: settings.lyrics_source.clone(),
+            quality: rillune_core::source::Quality::from_setting(&settings.quality),
+            offline: settings.offline,
+        },
+        wake,
+    );
     let app = Rc::new(RefCell::new(App {
         engine,
         store,
@@ -1223,6 +1488,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         found_local: SongModel::new(held.clone(), covers::ROW),
         found_online: SongModel::new(held.clone(), covers::ROW),
         up_next: SongModel::new(held.clone(), covers::ROW),
+        ideas: SongModel::new(held.clone(), covers::ROW),
         covers: held,
         mix: Vec::new(),
         view: View { page: Page::Home, collection: None },
@@ -1234,15 +1500,10 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         lyric_shown: None,
         lyric_worker,
         lyric_results,
-        search_worker,
-        search_results,
+        seek: rillune_core::seek::Seek::new(wake),
         search_pending: None,
         searching: false,
-        art_worker,
-        art_results,
-        art_wanted: Vec::new(),
-        art_asked: HashSet::new(),
-        art_busy: false,
+        art: rillune_core::art::Art::new(data.join("covers"), wake),
         tiles_stale: false,
         desk: desk::Desk::new(&data, &settings),
         discord,
@@ -1255,7 +1516,28 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         last_queue: None,
         system_dark: ui.get_system_dark(),
         cover_rgb: None,
+        worn: None,
+        wearing: None,
+        resting: ((0, Page::Home, 0), Instant::now(), false),
+        sizes: covers::Sizes::default(),
+        head: None,
+        art_of: None,
         open_full: false,
+        open_classic: false,
+        sound: sound::Lab::default(),
+        import: import::Import::default(),
+        menus: menus::Menus::default(),
+        transfers,
+        saving: saving::Sheet::default(),
+        play: devices::Play::default(),
+        home: home::Home::new(&data),
+        welcome: welcome::Welcome::default(),
+        found: pages::Found::default(),
+        waiting: None,
+        said: String::new(),
+        list: list::List::new(),
+        words: words::Words::default(),
+        prefs: prefs::Panel::default(),
         home_filter: 0,
         imports: None,
         settings,
@@ -1270,15 +1552,19 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         lists.set_jump_back(ModelRc::from(a.jump_back.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_found_local(ModelRc::from(a.found_local.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_found_online(ModelRc::from(a.found_online.clone() as Rc<dyn Model<Data = Song>>));
+        lists.set_ideas(ModelRc::from(a.ideas.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_up_next(ModelRc::from(a.up_next.clone() as Rc<dyn Model<Data = Song>>));
         let nav = ui.global::<Nav>();
         nav.set_sidebar_expanded(a.settings.sidebar_expanded);
         nav.set_panel_shown(a.slim.panel);
         nav.set_drawer(a.slim.drawer.clamp(260., 480.));
+        nav.set_panel_wide(a.slim.wide.clamp(260., 720.));
         ui.global::<Player>().set_volume(a.settings.volume);
-        look::apply(&ui, &a.settings, a.system_dark);
-        fill_prefs(&ui, &a);
-        fill_sound(&ui, &a);
+        dress(&ui, &a);
+        prefs::basics(&ui, &a);
+        sound::fill(&ui, &a);
+        a.words.translated = a.settings.auto_translate;
+        words::style(&ui, &a);
         load_sidebar(&ui, &mut a);
         show(&ui, &mut a, View { page: Page::Home, collection: None });
         let st = a.engine.state();
@@ -1294,19 +1580,60 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         }
     }
 
+    WEAR.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&app)));
+    // How large the pictures are that fill what room there is: decoded again once the
+    // window has come to rest at a size.
+    {
+        let (a, weak) = (app.clone(), ui.as_weak());
+        let settle = Rc::new(slint::Timer::default());
+        ui.global::<Nav>().on_sized(move |what, px| {
+            let px = (px.round() as u32).clamp(60, 900);
+            let (a, weak) = (a.clone(), weak.clone());
+            // Told of while a page is being made, when the app is in use.
+            slint::Timer::single_shot(Duration::ZERO, {
+                let settle = settle.clone();
+                move || {
+                    let Ok(mut now) = a.try_borrow_mut() else { return };
+                    let had = now.sizes;
+                    match what.as_str() {
+                        "head" => now.sizes.head = px,
+                        "panel" => now.sizes.panel = px,
+                        _ => now.sizes.full = px,
+                    }
+                    if now.sizes == had {
+                        return;
+                    }
+                    let a = a.clone();
+                    settle.start(slint::TimerMode::SingleShot, Duration::from_millis(140), move || {
+                        let Some(ui) = weak.upgrade() else { return };
+                        let Ok(mut app) = a.try_borrow_mut() else { return };
+                        redraw_art(&ui, &mut app);
+                    });
+                }
+            });
+        });
+    }
     wire(&ui, &app);
+    welcome::begin(&ui, &mut app.borrow_mut());
 
     // One timer, paced by what is on screen (see the module comment).
     let timer = Rc::new(slint::Timer::default());
     let a = app.clone();
     let weak = ui.as_weak();
     let pacer = Rc::downgrade(&timer);
-    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), move || {
+    let look = move || {
         let Some(ui) = weak.upgrade() else { return };
-        let mut app = a.borrow_mut();
+        // Asked for from inside something that has the app: the timer will come round.
+        let Ok(mut app) = a.try_borrow_mut() else { return };
         let sweeping = tick(&ui, &mut app);
-        let busy = app.search_pending.is_some() || app.searching || app.art_busy || !app.art_wanted.is_empty() || app.imports.is_some();
-        let pace = if sweeping {
+        if rillune_core::memory::asked_for() {
+            told(&app);
+        }
+        rest(&ui, &mut app);
+        let busy = app.search_pending.is_some() || app.searching || app.art.busy() || app.imports.is_some() || app.prefs.moving();
+        let pace = if app.sound.open {
+            40
+        } else if sweeping || app.words.dancing {
             50
         } else if busy {
             100
@@ -1320,8 +1647,26 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         {
             t.set_interval(Duration::from_millis(pace));
         }
+    };
+    LOOK.with(|l| *l.borrow_mut() = Some(Box::new(look)));
+    timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), || {
+        LOOK.with(|l| {
+            if let Some(look) = l.borrow().as_ref() {
+                look();
+            }
+        });
+    });
+    // Whatever the engine has to say wakes the window at once.
+    let updates = app.borrow().engine.updates.clone();
+    let _ = std::thread::Builder::new().name("slim-wake".into()).spawn(move || {
+        while updates.recv_blocking().is_ok() {
+            wake();
+        }
     });
 
+    prefs::check_soon(&mut app.borrow_mut());
+
+    let _soak = shots::soak(&ui).or_else(|| shots::monkey(&ui));
     let _tour = std::env::var_os("RILLUNE_SLIM_SHOTS").map(|dir| shots::tour(&ui, PathBuf::from(dir)));
 
     ui.show()?;
@@ -1352,11 +1697,17 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     let st = app.engine.state();
     let mut q = st.queue.as_ref().clone();
     q.position = st.position;
-    q.resume_playing = app.open_full && st.playing;
+    q.resume_playing = (app.open_full || app.open_classic) && st.playing;
     let _ = app.store.save_state("queue", &q);
     let _ = app.store.save_state("settings", &app.settings);
     let _ = app.store.save_state("slim", &app.slim);
-    Ok(if app.open_full { Exit::FullPlayer } else { Exit::Closed })
+    Ok(if app.open_classic {
+        Exit::Classic
+    } else if app.open_full {
+        Exit::FullPlayer
+    } else {
+        Exit::Closed
+    })
 }
 
 fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
@@ -1387,6 +1738,12 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     let weak = ui.as_weak();
     player.on_set_volume(move |v| {
         let mut app = a.borrow_mut();
+        if devices::volume(&app, v) {
+            if let Some(ui) = weak.upgrade() {
+                ui.global::<Player>().set_volume(v);
+            }
+            return;
+        }
         app.settings.volume = v;
         if v > 0. {
             app.unmuted = v;
@@ -1401,6 +1758,10 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     player.on_mute(move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();
+        if let Some(v) = devices::mute(&mut app) {
+            ui.global::<Player>().set_volume(v);
+            return;
+        }
         let v = if app.settings.volume > 0. { 0. } else { app.unmuted };
         app.settings.volume = v;
         let _ = app.engine.send(Command::Volume(v));
@@ -1440,18 +1801,6 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let _ = app.engine.send(Command::Seek(to));
         if !app.engine.state().playing {
             let _ = app.engine.send(Command::Play);
-        }
-    });
-    let a = app.clone();
-    let weak = ui.as_weak();
-    player.on_lyrics_offset(move |d| {
-        let mut app = a.borrow_mut();
-        let id = app.engine.state().queue.current().map(|t| t.id.clone()).unwrap_or_default();
-        app.settings.nudge_lyrics(&id, f64::from(d));
-        app.lyric_shown = None;
-        app.save();
-        if let Some(ui) = weak.upgrade() {
-            tick(&ui, &mut app);
         }
     });
 
@@ -1496,6 +1845,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let nav = ui.global::<Nav>();
         app.settings.sidebar_expanded = nav.get_sidebar_expanded();
         app.slim.drawer = nav.get_drawer();
+        app.slim.wide = nav.get_panel_wide();
         app.save();
     });
     let a = app.clone();
@@ -1512,8 +1862,9 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     nav.on_new_playlist(move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();
-        let n = app.store.playlists().map(|p| p.len()).unwrap_or(0) + 1;
-        if let Ok(id) = app.store.save_playlist(None, &format!("My playlist #{n}"), &[]) {
+        let taken: Vec<String> = app.store.playlists().unwrap_or_default().into_iter().map(|(_, n)| n).collect();
+        let name = import::free_name(&taken, &format!("My playlist #{}", taken.len() + 1));
+        if let Ok(id) = app.store.save_playlist(None, &name, &[]) {
             load_sidebar(&ui, &mut app);
             go(&ui, &mut app, View { page: Page::Collection, collection: Some(("playlist".into(), id.to_string())) });
         }
@@ -1526,26 +1877,6 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         load_sidebar(&ui, &mut a.borrow_mut());
     });
     let a = app.clone();
-    nav.on_import(move || {
-        let mut app = a.borrow_mut();
-        if app.imports.is_some() {
-            return;
-        }
-        let (tx, rx) = mpsc::channel();
-        let database = app.data.join("library.sqlite");
-        let covers = app.data.join("covers");
-        // The folder dialog and the scan both run off the window's thread.
-        std::thread::spawn(move || {
-            let Some(folder) = rfd::FileDialog::new().set_title("Import a music folder").pick_folder() else {
-                let _ = tx.send(Ok((0, 0, 0)));
-                return;
-            };
-            let scan = rillune_core::library::Scan { paths: vec![folder], database, covers };
-            let _ = tx.send(rillune_core::library::scan(scan, &Ticket::detached()).map_err(|e| e.to_string()));
-        });
-        app.imports = Some(rx);
-    });
-    let a = app.clone();
     let weak = ui.as_weak();
     nav.on_open(move |kind, key| {
         let Some(ui) = weak.upgrade() else { return };
@@ -1556,7 +1887,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     let lists = ui.global::<Lists>();
     let a = app.clone();
     lists.on_play(move |list, i| {
-        let app = a.borrow();
+        let mut app = a.borrow_mut();
         let i = i.max(0) as usize;
         if list == "up-next" {
             let st = app.engine.state();
@@ -1566,12 +1897,13 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         }
         let tracks = app.model(list.as_str()).tracks();
         if i < tracks.len() {
-            let _ = app.engine.send(Command::Choose(tracks, i));
+            let (kind, key) = if matches!(list.as_str(), "songs") { home::here(&app) } else { Default::default() };
+            home::start(&mut app, &kind, &key, tracks, i);
         }
     });
     let a = app.clone();
     lists.on_play_all(move |shuffled| {
-        let app = a.borrow();
+        let mut app = a.borrow_mut();
         let tracks = app.songs.tracks();
         if tracks.is_empty() {
             return;
@@ -1582,7 +1914,8 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             let _ = app.engine.send(Command::Queue(q));
         }
         let start = if shuffled { fastrand::usize(..tracks.len()) } else { 0 };
-        let _ = app.engine.send(Command::Choose(tracks, start));
+        let (kind, key) = home::here(&app);
+        home::start(&mut app, &kind, &key, tracks, start);
     });
     let a = app.clone();
     let weak = ui.as_weak();
@@ -1597,46 +1930,26 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         }
         load_sidebar(&ui, &mut app);
     });
-    let a = app.clone();
-    let weak = ui.as_weak();
-    lists.on_menu(move |list, i| {
-        let Some(ui) = weak.upgrade() else { return };
-        let app = a.borrow();
-        let Some(track) = app.model(list.as_str()).get(i.max(0) as usize) else { return };
-        let menu = ui.global::<SongMenu>();
-        menu.set_list(list);
-        menu.set_index(i);
-        menu.set_title(shared(&track.title));
-        menu.set_liked(app.liked(&track));
-        menu.set_has_artist(!track.artist.trim().is_empty());
-        menu.set_has_album(!track.album.trim().is_empty());
-        let playlists: Vec<Choice> = app
-            .store
-            .playlists()
-            .unwrap_or_default()
-            .into_iter()
-            .map(|(id, name)| Choice { label: shared(&name), value: shared(&id.to_string()) })
-            .collect();
-        menu.set_playlists(ModelRc::new(VecModel::from(playlists)));
-        menu.set_choosing(false);
-        menu.set_shown(true);
-    });
-    let a = app.clone();
-    let weak = ui.as_weak();
-    ui.global::<SongMenu>().on_pick(move |what, key| {
-        let Some(ui) = weak.upgrade() else { return };
-        let menu = ui.global::<SongMenu>();
-        menu.set_shown(false);
-        let (list, i) = (menu.get_list(), menu.get_index());
-        pick(&ui, &a, list.as_str(), i.max(0) as usize, what.as_str(), key.as_str());
-    });
-    wire_sound(ui, app);
+    menus::wire(ui, app);
+    list::wire(ui, app);
+    saving::wire(ui, app);
+    devices::wire(ui, app);
+    home::wire(ui, app);
+    welcome::wire(ui, app);
+    sound::wire(ui, app);
+    words::wire(ui, app);
+    import::wire(ui, app);
     let a = app.clone();
     let weak = ui.as_weak();
     lists.on_search(move |text| {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();
         search_local(&ui, &mut app, text.as_str());
+        slint::Timer::single_shot(SEARCH_SETTLE + Duration::from_millis(2), wake);
+        let source = app.settings.music_source.clone();
+        if !app.settings.offline {
+            app.seek.warm(&source);
+        }
     });
     let a = app.clone();
     let weak = ui.as_weak();
@@ -1656,7 +1969,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let mut app = a.borrow_mut();
         app.home_filter = filter;
         ui.global::<Lists>().set_home_filter(filter);
-        load_home(&ui, &mut app);
+        home::load(&ui, &mut app);
     });
     let a = app.clone();
     let weak = ui.as_weak();
@@ -1683,7 +1996,37 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     ui.global::<Prefs>().on_set(move |key, value| {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();
-        set_pref(&ui, &mut app, key.as_str(), value.as_str());
+        prefs::set(&ui, &mut app, key.as_str(), value.as_str());
+    });
+    let a = app.clone();
+    let weak = ui.as_weak();
+    ui.global::<Prefs>().on_turn(move |tab| {
+        let Some(ui) = weak.upgrade() else { return };
+        prefs::turn(&ui, &mut a.borrow_mut(), tab);
+    });
+    let a = app.clone();
+    let weak = ui.as_weak();
+    ui.global::<Prefs>().on_search(move |words| {
+        let Some(ui) = weak.upgrade() else { return };
+        prefs::search(&ui, &mut a.borrow_mut(), words.as_str());
+    });
+    let a = app.clone();
+    let weak = ui.as_weak();
+    ui.global::<Prefs>().on_server(move |url, user, password| {
+        let Some(ui) = weak.upgrade() else { return };
+        prefs::server(&ui, &mut a.borrow_mut(), url.as_str(), user.as_str(), password.as_str());
+    });
+    let a = app.clone();
+    let weak = ui.as_weak();
+    nav.on_show_settings(move |shown| {
+        let Some(ui) = weak.upgrade() else { return };
+        prefs::open(&ui, &mut a.borrow_mut(), shown);
+    });
+    let a = app.clone();
+    ui.global::<Player>().on_nudge(move |seconds| {
+        let app = a.borrow();
+        let st = app.engine.state();
+        let _ = app.engine.send(Command::Seek((st.position + seconds).clamp(0., st.duration)));
     });
     let a = app.clone();
     let weak = ui.as_weak();
@@ -1691,8 +2034,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();
         app.system_dark = ui.get_system_dark();
-        look::apply(&ui, &app.settings, app.system_dark);
-        ui.global::<Player>().set_tint(look::cover_tint(&app.settings, app.system_dark, app.cover_rgb));
+        dress(&ui, &app);
     });
     // Closing ends the app, unless it was asked to wait in the tray.
     let a = app.clone();
@@ -1721,201 +2063,78 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         }
     });
     let weak = ui.as_weak();
+    let before: Rc<RefCell<Option<(slint::PhysicalSize, slint::PhysicalPosition, bool)>>> = Rc::default();
+    ui.global::<Nav>().on_mini_player(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let (nav, window) = (ui.global::<Nav>(), ui.window());
+        if !nav.get_mini() {
+            let large = window.is_maximized();
+            if large {
+                window.set_maximized(false);
+            }
+            if window.is_fullscreen() {
+                nav.invoke_back();
+            }
+            *before.borrow_mut() = Some((window.size(), window.position(), large));
+            nav.set_mini(true);
+            window.set_size(slint::LogicalSize::new(400., 156.));
+        } else {
+            nav.set_mini(false);
+            if let Some((size, position, large)) = before.borrow_mut().take() {
+                window.set_size(size);
+                window.set_position(position);
+                window.set_maximized(large);
+            }
+        }
+        nav.set_on_bar(false);
+    });
+    let weak = ui.as_weak();
     ui.global::<Nav>().on_say(move |text| {
         if let Some(ui) = weak.upgrade() {
             let nav = ui.global::<Nav>();
             nav.set_toast(text);
+            nav.set_toast_action(SharedString::default());
             nav.set_toast_seen(false);
         }
     });
 }
 
 /// A song menu entry was pressed.
-fn pick(ui: &AppWindow, app: &Rc<RefCell<App>>, list: &str, i: usize, what: &str, key: &str) {
-    let Some(track) = app.borrow().model(list).get(i) else { return };
-    let nav = ui.global::<Nav>();
-    match what {
-        "play" => ui.global::<Lists>().invoke_play(list.into(), i as i32),
-        "like" => ui.global::<Lists>().invoke_like(list.into(), i as i32),
-        "next" => {
-            let app = app.borrow();
-            let mut q = app.engine.state().queue.as_ref().clone();
-            q.push_next(track.clone());
-            let _ = app.engine.send(Command::Queue(q));
-            nav.invoke_say(shared(&format!("{} plays next.", track.title)));
-        }
-        "queue" => {
-            let _ = app.borrow().engine.send(Command::Append(vec![track.clone()]));
-            nav.invoke_say(shared(&format!("Added {} to the queue.", track.title)));
-        }
-        "remove" => {
-            let app = app.borrow();
-            let st = app.engine.state();
-            let mut q = st.queue.as_ref().clone();
-            if q.remove(st.queue.current.map_or(0, |c| c + 1) + i) {
-                let _ = app.engine.send(Command::Queue(q));
-            }
-        }
-        "artist" | "album" => {
-            let name = if what == "artist" { &track.artist } else { &track.album };
-            nav.invoke_open(what.into(), shared(name));
-        }
-        "playlist" => {
-            let mut app = app.borrow_mut();
-            let said = match app.store.add_to_playlist(key.parse().unwrap_or_default(), &track) {
-                Ok(true) => format!("Added {}.", track.title),
-                Ok(false) => format!("{} is in that playlist already.", track.title),
-                Err(e) => e.to_string(),
-            };
-            load_sidebar(ui, &mut app);
-            nav.invoke_say(shared(&said));
-        }
-        _ => {}
-    }
-}
-
 /// What the Sound menu shows.
-fn fill_sound(ui: &AppWindow, app: &App) {
-    let sound = ui.global::<Sound>();
-    let s = &app.settings;
-    let presets = rillune_core::model::built_in_presets();
-    let on = presets.iter().chain(&s.presets).position(|p| {
-        p.speed == s.speed
-            && p.reverb == s.reverb
-            && p.echo == s.echo
-            && p.distortion == s.distortion
-            && p.eq == s.eq
-            && (p.pitch == s.pitch || s.link_pitch)
-    });
-    // As many chips to a row as its width holds, at the chips' own type size.
-    let mut rows: Vec<(usize, Vec<SharedString>)> = Vec::new();
-    let mut used = f32::MAX;
-    for (i, p) in presets.iter().chain(&s.presets).enumerate() {
-        let wide = p.name.chars().count() as f32 * 6.7 + 30.;
-        if used + wide > 404. {
-            rows.push((i, Vec::new()));
-            used = 0.;
-        }
-        used += wide;
-        if let Some((_, names)) = rows.last_mut() {
-            names.push(shared(&p.name));
-        }
-    }
-    if sound.get_presets().row_count() != rows.len()
-        || sound.get_presets().iter().map(|r| r.names.row_count()).sum::<usize>() != presets.len() + s.presets.len()
-    {
-        let rows: Vec<ChipRow> = rows
-            .into_iter()
-            .map(|(first, names)| ChipRow { first: first as i32, names: ModelRc::new(VecModel::from(names)) })
-            .collect();
-        sound.set_presets(ModelRc::new(VecModel::from(rows)));
-    }
-    sound.set_preset(on.map_or(-1, |i| i as i32));
-    let eq = sound.get_eq();
-    if eq.row_count() == s.eq.len() {
-        for (i, gain) in s.eq.iter().enumerate() {
-            eq.set_row_data(i, *gain);
-        }
-    } else {
-        sound.set_eq(ModelRc::new(VecModel::from(s.eq.to_vec())));
-    }
-    sound.set_speed(s.speed);
-    sound.set_pitch(s.pitch);
-    sound.set_link(s.link_pitch);
-    sound.set_reverb(s.reverb);
-    sound.set_echo(s.echo);
-    sound.set_distortion(s.distortion);
-    sound.set_crossfade(s.crossfade);
-}
-
-/// Speed and pitch held together are one control seen two ways.
-fn set_sound(s: &mut Settings, key: &str, value: f32) {
-    match key {
-        "speed" => {
-            s.speed = value.clamp(0.5, 1.75);
-            if s.link_pitch {
-                s.pitch = 12. * s.speed.log2();
-            }
-        }
-        "pitch" if s.link_pitch => {
-            s.speed = 2f32.powf(value / 12.).clamp(0.5, 1.75);
-            s.pitch = 12. * s.speed.log2();
-        }
-        "pitch" => s.pitch = value.clamp(-12., 12.),
-        "link" => {
-            s.link_pitch = value > 0.5;
-            if s.link_pitch {
-                s.pitch = 12. * s.speed.log2();
-            } else {
-                s.pitch = 0.;
-            }
-        }
-        "reverb" => s.reverb = value.clamp(0., 1.),
-        "echo" => s.echo = value.clamp(0., 1.),
-        "distortion" => s.distortion = value.clamp(0., 1.),
-        "crossfade" => s.crossfade = value.clamp(0., 12.).round(),
-        _ => {
-            if let Some(gain) = key.strip_prefix("eq").and_then(|i| i.parse::<usize>().ok()).and_then(|i| s.eq.get_mut(i)) {
-                *gain = value.clamp(-12., 12.).round();
-            }
-        }
-    }
-}
-
-fn wire_sound(ui: &AppWindow, app: &Rc<RefCell<App>>) {
-    let sound = ui.global::<Sound>();
-    let a = app.clone();
-    let weak = ui.as_weak();
-    sound.on_set(move |key, value| {
-        let Some(ui) = weak.upgrade() else { return };
-        let mut app = a.borrow_mut();
-        set_sound(&mut app.settings, key.as_str(), value);
-        let _ = app.engine.send(Command::Settings(app.settings.clone()));
-        fill_sound(&ui, &app);
-    });
-    let a = app.clone();
-    sound.on_keep(move || a.borrow().save());
-    let a = app.clone();
-    let weak = ui.as_weak();
-    sound.on_use_preset(move |i| {
-        let Some(ui) = weak.upgrade() else { return };
-        let mut app = a.borrow_mut();
-        let all: Vec<_> = rillune_core::model::built_in_presets().into_iter().chain(app.settings.presets.clone()).collect();
-        let Some(p) = all.get(i.max(0) as usize) else { return };
-        let s = &mut app.settings;
-        (s.speed, s.pitch, s.reverb, s.echo, s.distortion, s.eq) = (p.speed, p.pitch, p.reverb, p.echo, p.distortion, p.eq);
-        s.link_pitch = false;
-        let _ = app.engine.send(Command::Settings(app.settings.clone()));
-        app.save();
-        fill_sound(&ui, &app);
-    });
-    let a = app.clone();
-    let weak = ui.as_weak();
-    sound.on_set_sleep(move |choice| {
-        let Some(ui) = weak.upgrade() else { return };
-        desk::set_sleep(&ui, &mut a.borrow_mut(), choice.as_str());
-    });
-}
-
 fn open(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
     if let Some(what) = kind.strip_prefix("play-") {
-        let (tracks, start) = match what {
+        match what {
             "song" => {
-                let index = app.mix.iter().position(|t| t.id == key).unwrap_or(0);
-                (app.mix.clone(), index)
+                if let Ok(Some(track)) = app.store.get(key) {
+                    home::start(app, "", "", vec![track], 0);
+                }
             }
-            "album" => (app.store.group_songs("Album", key).unwrap_or_default(), 0),
-            "artist" => (app.store.group_songs("Artist", key).unwrap_or_default(), 0),
-            "liked" => (app.store.page("", "Liked", "Added (newest)", 0, SONG_PAGE).unwrap_or_default(), 0),
-            _ => (app.store.playlist(key.parse().unwrap_or_default()).unwrap_or_default(), 0),
-        };
-        if !tracks.is_empty() {
-            let _ = app.engine.send(Command::Choose(tracks, start));
+            "service" => {
+                home::open(ui, app, what, key);
+            }
+            "shelf-song" => {
+                if let Some((songs, at)) = pages::song(app, key) {
+                    home::start(app, "", "", songs, at);
+                }
+            }
+            "remote" if home::songs(app, what, key).is_empty() => {
+                home::open(ui, app, what, key);
+            }
+            _ => {
+                let tracks = home::songs(app, what, key);
+                if !tracks.is_empty() {
+                    home::start(app, what, key, tracks, 0);
+                }
+            }
         }
+        return;
+    }
+    if home::open(ui, app, kind, key) {
         return;
     }
     match kind {
         "song" => open(ui, app, "play-song", key),
+        "shelf-song" => open(ui, app, "play-shelf-song", key),
         "local" => {
             let local = app.store.page("", "Local", "Added (newest)", 0, SONG_PAGE).unwrap_or_default();
             let start = local.iter().position(|t| t.id == key).unwrap_or(0);
@@ -1934,6 +2153,7 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
     if query.is_empty() {
         app.found_local.set(Vec::new());
         app.found_online.set(Vec::new());
+        pages::clear(ui, app);
         lists.set_found_artists(ModelRc::default());
         lists.set_search_note(SharedString::default());
         app.search_pending = None;
@@ -1959,7 +2179,9 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
         })
         .collect();
     lists.set_found_artists(tiles(artists));
-    app.found_local.set(found.into_iter().take(8).collect());
+    let here: Vec<Track> = found.into_iter().take(20).collect();
+    app.want_art(here.iter().take(8));
+    app.found_local.set(here);
     app.found_local.set_playing(&app.last_track);
     lists.set_search_note(SharedString::default());
     app.search_pending = Some((query.to_owned(), Instant::now()));
@@ -1970,18 +2192,36 @@ mod tests {
     use super::*;
 
     #[test]
+    fn what_was_set_in_the_old_window_comes_along() {
+        let s = moved_in(Old { pinned: vec![3, 1], playlist_covers: [(3, "C:/a.png".into())].into(), lyrics_font: "Serif".into(), font_size: "Large".into() });
+        assert_eq!((s.pinned, s.pictures.len(), s.words_font.as_str(), s.text_size), (vec![3, 1], 1, "Serif", 110));
+        assert!(!s.follow_song, "a song may change the accent only where that was set in this window");
+        let s = moved_in(Old::default());
+        assert_eq!((s.pinned.len(), s.words_font.as_str(), s.text_size), (0, "Sans", 100));
+    }
+
+    #[test]
+    fn a_line_is_swept_by_its_words() {
+        let words = vec![(1., "ab".to_owned()), (2., "cdef".to_owned())];
+        assert_eq!(swept(&words, 3., 0.5), 0.);
+        assert_eq!(swept(&words, 3., 2.), 3. / 8.);
+        assert!((swept(&words, 3., 2.5) - 5.5 / 8.).abs() < 1e-6);
+        assert_eq!(swept(&words, 3., 9.), 1.);
+    }
+
+    #[test]
     fn held_together_speed_and_pitch_move_as_one() {
-        let mut s = Settings { link_pitch: true, ..Settings::default() };
-        set_sound(&mut s, "speed", 1.5);
+        let mut s = Settings::default();
+        sound::set(&mut s, "speed", 1.5);
         assert!((s.pitch - 7.02).abs() < 0.01);
-        set_sound(&mut s, "pitch", -12.);
+        sound::set(&mut s, "pitch", -12.);
         assert!((s.speed - 0.5).abs() < 1e-4);
-        set_sound(&mut s, "link", 0.);
+        sound::set(&mut s, "link", 0.);
         assert_eq!(s.pitch, 0.);
-        set_sound(&mut s, "speed", 1.2);
+        sound::set(&mut s, "speed", 1.2);
         assert_eq!(s.pitch, 0., "let go, the speed leaves the pitch alone");
-        set_sound(&mut s, "eq9", 30.);
+        sound::set(&mut s, "eq9", 30.);
         assert_eq!(s.eq[9], 12.);
-        set_sound(&mut s, "eq10", 5.);
+        sound::set(&mut s, "eq10", 5.);
     }
 }

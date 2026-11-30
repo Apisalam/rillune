@@ -16,7 +16,7 @@ class HomeScreen extends StatefulWidget {
 
 class _HomeState extends State<HomeScreen> {
   List<Track> recent = [], made = [];
-  List<Map> shelves = [];
+  List<Map> shelves = [], mixes = [];
   bool ready = false;
   String chip = 'All';
 
@@ -36,6 +36,9 @@ class _HomeState extends State<HomeScreen> {
     final history = await App.it.act('history');
     if (mounted && history != null) setState(() => recent = tracksOf(history).take(6).toList());
     unawaited(lookForUpdate());
+    unawaited(App.it.act('mixes', {'offset': DateTime.now().timeZoneOffset.inSeconds}).then((got) {
+      if (mounted && got is List) setState(() => mixes = got.cast<Map>());
+    }));
     final home = await App.it.act('home');
     if (!mounted) return;
     setState(() {
@@ -101,6 +104,17 @@ class _HomeState extends State<HomeScreen> {
                 ]),
               ),
             ),
+          if (mixes.isNotEmpty && (chip == 'All' || chip == 'Playlists'))
+            Shelf('Made for you today', [
+              for (final m in mixes)
+                (
+                  art: tracksOf(m['tracks']).map((t) => t.art).firstWhere((a) => a.isNotEmpty, orElse: () => ''),
+                  name: '${m['title']}',
+                  sub: '${m['why']}',
+                  round: false,
+                  tap: () => Navigator.push(context, page(CollectionScreen.mix('${m['title']}', '${m['why']}', tracksOf(m['tracks'])))),
+                )
+            ]),
           if (made.isNotEmpty && (chip == 'All' || chip == 'Songs'))
             Shelf('Made for you', [for (final (i, t) in made.take(30).indexed) (art: t.art, name: t.title, sub: t.artist, round: false, tap: () => App.it.play(made, i))]),
           for (final s in shelves.where((s) => cards(s).isNotEmpty))
@@ -129,7 +143,7 @@ class _SearchState extends State<SearchScreen> {
   List<Map> cards = [];
   bool busy = false;
   int asked = 0;
-  bool tidal = false, server = false;
+  bool server = false;
 
   @override
   void initState() {
@@ -149,7 +163,6 @@ class _SearchState extends State<SearchScreen> {
     final all = await App.it.act('accounts');
     if (!mounted || all == null) return;
     setState(() {
-      tidal = all['tidal'] != null;
       server = all['server'] != null;
     });
   }
@@ -227,7 +240,7 @@ class _SearchState extends State<SearchScreen> {
             ),
           ),
         ),
-        pills(['YouTube Music', if (tidal) 'TIDAL', if (server) 'Music server', 'Internet Archive', 'Local'], source, (s) {
+        pills(['YouTube Music', if (server) 'Music server', 'Internet Archive', 'Local'], source, (s) {
           setState(() => source = s);
           run();
         }),

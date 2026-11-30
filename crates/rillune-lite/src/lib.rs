@@ -5,10 +5,9 @@
 //! framebuffer. No GPU renderer, no glyph atlas, no layout engine: the window wakes
 //! when the music or the listener does something and otherwise sleeps.
 
-mod paint;
 mod skin;
-
-use paint::{Fonts, Painter, Rect};
+mod sprites;
+use skin::Rect;
 use rillune_core::{
     audio::{Command, Engine, State},
     model::{Queue, Settings, Track},
@@ -17,6 +16,7 @@ use rillune_core::{
     store::{self, Store},
 };
 use skin::{BARS, Hit, ROW, Units, View};
+use sprites::{Sheet, Skin};
 use std::{
     num::NonZeroU32,
     path::PathBuf,
@@ -26,14 +26,13 @@ use std::{
 };
 use winit::{
     application::ApplicationHandler,
-    dpi::LogicalSize,
+    dpi::PhysicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
     keyboard::{Key, NamedKey},
     window::{Icon, Window, WindowId},
 };
 
-const FONT: &[u8] = include_bytes!("../../../assets/fonts/Inter-Medium.ttf");
 /// The two ways the classic window ends: closed, or handing over to the full player.
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Exit {
@@ -50,7 +49,22 @@ struct Lite {
     window: Option<Rc<Window>>,
     context: Option<softbuffer::Context<Rc<Window>>>,
     surface: Option<softbuffer::Surface<Rc<Window>, Rc<Window>>>,
-    fonts: Fonts,
+    skin: Skin,
+    /// What was drawn last, at one dot a pixel: only rows that differ go to the screen.
+    canvas: Sheet,
+    drawn: Sheet,
+    /// How many pixels a dot is, before the display's own scale.
+    zoom: u32,
+    peaks: [f32; BARS],
+    falls: [f32; BARS],
+    remaining: bool,
+    down: Option<Hit>,
+    focused: bool,
+    /// Something besides the display may have changed since the last frame.
+    changed: std::cell::Cell<bool>,
+    second: u32,
+    /// Where the list's corner was taken hold of.
+    grown: Option<(f32, i32)>,
     hits: Vec<(Rect, Hit)>,
     cursor: (f32, f32),
     /// The slider being held and how far along it is.
@@ -94,6 +108,7 @@ impl Lite {
         std::fs::create_dir_all(&data)?;
         let store = Store::open(&data.join("library.sqlite"))?;
         let settings: Settings = store.state("settings").unwrap_or_default();
+        let sleep_fade = settings.sleep_fade;
         let mut queue: Queue = store.state("queue").unwrap_or_default();
         queue.tracks.truncate(5000);
         queue.current = queue.current.filter(|i| *i < queue.tracks.len());
@@ -105,10 +120,12 @@ impl Lite {
         let mut discord = rillune_core::integrations::discord::Discord::new();
         discord.configure(rillune_core::integrations::discord::Config {
             enabled: settings.discord_presence,
-            app_id: settings.discord_app_id.clone(),
+            app_id: rillune_core::integrations::discord::APP_ID.into(),
             show_artist: settings.discord_show_artist,
         });
-        let saved_units: [bool; 4] = store.state::<Option<[bool; 4]>>("lite-units").ok().flatten().unwrap_or([true, true, true, false]);
+        let saved: Option<[i32; 6]> = store.state("classic-units").ok().flatten();
+        let zoom = store.state::<Option<u32>>("classic-zoom").ok().flatten().unwrap_or(2);
+        let skin = std::fs::read(data.join("classic-skin.wsz")).ok().and_then(|b| Skin::read(&b).ok()).unwrap_or_else(Skin::own);
         Ok(Self {
             engine,
             store,
@@ -118,19 +135,38 @@ impl Lite {
             window: None,
             context: None,
             surface: None,
-            fonts: Fonts::new(FONT),
+            skin,
+            canvas: Sheet::default(),
+            drawn: Sheet::default(),
+            zoom: zoom.clamp(1, 4),
+            peaks: [0.; BARS],
+            falls: [0.; BARS],
+            remaining: false,
+            down: None,
+            focused: true,
+            changed: std::cell::Cell::new(true),
+            second: 0,
+            grown: None,
             hits: Vec::new(),
             cursor: (0., 0.),
             held: None,
-            units: {
-                let [eq, list, words, shade] = saved_units;
-                Units { eq, list, words, shade }
-            },
+            units: saved.map_or_else(Units::default, |[eq, list, lab, words, shade, pieces]| Units {
+                eq: eq != 0,
+                list: list != 0,
+                lab: lab != 0,
+                words: words != 0,
+                shade: shade != 0,
+                pieces: pieces.clamp(1, 20),
+            }),
             data,
             lyrics: Lyrics::default(),
             lyrics_for: String::new(),
             lyrics_rx: None,
-            sleep: SleepTimer::default(),
+            sleep: {
+                let mut timer = SleepTimer::default();
+                timer.set_fade(sleep_fade);
+                timer
+            },
             sleep_scale: 1.,
             find: None,
             liked: false,
@@ -160,7 +196,8 @@ impl Lite {
         let _ = self.store.save_state("settings", &self.settings);
         let _ = self.store.save_state("queue", &queue);
         let u = self.units;
-        let _ = self.store.save_state("lite-units", &[u.eq, u.list, u.words, u.shade]);
+        let _ = self.store.save_state("classic-units", &[i32::from(u.eq), i32::from(u.list), i32::from(u.lab), i32::from(u.words), i32::from(u.shade), u.pieces]);
+        let _ = self.store.save_state("classic-zoom", &self.zoom);
         if let Some(w) = &self.window
             && let Ok(at) = w.outer_position()
         {
@@ -174,91 +211,125 @@ impl Lite {
     }
 
     fn redraw(&self) {
+        self.changed.set(true);
         if let Some(w) = &self.window {
             w.request_redraw();
         }
     }
 
-    fn scale(&self) -> f32 {
-        self.window.as_ref().map_or(1., |w| w.scale_factor() as f32)
+    /// How many of the screen's pixels a dot is.
+    fn scale(&self) -> u32 {
+        let display = self.window.as_ref().map_or(1., |w| w.scale_factor());
+        let mut zoom = ((f64::from(self.zoom) * display).round() as u32).max(1);
+        // Never taller than the screen: the dots grow smaller instead.
+        if let Some(m) = self.window.as_ref().and_then(|w| w.current_monitor()) {
+            while zoom > 1 && self.units.height() as u32 * zoom > m.size().height.max(400) {
+                zoom -= 1;
+            }
+        }
+        zoom
     }
 
-    fn logical_size(&self) -> (f32, f32) {
-        let Some(w) = &self.window else { return (skin::WIDTH, self.units.opens()) };
-        let size = w.inner_size();
-        let s = self.scale();
-        (size.width as f32 / s, size.height as f32 / s)
-    }
-
-    /// Draw the whole window and remember where each control is.
+    /// Draw the window, and put on the screen what is different from last time.
     fn paint(&mut self) {
         let Some(window) = self.window.clone() else { return };
         let size = window.inner_size();
         let (Some(pw), Some(ph)) = (NonZeroU32::new(size.width), NonZeroU32::new(size.height)) else {
             return;
         };
+        let high = self.units.height() as usize;
+        if self.canvas.h != high {
+            self.canvas = Sheet::new(skin::WIDTH as usize, high, 0);
+            self.changed.set(true);
+        }
+        let now = Instant::now();
+        let current = self.state.queue.current();
+        let kbps = current.map_or(0, |t| if t.bitrate > 10_000 { t.bitrate / 1000 } else { t.bitrate });
+        let khz = current.map_or(0, |t| t.sample_rate / 1000);
+        let number = |n: u32| if n > 0 { n.to_string() } else { String::new() };
+        let at = f64::from(self.state.position) + self.settings.offset_for(current.map_or("", |t| t.id.as_str()));
+        let line = self.lyrics.active(at).map_or_else(String::new, |i| self.lyrics.lines[i].1.trim().to_owned());
+        let preset = rillune_core::model::built_in_presets()
+            .into_iter()
+            .chain(self.settings.presets.clone())
+            .find(|p| self.settings.sounds_like(p))
+            .map_or_else(|| "Your own".into(), |p| p.name);
+        let view = View {
+            state: &self.state,
+            settings: &self.settings,
+            units: self.units,
+            title: current.map(|t| if t.artist.is_empty() { t.title.clone() } else { format!("{} - {}", t.artist, t.title) }),
+            kbps: number(kbps),
+            khz: number(khz),
+            liked: self.liked,
+            line,
+            sleep: self.sleep.is_set().then(|| self.sleep.label(now)),
+            preset,
+            bars: &self.bars,
+            peaks: &self.peaks,
+            marquee: self.marquee,
+            remaining: self.remaining,
+            scroll: self.scroll,
+            selected: self.selected,
+            find: self.find.as_deref(),
+            held: self.held,
+            down: self.down,
+            focused: self.focused,
+        };
+        // While a song plays only the display moves, and only it is drawn again; the rest
+        // when something happened, and its clock once a second.
+        let all = self.changed.replace(false);
+        let mut hits = Vec::with_capacity(if all { 96 } else { 48 });
+        skin::draw(&mut skin::Pen { on: &mut self.canvas, skin: &self.skin, hits: &mut hits }, &view, all);
+        if all {
+            self.hits = hits;
+        }
         let Some(mut surface) = self.surface.take() else { return };
         if surface.resize(pw, ph).is_ok()
             && let Ok(mut buffer) = surface.buffer_mut()
         {
-            let scale = window.scale_factor() as f32;
-            let (w, h) = (size.width as f32 / scale, size.height as f32 / scale);
-            let mut hits = Vec::new();
-            let now = Instant::now();
-            let current = self.state.queue.current();
-            let facts = current.map_or_else(Vec::new, |t| {
-                let mut facts = Vec::new();
-                if t.bitrate > 0 {
-                    facts.push(format!("{} kbps", if t.bitrate > 10_000 { t.bitrate / 1000 } else { t.bitrate }));
+            let (sw, sh) = (size.width as usize, size.height as usize);
+            let zoom = self.scale() as usize;
+            // The buffer keeps what was in it only as far as it says it does.
+            let fresh = buffer.age() != 1 || self.drawn.h != self.canvas.h;
+            let wide = skin::WIDTH as usize;
+            let mut top = None;
+            let mut bottom = 0;
+            for y in 0..self.canvas.h {
+                let row = &self.canvas.px[y * wide..(y + 1) * wide];
+                if !fresh && self.drawn.px[y * wide..(y + 1) * wide] == *row {
+                    continue;
                 }
-                if t.sample_rate > 0 {
-                    facts.push(format!("{} kHz", t.sample_rate as f32 / 1000.));
+                let first = y * zoom * sw;
+                if (y + 1) * zoom > sh {
+                    break;
                 }
-                if !t.codec.is_empty() {
-                    facts.push(t.codec.to_uppercase());
+                top.get_or_insert(y * zoom);
+                bottom = (y + 1) * zoom;
+                let line = &mut buffer[first..first + sw];
+                for (x, cell) in line.chunks_mut(zoom).take(wide).enumerate() {
+                    cell.fill(row[x]);
                 }
-                if t.bit_depth > 0 {
-                    facts.push(format!("{}-bit", t.bit_depth));
+                for k in 1..zoom {
+                    buffer.copy_within(first..first + sw, first + k * sw);
                 }
-                facts
-            });
-            let at = f64::from(self.state.position) + self.settings.offset_for(self.state.queue.current().map_or("", |t| t.id.as_str()));
-            let line = match self.lyrics.active(at) {
-                Some(i) => self.lyrics.lines[i].1.trim().to_owned(),
-                None => String::new(),
-            };
-            let s = &self.settings;
-            let preset = rillune_core::model::built_in_presets()
-                .into_iter()
-                .chain(s.presets.clone())
-                .find(|p| p.eq == s.eq && p.speed == s.speed && p.reverb == s.reverb && (p.pitch == s.pitch || s.link_pitch))
-                .map_or_else(|| "Your own".into(), |p| p.name);
-            let view = View {
-                state: &self.state,
-                settings: &self.settings,
-                units: self.units,
-                title: current.map(|t| {
-                    if t.artist.is_empty() { t.title.clone() } else { format!("{} - {}", t.artist, t.title) }
-                }),
-                facts,
-                liked: self.liked,
-                line,
-                sleep: self.sleep.is_set().then(|| self.sleep.label(now)),
-                preset,
-                bars: &self.bars,
-                marquee: self.marquee,
-                scroll: self.scroll,
-                selected: self.selected,
-                find: self.find.as_deref(),
-                held: self.held,
-                over: self.cursor,
-            };
-            {
-                let mut p = Painter::new(&mut buffer, size.width as usize, size.height as usize, scale);
-                skin::draw(&mut p, &mut self.fonts, &mut hits, w, h, view);
             }
-            self.hits = hits;
-            let _ = buffer.present();
+            self.drawn.clone_from(&self.canvas);
+            match top {
+                Some(top) if !fresh => {
+                    let damage = softbuffer::Rect {
+                        x: 0,
+                        y: top as u32,
+                        width: pw,
+                        height: NonZeroU32::new((bottom - top) as u32).unwrap_or(NonZeroU32::MIN),
+                    };
+                    let _ = buffer.present_with_damage(&[damage]);
+                }
+                Some(_) => {
+                    let _ = buffer.present();
+                }
+                None => {}
+            }
         }
         self.surface = Some(surface);
     }
@@ -288,6 +359,11 @@ impl Lite {
                 self.units.eq = !self.units.eq;
                 self.fit();
             }
+            Hit::ShowLab => {
+                self.units.lab = !self.units.lab;
+                self.fit();
+            }
+            Hit::Time => self.remaining = !self.remaining,
             Hit::ShowList => {
                 self.units.list = !self.units.list;
                 self.fit();
@@ -306,7 +382,8 @@ impl Lite {
                 let now = Instant::now();
                 let id = st.queue.current().map(|t| t.id.clone()).unwrap_or_default();
                 match self.sleep.minutes() {
-                    _ if self.sleep.at_end_of_track() => self.sleep.cancel(),
+                    _ if self.sleep.at_end_of_queue() => self.sleep.cancel(),
+                    _ if self.sleep.at_end_of_track() => self.sleep.end_of_queue(),
                     None => self.sleep.set_minutes(MINUTES[0], now),
                     Some(m) => match MINUTES.iter().find(|n| **n > m) {
                         Some(next) => self.sleep.set_minutes(*next, now),
@@ -321,16 +398,14 @@ impl Lite {
                 let all: Vec<_> =
                     rillune_core::model::built_in_presets().into_iter().chain(self.settings.presets.clone()).collect();
                 let s = &mut self.settings;
-                let now = all.iter().position(|p| p.eq == s.eq && p.speed == s.speed && p.reverb == s.reverb);
+                let now = all.iter().position(|p| s.sounds_like(p));
                 let p = &all[now.map_or(0, |i| (i + 1) % all.len())];
-                (s.speed, s.pitch, s.reverb, s.echo, s.distortion, s.eq) = (p.speed, p.pitch, p.reverb, p.echo, p.distortion, p.eq);
-                s.link_pitch = false;
+                s.apply_preset(p);
                 self.apply();
             }
             Hit::Reset => {
                 let s = &mut self.settings;
-                (s.speed, s.pitch, s.reverb, s.echo, s.distortion, s.eq) = (1., 0., 0., 0., 0., [0.; 10]);
-                s.link_pitch = false;
+                s.reset_sound();
                 self.apply();
             }
             Hit::Level => {
@@ -339,8 +414,7 @@ impl Lite {
             }
             Hit::Link => {
                 let s = &mut self.settings;
-                s.link_pitch = !s.link_pitch;
-                s.pitch = if s.link_pitch { 12. * s.speed.log2() } else { 0. };
+                s.set_linked(!s.linked());
                 self.apply();
             }
             hit if hit.slides() => {
@@ -378,7 +452,8 @@ impl Lite {
             }
             Hit::Shuffle => {
                 let mut q = st.queue.as_ref().clone();
-                q.toggle_shuffle();
+                q.cycle_shuffle();
+                rillune_core::recommend::fill_smart(&mut q, &self.store, &self.settings);
                 self.command(Command::Queue(q));
             }
             Hit::Repeat => {
@@ -411,34 +486,70 @@ impl Lite {
     /// The held slider follows the pointer. Seeking waits for the release.
     fn slide(&mut self) {
         let Some((hit, _)) = self.held else { return };
+        if hit == Hit::Grow {
+            let (from, pieces) = *self.grown.get_or_insert((self.cursor.1, self.units.pieces));
+            let to = (pieces + ((self.cursor.1 - from) / skin::PIECE as f32).round() as i32).clamp(1, 20);
+            if to != self.units.pieces {
+                self.units.pieces = to;
+                self.fit();
+            }
+            return;
+        }
         let Some((r, _)) = self.hits.iter().find(|(_, h)| *h == hit).copied() else { return };
-        let at = match hit {
-            Hit::Band(_) => (self.cursor.1 - r.y) / r.h,
-            _ => (self.cursor.0 - r.x - 14.) / (r.w - 28.),
+        let handle = hit.handle();
+        let at = if hit.upright() {
+            (self.cursor.1 - r.y as f32 - handle / 2.) / (r.h as f32 - handle)
+        } else {
+            (self.cursor.0 - r.x as f32 - handle / 2.) / (r.w as f32 - handle)
         }
         .clamp(0., 1.);
-        self.held = Some((hit, at));
+        let mut at = if at.is_finite() { at } else { 0. };
         let s = &mut self.settings;
         match hit {
             Hit::Volume => {
                 s.volume = if at < 0.02 { 0. } else { at };
+                self.held = Some((hit, at));
                 return self.unfade();
             }
-            Hit::Band(i) => s.eq[i] = (12. - at * 24.).round(),
-            Hit::Speed => {
-                s.speed = ((0.5 + at * 1.25) * 20.).round() / 20.;
-                if s.link_pitch {
-                    s.pitch = 12. * s.speed.log2();
+            Hit::Balance => {
+                if (at - 0.5).abs() < 0.08 {
+                    at = 0.5;
                 }
+                s.balance = (at - 0.5) * 2.;
             }
-            Hit::Pitch if s.link_pitch => {
-                s.speed = 2f32.powf((at * 24. - 12.) / 12.).clamp(0.5, 1.75);
-                s.pitch = 12. * s.speed.log2();
+            Hit::Band(i) => {
+                let gain = (12. - at * 24.).round();
+                s.eq[i] = if gain.abs() < 1. { 0. } else { gain };
+                at = 0.5 - s.eq[i] / 24.;
             }
-            Hit::Pitch => s.pitch = (at * 48. - 24.).round() / 2.,
+            Hit::Preamp => {
+                s.preamp = (12. - at * 24.).round();
+                at = 0.5 - s.preamp / 24.;
+            }
+            Hit::Speed => {
+                s.set_speed(0.5 + at * 1.5);
+                at = (s.speed - 0.5) / 1.5;
+            }
+            Hit::Pitch => {
+                s.set_pitch(at * 24. - 12.);
+                at = s.pitch / 24. + 0.5;
+            }
             Hit::Reverb => s.reverb = (at * 50.).round() / 50.,
-            _ => return,
+            Hit::Echo => s.echo = (at * 50.).round() / 50.,
+            Hit::Drive => s.distortion = (at * 50.).round() / 50.,
+            Hit::Crossfade => s.crossfade = (at * 24.).round() / 2.,
+            Hit::Scroll => {
+                let most = self.state.queue.tracks.len().saturating_sub(self.units.rows());
+                self.scroll = (at * most as f32).round() as usize;
+                self.held = Some((hit, at));
+                return;
+            }
+            _ => {
+                self.held = Some((hit, at));
+                return;
+            }
         }
+        self.held = Some((hit, at));
         self.apply();
     }
 
@@ -457,13 +568,39 @@ impl Lite {
         self.command(Command::Volume(volume));
     }
 
-    /// The window is as tall as what it shows.
+    /// The window is as large as what it shows.
     fn fit(&mut self) {
         let Some(w) = &self.window else { return };
-        let wide = self.logical_size().0;
-        w.set_min_inner_size(Some(LogicalSize::new(skin::WIDTH, self.units.least())));
-        w.set_max_inner_size((!self.units.list || self.units.shade).then(|| LogicalSize::new(f32::MAX.min(4000.), self.units.least())));
-        let _ = w.request_inner_size(LogicalSize::new(wide, self.units.opens()));
+        let zoom = self.scale();
+        let _ = w.request_inner_size(PhysicalSize::new(skin::WIDTH as u32 * zoom, self.units.height() as u32 * zoom));
+    }
+    /// Larger or smaller dots: one, two, three or four pixels.
+    fn set_zoom(&mut self, zoom: u32) {
+        self.zoom = zoom.clamp(1, 4);
+        self.fit();
+        self.save();
+    }
+    /// A skin dropped on the window is worn from now on, and kept beside the library.
+    fn wear(&mut self, path: &std::path::Path) -> bool {
+        let Some(kind) = path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase) else { return false };
+        if kind != "wsz" && kind != "zip" {
+            return false;
+        }
+        let large = path.metadata().map_or(true, |m| m.len() > 16 << 20);
+        let read = if large { Err(anyhow::anyhow!("That skin file is too large.")) } else { std::fs::read(path).map_err(Into::into).and_then(|b| Skin::read(&b).map(|s| (s, b))) };
+        match read {
+            Ok((skin, bytes)) => {
+                self.skin = skin;
+                let _ = std::fs::write(self.data.join("classic-skin.wsz"), bytes);
+            }
+            Err(e) => self.state.status = e.to_string(),
+        }
+        true
+    }
+    /// Back to the skin Rillune comes with.
+    fn bare(&mut self) {
+        self.skin = Skin::own();
+        let _ = std::fs::remove_file(self.data.join("classic-skin.wsz"));
     }
 
     fn remove_selected(&mut self) {
@@ -592,7 +729,7 @@ impl Lite {
             let add: Vec<Track> = list.into_iter().filter(|t| !have.contains(t.id.as_str())).take(20).collect();
             if !add.is_empty() {
                 let _ = self.store.ingest_all(&add);
-                self.command(Command::Append(add));
+                self.command(Command::Continue(add));
             }
         }
         let Some(track) = self.state.queue.current().cloned() else { return };
@@ -653,10 +790,18 @@ impl Lite {
                 let tilt = if peak > 0. { 9. * (255. / 70.) * (i as f32 / BARS as f32) } else { 0. };
                 let aimed = ((peak + tilt) / 255.).min(1.);
                 *bar = *bar * 0.5 + aimed * 0.5;
+                // The peak stays a moment, then falls faster and faster.
+                if *bar >= self.peaks[i] {
+                    (self.peaks[i], self.falls[i]) = (*bar, -0.02);
+                } else {
+                    self.falls[i] += 0.006;
+                    self.peaks[i] = (self.peaks[i] - self.falls[i].max(0.)).max(0.);
+                }
             }
         } else {
-            for bar in self.bars.iter_mut() {
+            for (bar, peak) in self.bars.iter_mut().zip(&mut self.peaks) {
                 *bar *= 0.8;
+                *peak *= 0.85;
             }
         }
         watching || self.bars.iter().any(|b| *b > 0.01)
@@ -669,16 +814,13 @@ impl ApplicationHandler<()> for Lite {
             return;
         }
         let saved: [f64; 4] = self.store.state("lite-window").unwrap_or([0., 0., 0., 0.]);
-        let high = if self.units.list && !self.units.shade && saved[3] > 0. {
-            saved[3].max(f64::from(self.units.least()))
-        } else {
-            f64::from(self.units.opens())
-        };
+        let display = event_loop.primary_monitor().map_or(1., |m| m.scale_factor());
+        let zoom = ((f64::from(self.zoom) * display).round() as u32).max(1);
         let mut attrs = Window::default_attributes()
             .with_title("Rillune")
             .with_decorations(false)
-            .with_inner_size(LogicalSize::new(saved[2].clamp(f64::from(skin::WIDTH), 900.), high))
-            .with_min_inner_size(LogicalSize::new(skin::WIDTH, self.units.least()));
+            .with_resizable(false)
+            .with_inner_size(PhysicalSize::new(skin::WIDTH as u32 * zoom, self.units.height() as u32 * zoom));
         if saved[2] > 0. && (saved[0] != 0. || saved[1] != 0.) {
             attrs = attrs.with_position(winit::dpi::LogicalPosition::new(saved[0], saved[1]));
         }
@@ -722,12 +864,19 @@ impl ApplicationHandler<()> for Lite {
         // The engine published a change.
         let st = self.engine.state();
         if st.revision != self.state.revision {
+            let news = st.playing != self.state.playing
+                || st.loading != self.state.loading
+                || st.duration != self.state.duration
+                || st.status != self.state.status
+                || !std::sync::Arc::ptr_eq(&st.queue, &self.state.queue);
             self.state = st;
             self.autoplay();
             self.follow_song();
             self.sleep_step();
             self.tell_discord();
-            self.redraw();
+            if news {
+                self.redraw();
+            }
         }
     }
 
@@ -738,22 +887,51 @@ impl ApplicationHandler<()> for Lite {
                 event_loop.exit();
             }
             WindowEvent::RedrawRequested => self.paint(),
-            WindowEvent::Resized(_) | WindowEvent::ScaleFactorChanged { .. } => self.redraw(),
+            WindowEvent::ScaleFactorChanged { .. } => {
+                self.fit();
+                self.redraw();
+            }
+            WindowEvent::Resized(_) => {
+                self.drawn = Sheet::default();
+                self.redraw();
+            }
+            WindowEvent::Focused(on) => {
+                self.focused = on;
+                self.redraw();
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 let s = self.scale();
-                self.cursor = (position.x as f32 / s, position.y as f32 / s);
+                self.cursor = (position.x as f32 / s as f32, position.y as f32 / s as f32);
                 if self.held.is_some() {
                     self.slide();
+                    self.redraw();
                 }
-                self.redraw();
             }
             WindowEvent::MouseInput { state: ElementState::Pressed, button: MouseButton::Left, .. } => {
                 let hit = self.hits.iter().rev().find(|(r, _)| r.contains(self.cursor.0, self.cursor.1)).map(|(_, h)| *h);
                 if let Some(hit) = hit {
-                    self.press(hit, event_loop);
+                    self.down = Some(hit);
+                    // What slides, drags or is a row acts as it is pressed; a button when
+                    // it is let go of, over itself.
+                    if hit.slides() || matches!(hit, Hit::Drag | Hit::Row(_)) {
+                        self.press(hit, event_loop);
+                    }
+                    if hit == Hit::Drag {
+                        self.down = None;
+                    }
+                    self.redraw();
                 }
             }
             WindowEvent::MouseInput { state: ElementState::Released, button: MouseButton::Left, .. } => {
+                let over = self.hits.iter().rev().find(|(r, _)| r.contains(self.cursor.0, self.cursor.1)).map(|(_, h)| *h);
+                if let Some(hit) = self.down.take()
+                    && !hit.slides()
+                    && !matches!(hit, Hit::Drag | Hit::Row(_))
+                    && over == Some(hit)
+                {
+                    self.press(hit, event_loop);
+                }
+                self.grown = None;
                 match self.held.take() {
                     Some((Hit::Seek, at)) if self.state.duration > 0. => {
                         let to = at * self.state.duration;
@@ -767,7 +945,7 @@ impl ApplicationHandler<()> for Lite {
             WindowEvent::MouseWheel { delta, .. } => {
                 let lines = match delta {
                     MouseScrollDelta::LineDelta(_, y) => -y * 3.,
-                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / ROW,
+                    MouseScrollDelta::PixelDelta(p) => -(p.y as f32) / (ROW * self.scale() as i32) as f32,
                 };
                 // Over the volume the wheel turns it; over the list it scrolls.
                 let over = self.hits.iter().rev().find(|(r, _)| r.contains(self.cursor.0, self.cursor.1)).map(|(_, h)| *h);
@@ -776,12 +954,14 @@ impl ApplicationHandler<()> for Lite {
                     self.unfade();
                 } else {
                     let len = self.state.queue.tracks.len();
-                    self.scroll = (self.scroll as f32 + lines).round().clamp(0., len.saturating_sub(1) as f32) as usize;
+                    self.scroll = (self.scroll as f32 + lines).round().clamp(0., len.saturating_sub(self.units.rows()) as f32) as usize;
                 }
                 self.redraw();
             }
             WindowEvent::DroppedFile(path) => {
-                self.add_paths(vec![path]);
+                if !self.wear(&path) {
+                    self.add_paths(vec![path]);
+                }
                 self.redraw();
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
@@ -834,7 +1014,18 @@ impl ApplicationHandler<()> for Lite {
                         "v" => self.command(Command::Stop),
                         "b" => self.skip(),
                         "l" => self.open_files(),
-                        "f" => self.find = Some(String::new()),
+                        "f" | "j" => self.find = Some(String::new()),
+                        "s" => self.press(Hit::Shuffle, event_loop),
+                        "r" => self.press(Hit::Repeat, event_loop),
+                        "g" => self.press(Hit::ShowEq, event_loop),
+                        "p" => self.press(Hit::ShowList, event_loop),
+                        "e" => self.press(Hit::ShowLab, event_loop),
+                        "w" => self.press(Hit::Shade, event_loop),
+                        "d" => {
+                            let next = self.zoom % 4 + 1;
+                            self.set_zoom(next);
+                        }
+                        "k" => self.bare(),
                         _ => {}
                     },
                     _ => {}
@@ -848,12 +1039,19 @@ impl ApplicationHandler<()> for Lite {
     fn about_to_wait(&mut self, event_loop: &ActiveEventLoop) {
         let st = self.engine.state();
         if st.revision != self.state.revision {
+            let news = st.playing != self.state.playing
+                || st.loading != self.state.loading
+                || st.duration != self.state.duration
+                || st.status != self.state.status
+                || !std::sync::Arc::ptr_eq(&st.queue, &self.state.queue);
             self.state = st;
             self.autoplay();
             self.follow_song();
             self.sleep_step();
             self.tell_discord();
-            self.redraw();
+            if news {
+                self.redraw();
+            }
         }
         self.follow_song();
         // Keep the saved queue current every so often while it plays.
@@ -877,11 +1075,17 @@ impl ApplicationHandler<()> for Lite {
             if now >= self.next_frame {
                 self.follow_spectrum();
                 if self.state.playing {
-                    self.marquee += self.marquee_at.elapsed().as_secs_f32() * 18.;
+                    self.marquee += self.marquee_at.elapsed().as_secs_f32() * 22.;
                 }
                 self.marquee_at = now;
                 self.next_frame = now + interval;
-                self.redraw();
+                let second = self.state.position.max(0.) as u32;
+                if second != self.second {
+                    self.second = second;
+                    self.redraw();
+                } else if let Some(w) = &self.window {
+                    w.request_redraw();
+                }
             }
             event_loop.set_control_flow(ControlFlow::WaitUntil(self.next_frame));
         } else {

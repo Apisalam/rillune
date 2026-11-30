@@ -973,7 +973,10 @@ impl WindowsWindowInner {
                 first_mouse: false,
             });
             let result = func(input);
-            let handled = !result.propagate || result.default_prevented;
+            // A press on the caption that only moved the keyboard focus still moves the
+            // window: to keep it, an element stops it from going further.
+            let handled = !result.propagate
+                || (result.default_prevented && wparam.0 as u32 != HTCAPTION);
             self.state.borrow_mut().callbacks.input = Some(func);
 
             if handled {

@@ -22,6 +22,8 @@ const GRIP: f64 = 6.;
 
 /// Before the first window: the software renderer, and the frame's leftovers.
 pub fn backend() -> Result<(), slint::PlatformError> {
+    // The desktop knows its window by this, for the icon and the name.
+    let _ = slint::set_xdg_app_id("rillune");
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
@@ -103,7 +105,7 @@ pub fn listen(ui: &AppWindow) {
                     }
                     EventResult::PreventDefault
                 }
-                MouseButton::Left if FRAMELESS && nav.get_on_bar() => {
+                MouseButton::Left if FRAMELESS && !window.is_fullscreen() && nav.get_on_bar() => {
                     if pressed.take().is_some_and(|t| t.elapsed() < Duration::from_millis(400)) {
                         toggle_maximized(&ui);
                     } else {

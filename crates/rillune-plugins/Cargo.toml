@@ -1,0 +1,17 @@
+[package]
+name = "rillune-plugins"
+version = "0.3.0"
+edition = "2024"
+authors = ["apisalam"]
+publish = false
+license = "MIT"
+description = "Where sources of your own are attached: one file each in providers/."
+build = "build.rs"
+
+[dependencies]
+rillune-core = { path = "../rillune-core" }
+# What a provider most often needs, so a file dropped in does not have to edit this one.
+anyhow = "1"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+url = "2"

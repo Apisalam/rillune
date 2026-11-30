@@ -33,8 +33,8 @@ pub(super) struct ImportState {
 }
 
 const WAYS: [(&str, &str, &str); 4] = [
-    ("link", "Paste a link", "Spotify, YouTube, SoundCloud, Apple Music, Deezer, TIDAL"),
-    ("headphones", "From an account", "Spotify, TIDAL or your music server"),
+    ("link", "Paste a link", "Spotify, YouTube, SoundCloud, Apple Music, Deezer"),
+    ("headphones", "From an account", "Your music server"),
     ("files", "From this computer", "Songs, or a folder with everything in it"),
     ("playlists", "A playlist file", "M3U, PLS, XSPF, CSV or JSON"),
 ];
@@ -42,24 +42,9 @@ const WAYS: [(&str, &str, &str); 4] = [
 /// Every playlist the signed-in accounts hold. One that does not answer is left out,
 /// with the reason said.
 fn account_lists() -> (Vec<Listed>, String) {
-    use crate::source::{spotify, subsonic, tidal};
-    let ticket = Ticket::detached();
+    use crate::source::subsonic;
     let mut lists = Vec::new();
     let mut notes = Vec::new();
-    if spotify::signed_in() {
-        lists.push(Listed { service: "Spotify", id: "liked".into(), name: "Liked Songs".into(), note: "Spotify".into() });
-        match spotify::playlists(&ticket) {
-            Ok(cards) => lists.extend(cards.into_iter().map(|c| Listed { service: "Spotify", id: c.id, name: c.title, note: "Spotify".into() })),
-            Err(e) => notes.push(format!("Spotify: {e}")),
-        }
-    }
-    if tidal::signed_in() {
-        lists.push(Listed { service: "TIDAL", id: "liked".into(), name: "My Collection".into(), note: "TIDAL".into() });
-        match tidal::playlists(&ticket) {
-            Ok(cards) => lists.extend(cards.into_iter().map(|c| Listed { service: "TIDAL", id: c.id, name: c.title, note: "TIDAL".into() })),
-            Err(e) => notes.push(format!("TIDAL: {e}")),
-        }
-    }
     if subsonic::signed_in() {
         match subsonic::playlists() {
             Ok(all) => lists.extend(all.into_iter().map(|(id, name, count)| Listed {
@@ -72,21 +57,14 @@ fn account_lists() -> (Vec<Listed>, String) {
         }
     }
     if lists.is_empty() && notes.is_empty() {
-        notes.push("Sign in to Spotify, TIDAL or your music server in Settings, and its playlists are here.".into());
+        notes.push("Connect your music server in Settings, and its playlists are here.".into());
     }
     (lists, notes.join("  "))
 }
 
 fn account_list(list: &Listed) -> anyhow::Result<Vec<Track>> {
-    use crate::source::{spotify, subsonic, tidal};
-    let ticket = Ticket::detached();
-    match (list.service, list.id.as_str()) {
-        ("Spotify", "liked") => spotify::liked(&ticket),
-        ("Spotify", id) => spotify::page(id, &ticket).map(|p| p.tracks),
-        ("TIDAL", "liked") => tidal::favorites(&ticket),
-        ("TIDAL", id) => tidal::page(id, &ticket).map(|p| p.tracks),
-        (_, id) => subsonic::playlist(id),
-    }
+    use crate::source::subsonic;
+    subsonic::playlist(&list.id)
 }
 
 impl PlayerApp {

@@ -19,7 +19,6 @@ pub(super) struct System {
     /// Why the hotkeys are not all working, when they are not.
     pub hotkey_note: String,
     pub discord: discord::Discord,
-    pub discord_id: Entity<InputState>,
     pub lastfm: lastfm::Lastfm,
     pub lastfm_key: Entity<InputState>,
     pub lastfm_secret: Entity<InputState>,
@@ -48,11 +47,6 @@ impl System {
         window: &mut Window,
         cx: &mut Context<PlayerApp>,
     ) -> Self {
-        let discord_id = cx.new(|cx| {
-            InputState::new(window, cx)
-                .placeholder("Discord application ID")
-                .default_value(settings.discord_app_id.clone())
-        });
         let lastfm_key = cx.new(|cx| {
             InputState::new(window, cx)
                 .placeholder("API key")
@@ -71,7 +65,6 @@ impl System {
             hotkeys: None,
             hotkey_note: String::new(),
             discord: discord::Discord::new(),
-            discord_id,
             lastfm: lastfm::Lastfm::start(
                 data.to_path_buf(),
                 &settings.lastfm_key,
@@ -89,7 +82,11 @@ impl System {
             server_busy: false,
             clock: lastfm::Clock::default(),
             clock_seen: None,
-            sleep: sleep::SleepTimer::default(),
+            sleep: {
+                let mut timer = sleep::SleepTimer::default();
+                timer.set_fade(settings.sleep_fade);
+                timer
+            },
             sleep_scale: 1.,
             sleep_wake: None,
             playing: false,
@@ -118,7 +115,6 @@ impl PlayerApp {
         self.watch_folders(cx);
 
         let fields = [
-            (self.system.discord_id.clone(), 0),
             (self.system.lastfm_key.clone(), 1),
             (self.system.lastfm_secret.clone(), 2),
         ];
@@ -130,10 +126,6 @@ impl PlayerApp {
                     }
                     let value = input.read(cx).value().trim().to_string();
                     match field {
-                        0 => {
-                            this.settings.discord_app_id = value;
-                            this.apply_discord();
-                        }
                         1 => {
                             this.settings.lastfm_key = value;
                             this.send_lastfm_account();
@@ -250,27 +242,18 @@ impl PlayerApp {
     pub(super) fn apply_discord(&mut self) {
         self.system.discord.configure(discord::Config {
             enabled: self.settings.discord_presence,
-            app_id: self.settings.discord_app_id.clone(),
+            app_id: rillune_core::integrations::discord::APP_ID.into(),
             show_artist: self.settings.discord_show_artist,
         });
     }
     pub(super) fn discord_hint(&self) -> String {
-        let id = self.settings.discord_app_id.trim();
-        if id.is_empty() {
-            "Make an application at discord.com/developers and paste its ID. Empty means off."
-                .into()
-        } else if !discord::valid_id(id) {
-            "That is not an application ID: it is a long number.".into()
-        } else if self.system.discord.running() {
-            match self.system.discord.status() {
-                discord::Status::Connected => "Connected: Discord shows what plays.".into(),
-                discord::Status::Refused(reason) => format!(
-                    "Discord turned this ID down ({reason}). Check it is the Application ID from discord.com/developers."
-                ),
-                _ => "Waiting for Discord. It is looked for every 15 seconds while music plays.".into(),
-            }
-        } else {
-            "Saved. Switch Rich Presence on to use it.".into()
+        if !self.system.discord.running() {
+            return "Your friends see the song, the artist and the cover.".into();
+        }
+        match self.system.discord.status() {
+            discord::Status::Connected => "Connected: Discord shows what plays.".into(),
+            discord::Status::Refused(reason) => format!("Discord turned Rillune down ({reason})."),
+            _ => "Waiting for Discord. It is looked for every 15 seconds while music plays.".into(),
         }
     }
 
@@ -333,7 +316,7 @@ impl PlayerApp {
         match (&self.system.lastfm_user, self.system.lastfm_note.is_empty()) {
             (_, false) => self.system.lastfm_note.clone(),
             (Some(name), true) => format!("Connected as {name}."),
-            (None, true) => "Not connected. Your own API account, so nothing is shared with Riff's."
+            (None, true) => "Not connected. It uses your own API account."
                 .into(),
         }
     }
@@ -438,6 +421,7 @@ impl PlayerApp {
                     .unwrap_or_default();
                 self.system.sleep.end_of_track(&id);
             }
+            "queue" => self.system.sleep.end_of_queue(),
             "plus" => self.system.sleep.add_five(now),
             minutes => self
                 .system
@@ -457,7 +441,9 @@ impl PlayerApp {
     }
     /// The value the settings control marks.
     pub(super) fn sleep_choice(&self) -> String {
-        if self.system.sleep.at_end_of_track() {
+        if self.system.sleep.at_end_of_queue() {
+            "queue".into()
+        } else if self.system.sleep.at_end_of_track() {
             "end".into()
         } else {
             self.system
@@ -509,6 +495,8 @@ impl PlayerApp {
                 (track.id.clone(), duration)
             })
             .unwrap_or_default();
+        let last = self.state.queue.current.is_none_or(|i| i + 1 >= self.state.queue.tracks.len());
+        self.system.sleep.is_last(last);
         let step = self.system.sleep.step(
             Instant::now(),
             &id,
@@ -535,43 +523,5 @@ impl PlayerApp {
                 .engine
                 .send(Command::Volume(self.settings.volume * step.scale));
         }
-    }
-    /// The menu by the volume control.
-    pub(super) fn sleep_menu(&self, cx: &mut Context<Self>) -> AnyElement {
-        use gpui_component::menu::{DropdownMenu, PopupMenuItem};
-        let owner = cx.entity();
-        let choice = self.sleep_choice();
-        let set = self.system.sleep.is_set();
-        let label = self.sleep_label();
-        Button::new("sleep-timer")
-            .ghost()
-            .small()
-            .icon(icon("timer"))
-            .tooltip(if set {
-                format!("Sleep timer: {label}")
-            } else {
-                "Sleep timer".into()
-            })
-            .selected(set)
-            .dropdown_menu_with_anchor(Corner::BottomRight, move |menu, _, _| {
-                let mut menu = menu.label(format!("Sleep timer · {label}"));
-                let pick = |menu: gpui_component::menu::PopupMenu, text: String, value: &'static str, checked: bool| {
-                    let owner = owner.clone();
-                    menu.item(PopupMenuItem::new(text).checked(checked).on_click(
-                        move |_, _, cx| owner.update(cx, |this, cx| this.set_sleep(value, cx)),
-                    ))
-                };
-                for (minutes, value) in sleep::MINUTES.iter().zip(["15", "30", "45", "60"]) {
-                    menu = pick(menu, format!("{minutes} minutes"), value, choice == value);
-                }
-                menu = pick(menu, "End of track".into(), "end", choice == "end");
-                menu = menu.separator();
-                menu = pick(menu, "+5 minutes".into(), "plus", false);
-                if set {
-                    menu = pick(menu, "Turn off".into(), "off", false);
-                }
-                menu
-            })
-            .into_any_element()
     }
 }

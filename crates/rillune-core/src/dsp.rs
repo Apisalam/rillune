@@ -21,10 +21,16 @@ pub struct Parameters {
     /// Speed and pitch move together, as on a turntable: the shifter stays out of it
     /// and the pitch is whatever the speed makes it.
     pub linked: bool,
+    /// Decibels before everything else.
+    pub preamp: f32,
+    /// From all left to all right.
+    pub balance: f32,
+    /// Where the echo, the reverb and the drive work, in hertz.
+    pub ranges: [[f32; 2]; 3],
 }
 impl Default for Parameters {
     fn default() -> Self {
-        Self { eq: [0.; 10], reverb: 0., echo: 0., distortion: 0., normalize: false, pitch: 0., speed: 1., linked: false }
+        Self { eq: [0.; 10], reverb: 0., echo: 0., distortion: 0., normalize: false, pitch: 0., speed: 1., linked: false, preamp: 0., balance: 0., ranges: [ALL_HZ; 3] }
     }
 }
 impl From<&Settings> for Parameters {
@@ -37,7 +43,10 @@ impl From<&Settings> for Parameters {
             normalize: s.normalize,
             pitch: s.pitch,
             speed: s.speed,
-            linked: s.link_pitch,
+            linked: s.linked(),
+            balance: if s.balance.is_finite() { s.balance.clamp(-1., 1.) } else { 0. },
+            ranges: s.ranges.map(tidy_range),
+            preamp: if s.preamp.is_finite() { s.preamp.clamp(-12., 12.) } else { 0. },
         }
     }
 }
@@ -57,13 +66,99 @@ impl Parameters {
 /// take the song in, read by the engine. rodio's own clock counts what comes out, and
 /// only learns of a new speed at the decoder's next span, which a stream never has.
 #[derive(Clone, Default)]
-pub struct Clock(Arc<std::sync::atomic::AtomicU64>);
+pub struct Clock {
+    at: Arc<std::sync::atomic::AtomicU64>,
+    /// Frames of silence handed on while the song waited for data: heard, but no part
+    /// of the song, so they do not move its place.
+    silent: Arc<std::sync::atomic::AtomicU64>,
+}
 impl Clock {
     pub fn seconds(&self) -> f32 {
-        f64::from_bits(self.0.load(std::sync::atomic::Ordering::Relaxed)) as f32
+        f64::from_bits(self.at.load(std::sync::atomic::Ordering::Relaxed)) as f32
     }
     fn set(&self, seconds: f64) {
-        self.0.store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
+        self.at.store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn silent_frame(&self) {
+        self.silent.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    pub fn silent(&self) -> u64 {
+        self.silent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+}
+
+/// A fade in or out, moved along sample by sample as the song is heard, so pausing pauses
+/// it and nothing steps. Equal power: two songs fading into each other stay as loud.
+#[derive(Clone, Default)]
+pub struct Fade(Arc<std::sync::atomic::AtomicU32>);
+impl Fade {
+    const IN: u32 = 1 << 30;
+    const OUT: u32 = 2 << 30;
+    fn set(&self, kind: u32, seconds: f32) {
+        let millis = ((seconds.max(0.) * 1000.) as u32).min(60_000);
+        self.0.store(kind | millis, std::sync::atomic::Ordering::Release);
+    }
+    pub fn come_in(&self, seconds: f32) {
+        self.set(Self::IN, seconds);
+    }
+    pub fn go_out(&self, seconds: f32) {
+        self.set(Self::OUT, seconds);
+    }
+    /// At full volume from here on.
+    pub fn full(&self) {
+        self.0.store(0, std::sync::atomic::Ordering::Release);
+    }
+}
+
+/// Keeps the loudest moments under full scale. It turns the sound down just before they
+/// come and lets go slowly, so a boost is heard as louder and not as broken.
+struct Limiter {
+    channels: usize,
+    held: Vec<f32>,
+    at: usize,
+    ahead: usize,
+    gain: f32,
+    release: f32,
+    /// The loudest frame still inside the window, and how old it is.
+    peak: f32,
+    age: usize,
+    /// Frames of silence still to push through at the end.
+    drain: usize,
+}
+impl Limiter {
+    const CEILING: f32 = 0.985;
+    fn new(channels: usize, rate: u32) -> Self {
+        let ahead = (rate as usize / 200).max(8);
+        Self { channels, held: vec![0.; ahead * channels], at: 0, ahead, gain: 1., release: 1. - (-1. / (0.12 * rate as f32)).exp(), peak: 0., age: 0, drain: ahead * channels }
+    }
+    fn reset(&mut self) {
+        self.held.fill(0.);
+        (self.at, self.gain, self.peak, self.age, self.drain) = (0, 1., 0., 0, self.ahead * self.channels);
+    }
+    /// One sample in, the one from `ahead` frames ago out.
+    fn push(&mut self, sample: f32, channel: usize) -> f32 {
+        let out = std::mem::replace(&mut self.held[self.at], sample);
+        self.at = (self.at + 1) % self.held.len();
+        let loud = sample.abs();
+        if loud >= self.peak {
+            (self.peak, self.age) = (loud, 0);
+        }
+        if channel == 0 {
+            self.age += 1;
+            if self.age > self.ahead {
+                // The loudest has passed; the next loudest still inside is found.
+                self.peak = self.held.iter().fold(0f32, |m, v| m.max(v.abs()));
+                self.age = 0;
+            }
+            let want = if self.peak > Self::CEILING { Self::CEILING / self.peak } else { 1. };
+            if want < self.gain {
+                // Down within the look-ahead, up again over a tenth of a second.
+                self.gain += (want - self.gain) * (6. / self.ahead as f32).min(1.);
+            } else {
+                self.gain += (want - self.gain) * self.release;
+            }
+        }
+        (out * self.gain).clamp(-1., 1.)
     }
 }
 
@@ -428,6 +523,110 @@ impl Biquad {
         }
     }
 }
+/// One filter of the second order, with what it remembers of one channel.
+#[derive(Clone, Copy, Default)]
+struct Second {
+    b: [f64; 3],
+    a: [f64; 2],
+    z: [f64; 2],
+}
+impl Second {
+    /// `kind` 0 lets the low through, 1 the high, 2 everything, turned as the two together
+    /// turn it.
+    fn new(rate: f64, hz: f64, kind: u8) -> Self {
+        let w = std::f64::consts::TAU * hz.clamp(5., rate * 0.49) / rate;
+        let (sin, cos) = w.sin_cos();
+        let alpha = sin * std::f64::consts::FRAC_1_SQRT_2;
+        let n = 1. + alpha;
+        let b = match kind {
+            0 => [(1. - cos) / 2., 1. - cos, (1. - cos) / 2.],
+            1 => [(1. + cos) / 2., -(1. + cos), (1. + cos) / 2.],
+            _ => [1. - alpha, -2. * cos, 1. + alpha],
+        };
+        Self { b: b.map(|v| v / n), a: [-2. * cos / n, (1. - alpha) / n], z: [0.; 2] }
+    }
+    fn push(&mut self, x: f64) -> f64 {
+        let y = self.b[0] * x + self.z[0];
+        self.z[0] = self.b[1] * x - self.a[0] * y + self.z[1];
+        self.z[1] = self.b[2] * x - self.a[1] * y;
+        y
+    }
+}
+
+/// The whole of hearing: an effect on it is an effect on everything.
+pub const ALL_HZ: [f32; 2] = [20., 20_000.];
+/// Whether a range leaves nothing out.
+pub fn everything(range: [f32; 2]) -> bool {
+    range[0] <= ALL_HZ[0] + 1. && range[1] >= ALL_HZ[1] - 100.
+}
+/// A range as it can be used: in order, inside hearing, and at least half an octave wide.
+pub fn tidy_range(range: [f32; 2]) -> [f32; 2] {
+    let [a, b] = range.map(|v| if v.is_finite() { v.clamp(ALL_HZ[0], ALL_HZ[1]) } else { ALL_HZ[0] });
+    let (low, high) = (a.min(b), a.max(b));
+    let high = high.max(low * 1.4).min(ALL_HZ[1]);
+    [low.min(high / 1.4), high]
+}
+
+/// Takes a range of frequencies out of the sound and leaves the rest beside it. Put back
+/// together untouched they are as loud as before at every frequency.
+#[derive(Clone)]
+struct Part {
+    low: [Second; 2],
+    above: [Second; 2],
+    turn: Second,
+    mid: [Second; 2],
+    high: [Second; 2],
+}
+impl Part {
+    fn new(rate: f64, [from, to]: [f32; 2]) -> Self {
+        let pair = |hz: f32, kind| [Second::new(rate, f64::from(hz), kind); 2];
+        Self { low: pair(from, 0), above: pair(from, 1), turn: Second::new(rate, f64::from(to), 2), mid: pair(to, 0), high: pair(to, 1) }
+    }
+    /// The range, and everything else.
+    fn split(&mut self, x: f32) -> (f32, f32) {
+        let through = |f: &mut [Second; 2], x: f64| {
+            let once = f[0].push(x);
+            f[1].push(once)
+        };
+        let x = f64::from(x);
+        let low = through(&mut self.low, x);
+        let above = through(&mut self.above, x);
+        let mid = through(&mut self.mid, above);
+        let high = through(&mut self.high, above);
+        (mid as f32, (self.turn.push(low) + high) as f32)
+    }
+}
+
+/// An effect's range for each channel, when it has one.
+#[derive(Default)]
+struct Ranged {
+    range: [f32; 2],
+    parts: Vec<Part>,
+}
+impl Ranged {
+    fn set(&mut self, range: [f32; 2], rate: u32, channels: usize) {
+        if self.range == range {
+            return;
+        }
+        self.range = range;
+        self.parts = if everything(range) { Vec::new() } else { vec![Part::new(f64::from(rate), tidy_range(range)); channels] };
+    }
+    /// What the effect is to hear of this sample, and what passes it by.
+    fn split(&mut self, channel: usize, sample: f32) -> (f32, f32) {
+        match self.parts.get_mut(channel) {
+            Some(p) => p.split(sample),
+            None => (sample, 0.),
+        }
+    }
+    fn clear(&mut self) {
+        for p in &mut self.parts {
+            for f in p.low.iter_mut().chain(&mut p.above).chain(&mut p.mid).chain(&mut p.high).chain([&mut p.turn]) {
+                f.z = [0.; 2];
+            }
+        }
+    }
+}
+
 pub struct Effects<S> {
     inner: S,
     control: Arc<Mutex<Parameters>>,
@@ -443,14 +642,46 @@ pub struct Effects<S> {
     shifter: Shifter,
     /// Made the first time the reverb is turned up.
     reverb: Option<Reverb>,
+    /// Where each effect works: echo, reverb, drive.
+    ranged: [Ranged; 3],
     tick: usize,
     spectrum: Spectrum,
     levels: Arc<Mutex<Levels>>,
     measured: u64,
     leveller: Leveller,
+    limiter: Limiter,
+    limiting: bool,
+    /// The preamp as a factor.
+    preamp: f32,
+    /// Told of the first sample this song gives.
+    started: Arc<std::sync::atomic::AtomicBool>,
+    fade: Fade,
+    /// The fade being done: what it is, how many frames it has, and how far it is.
+    fading: (u32, f32, f32),
+    fade_gain: f32,
+    heard: usize,
     /// Whether any bars are on screen, looked up every 1024 samples.
     watched: bool,
 }
+/// What the ten bands together do to a tone of this pitch, in decibels.
+pub fn response(eq: &[f32; 10], hz: f32) -> f32 {
+    const RATE: f32 = 48_000.;
+    let w = std::f32::consts::TAU * hz.clamp(1., RATE * 0.49) / RATE;
+    let mut db = 0.;
+    for (i, gain) in eq.iter().enumerate() {
+        if gain.abs() < 0.01 {
+            continue;
+        }
+        let b = Biquad::peaking(RATE, 31.25 * 2f32.powi(i as i32), *gain);
+        // |H|² of a second order section, with cos and sin of one and two steps.
+        let (s1, c1) = w.sin_cos();
+        let (s2, c2) = (2. * w).sin_cos();
+        let size = |x0: f32, x1: f32, x2: f32| (x0 + x1 * c1 + x2 * c2).powi(2) + (x1 * s1 + x2 * s2).powi(2);
+        db += 10. * (size(b.b[0], b.b[1], b.b[2]) / size(1., b.a[0], b.a[1]).max(1e-12)).max(1e-12).log10();
+    }
+    db
+}
+
 impl<S: Source> Effects<S> {
     pub fn new(inner: S, control: Arc<Mutex<Parameters>>, levels: Arc<Mutex<Levels>>) -> Self {
         let channels = inner.channels().get() as usize;
@@ -469,11 +700,20 @@ impl<S: Source> Effects<S> {
             clock: Clock::default(),
             shifter: Shifter::new(channels, rate as u32),
             reverb: None,
+            ranged: Default::default(),
             tick: 0,
             spectrum: Spectrum::new(channels).with_stride(8),
             levels,
             measured: 0,
             leveller: Leveller::default(),
+            limiter: Limiter::new(channels.max(1), rate as u32),
+            limiting: false,
+            preamp: 1.,
+            started: Arc::default(),
+            fade: Fade::default(),
+            fading: (0, 0., 0.),
+            fade_gain: 1.,
+            heard: 0,
             watched: crate::spectrum::watched(),
         }
     }
@@ -481,6 +721,45 @@ impl<S: Source> Effects<S> {
     pub fn with_clock(mut self, clock: Clock) -> Self {
         self.clock = clock;
         self
+    }
+    pub fn with_fade(mut self, fade: Fade) -> Self {
+        self.fade = fade;
+        self
+    }
+    /// The flag that goes up with the song's first sample.
+    pub fn with_start(mut self, started: Arc<std::sync::atomic::AtomicBool>) -> Self {
+        self.started = started;
+        self
+    }
+    /// Whether anything is done to the sound that could make it too loud.
+    fn shaped(&self) -> bool {
+        self.equalizer_enabled
+            || self.settings.preamp != 0.
+            || self.settings.echo != 0.
+            || self.settings.reverb != 0.
+            || self.settings.distortion != 0.
+    }
+    /// How loud the fade has this sample. None once it has faded out.
+    fn faded(&mut self) -> Option<f32> {
+        let channels = self.history.len();
+        if self.heard.is_multiple_of(channels) {
+            let asked = self.fade.0.load(std::sync::atomic::Ordering::Acquire);
+            if asked != self.fading.0 {
+                let frames = (asked & 0x3FFF_FFFF) as f32 / 1000. * self.inner.sample_rate().get() as f32;
+                self.fading = (asked, frames, 0.);
+            }
+            let (asked, frames, at) = self.fading;
+            let x = if frames > 0. { (at / frames).min(1.) } else { 1. };
+            self.fade_gain = match asked & !0x3FFF_FFFF {
+                Fade::IN => (x * std::f32::consts::FRAC_PI_2).sin(),
+                Fade::OUT if x >= 1. => return None,
+                Fade::OUT => (x * std::f32::consts::FRAC_PI_2).cos(),
+                _ => 1.,
+            };
+            self.fading.2 = at + 1.;
+        }
+        self.heard = self.heard.wrapping_add(1);
+        Some(self.fade_gain)
     }
     /// The place in the song being heard: what has been taken in, less what the
     /// shifter still holds.
@@ -491,7 +770,7 @@ impl<S: Source> Effects<S> {
         } else {
             0.
         };
-        self.clock.set(((self.varispeed.taken as f64 - held) / rate).max(0.));
+        self.clock.set(((self.varispeed.taken as f64 - held - self.clock.silent() as f64) / rate).max(0.));
     }
     /// Hand the analyser one sample of what is actually being sent to the device,
     /// and publish a reading every eighth window: about forty times a second at
@@ -517,6 +796,20 @@ impl<S: Source> Effects<S> {
 impl<S: Source> Iterator for Effects<S> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
+        self.started.store(true, std::sync::atomic::Ordering::Release);
+        let sample = self.shape()?;
+        let channel = self.heard % self.history.len();
+        let mut gain = self.faded()?;
+        // The side turned away from grows quieter; the other stays as it is.
+        let balance = self.settings.balance;
+        if balance != 0. && self.history.len() == 2 && (channel == 0) == (balance > 0.) {
+            gain *= 1. - balance.abs();
+        }
+        Some(if gain == 1. { sample } else { sample * gain })
+    }
+}
+impl<S: Source> Effects<S> {
+    fn shape(&mut self) -> Option<f32> {
         if self.tick == 0
             && let Ok(settings) = self.control.try_lock()
         {
@@ -536,6 +829,11 @@ impl<S: Source> Iterator for Effects<S> {
                 }
             }
             self.settings = *settings;
+            let rate = self.inner.sample_rate().get();
+            for (i, range) in self.settings.ranges.into_iter().enumerate() {
+                self.ranged[i].set(range, rate, self.history.len());
+            }
+            self.preamp = 10f32.powf(self.settings.preamp / 20.);
             self.shifter.set(self.settings.transpose());
             self.varispeed.speed = f64::from(self.settings.speed.clamp(0.4, 2.5));
         }
@@ -550,9 +848,18 @@ impl<S: Source> Iterator for Effects<S> {
             // The song is over, but a shifted song still has its last moment inside
             // the shifter.
             None => {
-                let tail = self.shifter.drain()?;
+                let tail = match self.shifter.drain() {
+                    Some(tail) => tail,
+                    // And a limited one has its last few milliseconds in the limiter.
+                    None if self.limiting && self.limiter.drain > 0 => {
+                        self.limiter.drain -= 1;
+                        0.
+                    }
+                    None => return None,
+                };
+                let channel = self.channel;
                 self.channel = (self.channel + 1) % self.history.len();
-                return Some(tail.clamp(-1., 1.));
+                return Some(if self.limiting { self.limiter.push(tail, channel) } else { tail.clamp(-1., 1.) });
             }
         };
         self.tick = (self.tick + 1) % 1024;
@@ -562,14 +869,16 @@ impl<S: Source> Iterator for Effects<S> {
         if self.settings.normalize {
             sample = self.leveller.apply(sample);
         }
-        if !self.equalizer_enabled
-            && self.settings.echo == 0.
-            && self.settings.reverb == 0.
-            && self.settings.distortion == 0.
-        {
+        // Once the sound has been shaped it stays in the limiter to the end of the song:
+        // leaving would skip the few milliseconds it holds.
+        self.limiting |= self.shaped();
+        if !self.limiting {
             self.channel = (self.channel + 1) % self.history.len();
             self.analyse(sample);
             return Some(sample);
+        }
+        if self.settings.preamp != 0. {
+            sample *= self.preamp;
         }
         if self.equalizer_enabled {
             for (eq, state) in self.eq.iter().zip(self.history[self.channel].iter_mut()) {
@@ -587,11 +896,13 @@ impl<S: Source> Iterator for Effects<S> {
                 % self.delay.len()]
         };
         let echo = read(320) * self.settings.echo * 0.5;
-        self.delay[self.cursor] = (sample + echo).clamp(-1.5, 1.5);
+        let (into_echo, _) = self.ranged[0].split(self.channel, sample);
+        self.delay[self.cursor] = (into_echo + echo).clamp(-1.5, 1.5);
         let reverb = if self.settings.reverb > 0.0001 {
             let rate = self.inner.sample_rate().get();
             let room = self.reverb.get_or_insert_with(|| Reverb::new(channels, rate));
-            room.process(self.channel, sample, self.settings.reverb)
+            let (into_room, _) = self.ranged[1].split(self.channel, sample);
+            room.process(self.channel, into_room, self.settings.reverb)
         } else {
             0.
         };
@@ -599,15 +910,14 @@ impl<S: Source> Iterator for Effects<S> {
         sample = sample * (1. - 0.25 * self.settings.reverb) + echo + reverb;
         let drive = self.settings.distortion;
         if drive > 0.0001 {
-            sample = sample * (1. - drive) + (sample * (1. + drive * 15.)).tanh() * drive;
+            // Only the range is driven; the rest goes round it untouched.
+            let (hot, rest) = self.ranged[2].split(self.channel, sample);
+            sample = rest + hot * (1. - drive) + (hot * (1. + drive * 15.)).tanh() * drive;
         }
         self.cursor = (self.cursor + 1) % self.delay.len();
+        let channel = self.channel;
         self.channel = (self.channel + 1) % channels;
-        let out = if sample.is_finite() {
-            sample.clamp(-1., 1.)
-        } else {
-            0.
-        };
+        let out = self.limiter.push(if sample.is_finite() { sample.clamp(-16., 16.) } else { 0. }, channel);
         self.analyse(out);
         Some(out)
     }
@@ -631,21 +941,262 @@ impl<S: Source> Source for Effects<S> {
         self.inner.try_seek(pos)?;
         let rate = f64::from(self.inner.sample_rate().get());
         self.varispeed.reset((pos.as_secs_f64() * rate) as u64);
+        self.clock.silent.store(0, std::sync::atomic::Ordering::Relaxed);
         self.clock.set(pos.as_secs_f64());
         self.delay.fill(0.);
         self.history.fill([[0.; 2]; 10]);
         self.cursor = 0;
         self.channel = 0;
+        self.heard = 0;
+        self.limiter.reset();
+        self.limiting = false;
         self.shifter.reset();
         if let Some(room) = &mut self.reverb {
             room.clear();
         }
+        self.ranged.iter_mut().for_each(Ranged::clear);
         // A jump in the song leaves the old sound in the analyser's window, and
         // the bars would keep dancing to a part of the song that has gone.
         self.spectrum = Spectrum::new(self.history.len()).with_stride(8);
         Ok(())
     }
 }
+/// What is heard, measured: level, pitch, tempo, gaps, clicks and clipping.
+#[cfg(test)]
+mod listening {
+    use super::*;
+
+    const RATE: usize = 48_000;
+    struct Sound(Vec<f32>, usize);
+    impl Iterator for Sound {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.1 += 1;
+            self.0.get(self.1 - 1).copied()
+        }
+    }
+    impl Source for Sound {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> rodio::ChannelCount {
+            rodio::ChannelCount::new(2).unwrap()
+        }
+        fn sample_rate(&self) -> rodio::SampleRate {
+            rodio::SampleRate::new(RATE as u32).unwrap()
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+    }
+    fn tone(hz: f32, seconds: f32, level: f32) -> Vec<f32> {
+        (0..(seconds * RATE as f32) as usize)
+            .flat_map(|i| [(i as f32 * hz * std::f32::consts::TAU / RATE as f32).sin() * level; 2])
+            .collect()
+    }
+    fn noise(seed: u64, seconds: f32) -> Vec<f32> {
+        let mut rng = fastrand::Rng::with_seed(seed);
+        (0..(seconds * RATE as f32) as usize).flat_map(|_| [(rng.f32() - 0.5) * 0.6; 2]).collect()
+    }
+    fn effects(sound: Vec<f32>, p: Parameters) -> Effects<Sound> {
+        Effects::new(Sound(sound, 0), Arc::new(Mutex::new(p)), Arc::default())
+    }
+    fn level(s: &[f32]) -> f32 {
+        10. * (s.iter().map(|v| v * v).sum::<f32>() / s.len().max(1) as f32).max(1e-12).log10()
+    }
+    fn pitch(s: &[f32]) -> f32 {
+        let left: Vec<f32> = s.iter().step_by(2).copied().collect();
+        left.windows(2).filter(|w| w[0] <= 0. && w[1] > 0.).count() as f32 * RATE as f32 / left.len() as f32
+    }
+
+    #[test]
+    fn two_songs_fading_into_each_other_stay_as_loud() {
+        let (a, b) = (Fade::default(), Fade::default());
+        let mut one = effects(noise(1, 8.), Parameters::default()).with_fade(a.clone());
+        let mut two = effects(noise(2, 8.), Parameters::default()).with_fade(b.clone());
+        let before: Vec<f32> = one.by_ref().take(RATE * 2).collect();
+        a.go_out(4.);
+        b.come_in(4.);
+        let mix: Vec<f32> = (0..RATE * 2 * 4).map(|_| one.next().unwrap_or(0.) + two.next().unwrap_or(0.)).collect();
+        for (i, part) in mix.chunks(RATE / 2).enumerate() {
+            let off = level(part) - level(&before);
+            assert!(off.abs() < 1., "{off:.2} dB at {i}");
+        }
+        assert!(one.next().is_none(), "the old song is gone");
+        assert!((level(&two.take(RATE).collect::<Vec<_>>()) - level(&before)).abs() < 0.5);
+    }
+
+    #[test]
+    fn a_fade_neither_steps_nor_runs_on_while_nothing_is_heard() {
+        let fade = Fade::default();
+        let mut song = effects(vec![0.5; RATE * 2 * 4], Parameters::default()).with_fade(fade.clone());
+        fade.come_in(1.);
+        let half: Vec<f32> = song.by_ref().take(RATE).collect();
+        assert!((half[half.len() - 1] - 0.5 * std::f32::consts::FRAC_1_SQRT_2).abs() < 0.01, "half way in is -3 dB");
+        let biggest = half.windows(4).map(|w| (w[2] - w[0]).abs()).fold(0., f32::max);
+        assert!(biggest < 0.0001, "{biggest}");
+        // Nobody pulled for a while; it goes on from where it was.
+        std::thread::sleep(Duration::from_millis(50));
+        let next = song.next().unwrap();
+        assert!((next - half[half.len() - 1]).abs() < 0.001);
+        fade.full();
+        song.next();
+        assert_eq!(song.next(), Some(0.5));
+        fade.go_out(0.);
+        song.next();
+        song.next();
+        assert_eq!(song.next(), None);
+    }
+
+    #[test]
+    fn faster_is_higher_and_slower_is_deeper_while_they_are_one() {
+        for speed in [0.5f32, 0.75, 0.9, 1., 1.1, 1.5, 2.] {
+            let mut s = Settings::default();
+            s.set_speed(speed);
+            let heard: Vec<f32> = effects(tone(440., 6., 0.3), Parameters::from(&s)).collect();
+            let seconds = heard.len() as f32 / RATE as f32 / 2.;
+            assert!((seconds - 6. / speed).abs() < 0.05, "{speed}: {seconds} s");
+            let hz = pitch(&heard[RATE / 2..heard.len() - RATE / 2]);
+            assert!((hz - 440. * speed).abs() < 440. * speed * 0.01, "{speed}: {hz} Hz");
+        }
+        let mut s = Settings::default();
+        s.set_linked(false);
+        s.set_speed(1.5);
+        let heard: Vec<f32> = effects(tone(440., 6., 0.3), Parameters::from(&s)).collect();
+        let hz = pitch(&heard[RATE..heard.len() - RATE]);
+        assert!((hz - 440.).abs() < 9., "parted, the pitch stays: {hz}");
+    }
+
+    #[test]
+    fn a_boost_is_louder_and_never_clips_or_clicks() {
+        for (preamp, eq) in [(12., [0.; 10]), (0., [12.; 10]), (6., [12., 0., 0., 12., 0., 0., 0., 0., 0., 0.])] {
+            let p = Parameters { preamp, eq, ..Parameters::default() };
+            // Quiet, then loud, then quiet: the limiter has to come and go.
+            let mut sound = tone(200., 1., 0.1);
+            sound.extend(tone(200., 1., 0.9));
+            sound.extend(tone(200., 1., 0.1));
+            let length = sound.len();
+            let heard: Vec<f32> = effects(sound, p).collect();
+            let peak = heard.iter().fold(0f32, |m, v| m.max(v.abs()));
+            assert!(peak <= 1., "{peak}");
+            let over = heard.iter().filter(|v| v.abs() >= 0.9999).count();
+            assert!(over < 40, "{over} samples at full scale");
+            assert!(heard.len() >= length && heard.len() < length + RATE / 50, "nothing of the song is lost");
+            // A sine's own steepest step, at full level, and a little more.
+            let steepest = heard.windows(4).map(|w| (w[2] - w[0]).abs()).fold(0., f32::max);
+            assert!(steepest < 200. * std::f32::consts::TAU / RATE as f32 * 1.6, "{steepest}");
+        }
+    }
+
+    #[test]
+    fn the_curve_drawn_is_the_curve_heard() {
+        let eq = [0., 4., 0., -6., 0., 9., 0., 0., -3., 0.];
+        for hz in [62.5, 250., 1000., 3000., 8000.] {
+            let heard: Vec<f32> = effects(tone(hz, 2., 0.2), Parameters { eq, ..Parameters::default() }).collect();
+            let got = level(&heard[RATE..RATE * 3]) - level(&tone(hz, 1., 0.2));
+            let drawn = response(&eq, hz);
+            assert!((got - drawn).abs() < 0.4, "{hz} Hz: {got:.2} heard, {drawn:.2} drawn");
+        }
+        assert_eq!(response(&[0.; 10], 440.), 0.);
+    }
+
+    /// How loud one tone is inside a sound.
+    fn part(heard: &[f32], hz: f32) -> f32 {
+        let left: Vec<f32> = heard.iter().step_by(2).copied().collect();
+        let (mut re, mut im) = (0f64, 0f64);
+        for (i, v) in left.iter().enumerate() {
+            let w = f64::from(hz) * std::f64::consts::TAU * i as f64 / RATE as f64;
+            re += f64::from(*v) * w.cos();
+            im += f64::from(*v) * w.sin();
+        }
+        (20. * (2. * (re * re + im * im).sqrt() / left.len() as f64).max(1e-9).log10()) as f32
+    }
+
+    #[test]
+    fn a_range_taken_out_and_put_back_changes_nothing() {
+        for range in [[20., 250.], [250., 4000.], [2000., 20_000.], [20., 20_000.], [100., 141.]] {
+            for hz in [40f32, 90., 250., 700., 2000., 5000., 12_000.] {
+                let mut p = Part::new(RATE as f64, range);
+                let sound = tone(hz, 1., 0.5);
+                let out: Vec<f32> = sound.iter().step_by(2).flat_map(|v| { let (a, b) = p.split(*v); [a + b; 2] }).collect();
+                let off = part(&out[RATE..], hz) - part(&sound[RATE..], hz);
+                assert!(off.abs() < 0.1, "{range:?} at {hz} Hz: {off} dB");
+            }
+        }
+    }
+
+    #[test]
+    fn drive_on_the_bass_leaves_the_rest_alone() {
+        let both = |range: [f32; 2]| {
+            let sound: Vec<f32> = tone(60., 2., 0.3).iter().zip(tone(5000., 2., 0.3)).map(|(a, b)| a + b).collect();
+            let p = Parameters { distortion: 0.8, ranges: [ALL_HZ, ALL_HZ, range], ..Parameters::default() };
+            let heard: Vec<f32> = effects(sound, p).collect();
+            let heard = &heard[RATE..RATE * 3];
+            // The third harmonic of each, which only drive puts there.
+            (part(heard, 180.), part(heard, 15_000.), part(heard, 5000.))
+        };
+        let (bass, treble, plain) = both([20., 250.]);
+        assert!(bass > -25. && treble < -60., "bass only: {bass} {treble}");
+        // The limiter takes a little off everything: the driven bass is louder than before.
+        assert!((plain - 20. * 0.3f32.log10()).abs() < 2., "the treble is as loud as it was: {plain}");
+        let (bass, treble, _) = both([2000., 20_000.]);
+        assert!(bass < -45. && treble > -35., "treble only: {bass} {treble}");
+        let (bass, _, _) = both(ALL_HZ);
+        assert!(bass > -40., "everything");
+    }
+
+    #[test]
+    fn an_echo_of_the_treble_has_no_bass_in_it() {
+        let mut sound: Vec<f32> = tone(60., 0.2, 0.4).iter().zip(tone(5000., 0.2, 0.4)).map(|(a, b)| a + b).collect();
+        sound.resize(RATE * 2, 0.);
+        let p = Parameters { echo: 1., ranges: [[2000., 20_000.], ALL_HZ, ALL_HZ], ..Parameters::default() };
+        let heard: Vec<f32> = effects(sound, p).collect();
+        // The echo comes 320 ms later, when the song itself is silent.
+        let echo = &heard[RATE * 2 * 36 / 100..RATE * 2 * 50 / 100];
+        assert!(part(echo, 5000.) > -25. && part(echo, 60.) < -55., "{} {}", part(echo, 5000.), part(echo, 60.));
+    }
+
+    #[test]
+    fn a_range_is_always_one_that_can_be_used() {
+        assert_eq!(tidy_range([500., 100.]), [100., 500.]);
+        assert_eq!(tidy_range([f32::NAN, 99_999.]), ALL_HZ);
+        let [low, high] = tidy_range([20_000., 20_000.]);
+        assert!(high <= 20_000. && high / low > 1.39);
+        assert!(everything(ALL_HZ) && !everything([20., 250.]) && !everything([250., 20_000.]));
+    }
+
+    #[test]
+    fn a_song_nothing_is_done_to_comes_out_as_it_went_in() {
+        let sound = noise(3, 1.);
+        let heard: Vec<f32> = effects(sound.clone(), Parameters::default()).collect();
+        assert_eq!(heard, sound);
+    }
+
+    #[test]
+    fn one_song_behind_another_leaves_no_gap() {
+        // One tone cut in two, as the songs of a live record are: put back together it
+        // is the same tone, with no click where it was cut.
+        let whole = tone(440., 2., 0.5);
+        let cut = RATE + RATE / 7 * 2;
+        let (send, mut heard) = rodio::queue::queue(false);
+        let started = Arc::new(std::sync::atomic::AtomicBool::new(false));
+        send.append(effects(whole[..cut].to_vec(), Parameters::default()));
+        send.append(effects(whole[cut..].to_vec(), Parameters::default()).with_start(started.clone()));
+        let mut out = Vec::new();
+        while out.len() < whole.len() {
+            let Some(v) = heard.next() else { break };
+            out.push(v);
+            if out.len() == cut - 2 {
+                assert!(!started.load(std::sync::atomic::Ordering::Acquire), "the second has not begun");
+            }
+        }
+        let steepest = out.windows(4).map(|w| (w[2] - w[0]).abs()).fold(0., f32::max);
+        assert!(steepest < 0.5 * 440. * std::f32::consts::TAU / RATE as f32 * 1.05, "{steepest}");
+        assert_eq!(out, whole);
+        assert!(started.load(std::sync::atomic::Ordering::Acquire));
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

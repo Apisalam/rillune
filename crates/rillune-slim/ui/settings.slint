@@ -1,22 +1,23 @@
-// Settings: appearance, performance, playback, lyrics, sources, Discord.
+// Settings, after the boards: a card over the window with the five pages at its left, a
+// field that looks through all of them, and the rows the program describes (`prefs.rs`).
 
-import { ScrollView } from "std-widgets.slint";
+import { ScrollView, AboutSlint, Palette } from "std-widgets.slint";
 import { Theme, Type } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Choice, Prefs } from "state.slint";
-import { Switch, Segment, Field, SettingRow, SettingGroup, Divider, Button } from "widgets.slint";
+import { Choice, Pref, PrefGroup, Prefs, Nav, ThemeCard } from "state.slint";
+import { Switch, Segment, Field, Button, IconButton, Bar, Sheet, Scrim } from "widgets.slint";
 
 component AccentDot inherits Rectangle {
     in property <color> swatch;
     in property <bool> selected;
     in property <string> label;
     callback clicked;
-    width: 32px;
-    height: 32px;
-    border-radius: 16px;
+    width: 28px;
+    height: 28px;
+    border-radius: 14px;
     background: swatch;
-    border-width: selected ? 3px : 0px;
-    border-color: Theme.foreground;
+    border-width: selected ? 3px : ta.has-hover ? 2px : 0px;
+    border-color: selected ? Theme.foreground : Theme.outline;
     accessible-role: button;
     accessible-label: label;
     accessible-checked: selected;
@@ -25,325 +26,585 @@ component AccentDot inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    if ta.has-hover && !root.selected: Rectangle {
-        border-radius: 16px;
-        border-width: 2px;
-        border-color: Theme.outline;
-    }
     if root.selected: Image {
         source: Icons.check;
-        width: 16px;
-        height: 16px;
+        width: 14px;
+        height: 14px;
         colorize: Theme.background;
     }
 }
 
-// A row of segments that picks one of a few words.
-component Picker inherits HorizontalLayout {
-    in property <[Choice]> choices;
-    in property <string> value;
-    callback picked(string);
-    spacing: 2px;
-    for c in root.choices: Segment {
-        text: c.label;
-        selected: c.value == root.value;
-        clicked => { root.picked(c.value); }
+component Block inherits Rectangle {
+    border-radius: 4px;
+}
+
+// A design drawn small, with its name under it.
+component DesignCard inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <bool> on;
+    // The room the picture has.
+    out property <length> w: art.width;
+    out property <length> h: art.height;
+    callback clicked;
+    horizontal-stretch: 1;
+    min-width: 150px;
+    height: 182px;
+    accessible-role: button;
+    accessible-label: name;
+    accessible-checked: on;
+    accessible-action-default => { clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Rectangle {
+        y: 0;
+        height: 130px;
+        border-radius: 16px * Theme.corner;
+        background: Theme.lowest;
+        border-width: 2px;
+        border-color: root.on ? Theme.accent : ta.has-hover ? Theme.border : Theme.lowest;
+        art := Rectangle {
+            x: 12px;
+            y: 12px;
+            width: parent.width - 24px;
+            height: parent.height - 24px;
+            clip: true;
+            @children
+        }
+    }
+    VerticalLayout {
+        y: 138px;
+        height: 44px;
+        alignment: start;
+        Text { text: root.name; font-size: 15px; font-weight: 700; color: Theme.foreground; overflow: elide; }
+        Text { text: root.note; font-size: 13px; color: Theme.muted; overflow: elide; }
     }
 }
 
-export component SettingsPage inherits ScrollView {
-    in property <bool> narrow;
-    property <length> pad: narrow ? 16px : 28px;
-    property <bool> stack: self.visible-width < 640px;
-    VerticalLayout {
-        width: root.visible-width;
-        padding-left: root.pad;
-        padding-right: root.pad;
-        padding-top: root.narrow ? 16px : 28px;
-        padding-bottom: 48px;
-        spacing: 28px;
-        alignment: start;
-        Text {
-            text: "Settings";
-            font-size: root.narrow ? Type.headline : Type.display;
-            font-weight: 800;
-            color: Theme.foreground;
+component SmallTheme inherits Rectangle {
+    in property <ThemeCard> t;
+    in property <bool> removable;
+    callback clicked;
+    callback removed;
+    width: 100px;
+    height: 76px;
+    border-radius: 12px * Theme.corner;
+    background: t.ground;
+    border-width: t.on ? 2px : 1px;
+    border-color: t.on ? Theme.accent : ta.has-hover ? Theme.outline : Theme.border;
+    accessible-role: button;
+    accessible-label: t.label;
+    accessible-checked: t.on;
+    accessible-action-default => { clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    Block { x: 12px; y: 16px; width: 34px; height: 8px; background: root.t.accent; }
+    Block { x: 50px; y: 16px; width: 34px; height: 8px; background: root.t.raised; }
+    Text {
+        x: 12px;
+        y: 46px;
+        width: parent.width - 20px;
+        text: root.t.label;
+        font-size: 12px;
+        font-weight: 600;
+        color: root.t.ink;
+        overflow: elide;
+    }
+    if root.removable: Rectangle {
+        x: parent.width - 24px;
+        y: 4px;
+        width: 20px;
+        height: 20px;
+        border-radius: 10px;
+        background: rt.has-hover ? Theme.highest : Theme.raised;
+        Image { source: Icons.close; width: 11px; height: 11px; colorize: Theme.foreground; }
+        rt := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.removed(); }
         }
+    }
+}
 
-        SettingGroup {
-            title: "Appearance";
-            icon: Icons.brand;
-            SettingRow {
-                label: "Colour mode";
-                note: "System follows Windows' light or dark setting.";
-                Picker {
-                    choices: [{ label: "Light", value: "Light" }, { label: "Dark", value: "Dark" }, { label: "System", value: "System" }];
-                    value: Prefs.color-mode;
-                    picked(v) => { Prefs.set("color_mode", v); }
+component Cap inherits Rectangle {
+    in property <string> what;
+    in property <string> key;
+    horizontal-stretch: 1;
+    height: 48px;
+    HorizontalLayout {
+        x: 0;
+        width: root.width;
+        padding-left: 20px;
+        padding-right: 20px;
+        spacing: 10px;
+        Text { text: root.what; font-size: 15px; color: Theme.foreground; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+        if root.key != "": Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: cap.preferred-width + 20px;
+            height: 28px;
+            border-radius: 8px * Theme.corner;
+            background: Theme.highest;
+            cap := Text { text: root.key; font-size: 13px; font-weight: 600; color: Theme.foreground; }
+        }
+    }
+}
+
+// A setting's control, by its kind.
+component Control inherits HorizontalLayout {
+    in property <Pref> p;
+    in property <length> room: 2000px;
+    spacing: 8px;
+    alignment: end;
+    if p.kind == "switch": Switch {
+        y: (parent.height - self.height) / 2;
+        checked: root.p.on;
+        toggled => { Prefs.set(root.p.key, root.p.on ? "false" : "true"); }
+    }
+    // Words to choose from, in as many rows as they need.
+    if p.kind == "pick": VerticalLayout {
+        alignment: center;
+        property <int> per: root.p.options.length * 92px > root.room ? max(1, floor(root.room / 110px)) : root.p.options.length;
+        spacing: 2px;
+        for line in ceil(root.p.options.length / self.per): HorizontalLayout {
+            alignment: start;
+            spacing: 2px;
+            for o[i] in root.p.options: HorizontalLayout {
+                if floor(i / per) == line: Segment {
+                    text: o.label;
+                    selected: o.value == root.p.value;
+                    clicked => { Prefs.set(root.p.key, o.value); }
                 }
             }
-            Divider { }
-            SettingRow {
-                label: "Accent";
-                note: "The colour of buttons, the seek bar and the line being sung.";
-                HorizontalLayout {
-                    spacing: 8px;
-                    for a in Prefs.accents: AccentDot {
-                        swatch: a.swatch;
-                        label: a.label;
-                        selected: a.value == Prefs.accent;
-                        clicked => { Prefs.set("accent", a.value); }
+        }
+    }
+    if p.kind == "button" && p.action2 != "": Button {
+        y: (parent.height - self.height) / 2;
+        height: 36px;
+        ghost: true;
+        text: root.p.action2;
+        clicked => { Prefs.set(root.p.key, "2"); }
+    }
+    if p.kind == "button" && p.action != "": Button {
+        y: (parent.height - self.height) / 2;
+        height: 36px;
+        primary: root.p.primary;
+        text: root.p.action;
+        clicked => { Prefs.set(root.p.key, root.p.value); }
+    }
+    if p.kind == "field": HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        f := Field {
+            y: (parent.height - self.height) / 2;
+            width: 220px;
+            height: 38px;
+            placeholder: root.p.placeholder;
+            secret: root.p.secret;
+            text: root.p.value;
+            // Left without a change, it says nothing: a press elsewhere is not a change.
+            accepted(v) => { if (v != root.p.value) { Prefs.set(root.p.key, v); } }
+        }
+        if root.p.action != "": Button {
+            y: (parent.height - self.height) / 2;
+            height: 36px;
+            ghost: true;
+            text: root.p.action;
+            clicked => { Prefs.set(root.p.key + "_go", f.text); }
+        }
+    }
+    if p.kind == "server": HorizontalLayout {
+        spacing: 8px;
+        url := Field { y: (parent.height - self.height) / 2; width: clamp(root.room - 350px, 120px, 300px); height: 38px; placeholder: "https://music.example.com"; }
+        who := Field { y: (parent.height - self.height) / 2; width: 96px; height: 38px; placeholder: "Name"; }
+        word := Field { y: (parent.height - self.height) / 2; width: 104px; height: 38px; placeholder: "Password"; secret: true; }
+        Button {
+            y: (parent.height - self.height) / 2;
+            height: 36px;
+            primary: true;
+            enabled: !root.p.on;
+            text: root.p.action;
+            clicked => { Prefs.server(url.text, who.text, word.text); word.text = ""; }
+        }
+    }
+    if p.kind == "slider": HorizontalLayout {
+        spacing: 12px;
+        Bar {
+            y: (parent.height - self.height) / 2;
+            width: 220px;
+            always-knob: true;
+            fill: Theme.accent;
+            value: (root.p.number - root.p.low) / max(0.001, root.p.high - root.p.low);
+            released(v) => { Prefs.set(root.p.key, root.p.low + v * (root.p.high - root.p.low)); }
+        }
+        Text { width: 44px; text: root.p.value; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
+    }
+    if p.kind == "accents": HorizontalLayout {
+        alignment: end;
+        spacing: 8px;
+        for a in Prefs.accents: VerticalLayout {
+            alignment: center;
+            AccentDot {
+                swatch: a.swatch;
+                label: a.label;
+                selected: a.value == root.p.value;
+                clicked => { Prefs.set("accent", a.value); }
+            }
+        }
+    }
+    if p.kind == "output": Rectangle {
+        y: (parent.height - self.height) / 2;
+        width: 300px;
+        height: 44px;
+        border-radius: 12px * Theme.corner;
+        background: ot.has-hover ? Theme.highest : Theme.raised;
+        accessible-role: button;
+        accessible-label: "Output device: " + root.p.value;
+        accessible-action-default => { Prefs.set("devices", ""); }
+        ot := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Prefs.set("devices", ""); }
+        }
+        HorizontalLayout {
+            padding-left: 14px;
+            padding-right: 14px;
+            spacing: 10px;
+            Image { y: (parent.height - self.height) / 2; source: Icons.volume; width: 18px; height: 18px; colorize: Theme.muted; }
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                Text { text: root.p.value; font-size: 13.5px; font-weight: 500; color: Theme.foreground; overflow: elide; }
+                if root.p.placeholder != "": Text { text: root.p.placeholder; font-size: 11.5px; color: Theme.muted; overflow: elide; }
+            }
+            Image { y: (parent.height - self.height) / 2; source: root.p.on ? Icons.chevron-up : Icons.chevron-down; width: 16px; height: 16px; colorize: Theme.muted; }
+        }
+    }
+}
+
+// One setting: what it is called, a line about it, and its control at the end of the row,
+// under the words where there is no room beside them.
+component Row inherits Rectangle {
+    in property <Pref> p;
+    in property <length> room;
+    property <bool> wide: p.kind == "pick" && p.options.length * 92px > root.room * 0.6;
+    property <bool> under: wide || (p.kind == "server" && root.room < 900px) || (p.kind != "switch" && root.room < 460px);
+    min-height: max(60px, all.preferred-height);
+    all := VerticalLayout {
+        padding-left: 20px;
+        padding-right: 20px;
+        padding-top: 10px;
+        padding-bottom: 10px;
+        spacing: 10px;
+        alignment: center;
+        HorizontalLayout {
+            spacing: 14px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                alignment: center;
+                spacing: 1px;
+                min-width: 120px;
+                Text {
+                    text: root.p.label;
+                    font-size: 15px;
+                    font-weight: 500;
+                    color: Theme.foreground;
+                    wrap: word-wrap;
+                    min-width: 0px;
+                }
+                if root.p.note != "": Text {
+                    text: root.p.note;
+                    font-size: 13px;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                    min-width: 0px;
+                }
+            }
+            if !root.under: Control { p: root.p; }
+        }
+        if root.under: HorizontalLayout {
+            alignment: start;
+            Control { p: root.p; room: root.room - 40px; }
+        }
+    }
+}
+
+// An output in the opened list: a tick at the one in use, what it belongs to at the end.
+component Device inherits Rectangle {
+    in property <Pref> p;
+    height: 46px;
+    Rectangle {
+        x: 12px;
+        width: parent.width - 24px;
+        height: 44px;
+        border-radius: 10px * Theme.corner;
+        background: root.p.on ? Theme.accent-container : dt.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: root.p.label;
+        accessible-checked: root.p.on;
+        dt := TouchArea {
+            mouse-cursor: pointer;
+            clicked => { Prefs.set("device", root.p.value); }
+        }
+        HorizontalLayout {
+            padding-left: 12px;
+            padding-right: 12px;
+            spacing: 12px;
+            Image {
+                y: (parent.height - self.height) / 2;
+                width: 18px;
+                height: 18px;
+                source: Icons.check;
+                colorize: root.p.on ? Theme.on-accent-container : transparent;
+            }
+            Text { horizontal-stretch: 1; min-width: 0px; text: root.p.label; font-size: 13.5px; font-weight: 500; color: root.p.on ? Theme.on-accent-container : Theme.foreground; vertical-alignment: center; overflow: elide; }
+            Text { max-width: root.width * 0.5; min-width: 0px; text: root.p.note; font-size: 12.5px; color: root.p.on ? Theme.on-accent-container : Theme.muted; vertical-alignment: center; overflow: elide; }
+        }
+    }
+}
+
+component Section inherits VerticalLayout {
+    in property <PrefGroup> g;
+    in property <length> room;
+    spacing: 12px;
+    if g.title != "": Text {
+        text: root.g.title;
+        font-size: 17px;
+        font-weight: 700;
+        color: Theme.foreground;
+    }
+    if g.rows.length > 0 && g.rows[0].kind == "designs": HorizontalLayout {
+        spacing: 20px;
+        d1 := DesignCard {
+            name: "Rillune";
+            note: "This window";
+            on: true;
+            Block { x: 0; y: 0; width: 22%; height: 76%; background: Theme.raised; }
+            Block { x: d1.w * 0.01 * 26; y: 0; width: 46%; height: 76%; background: Theme.accent-container; }
+            Block { x: d1.w * 0.01 * 76; y: 0; width: 24%; height: 76%; background: Theme.highest; }
+            Block { x: 0; y: d1.h * 0.01 * 84; width: 100%; height: 16%; background: Theme.raised; }
+        }
+        d3 := DesignCard {
+            name: "Columns";
+            note: "Your own layout";
+            clicked => { Prefs.set("design", "Columns"); }
+            for i in 8: Block { x: d3.w * 0.01 * 4; y: i * 12px + 6px; width: 26%; height: 5px; border-radius: 1px; background: i == 3 ? Theme.accent : Theme.raised; }
+            for i in 8: Block { x: d3.w * 0.01 * 35; y: i * 12px + 6px; width: 40%; height: 5px; border-radius: 1px; background: i == 3 ? Theme.accent : Theme.raised; }
+            Rectangle { x: d3.w * 0.01 * 80; y: 0; width: 20%; height: 100%; background: Theme.accent-container; }
+        }
+        d4 := DesignCard {
+            name: "Classic";
+            note: "A small window";
+            clicked => { Prefs.set("design", "Amp"); }
+            Block { x: d4.w * 0.01 * 12; y: 0; width: 76%; height: 56%; background: #08090a; }
+            for h[i] in [40, 70, 90, 62, 80, 50, 34, 58]: Rectangle {
+                x: d4.w * 0.16 + i * d4.w * 0.087;
+                y: d4.h * 0.52 - self.height;
+                width: d4.w * 0.07;
+                height: d4.h * 0.46 * h / 100;
+                background: #6dd58c;
+            }
+            Block { x: d4.w * 0.01 * 12; y: d4.h * 0.01 * 62; width: 76%; height: 14%; background: Theme.raised; }
+            Block { x: d4.w * 0.01 * 12; y: d4.h * 0.01 * 82; width: 76%; height: 18%; background: Theme.raised; }
+        }
+    }
+    if g.rows.length > 0 && g.rows[0].kind == "themes": Rectangle {
+        property <int> per: max(1, floor((root.room + 8px) / 108px));
+        height: ceil(Prefs.themes.length / self.per) * 84px - 8px;
+        for t[i] in Prefs.themes: SmallTheme {
+            x: mod(i, parent.per) * 108px;
+            y: floor(i / parent.per) * 84px;
+            t: t;
+            clicked => { Prefs.set("theme", i); }
+        }
+    }
+    if g.rows.length > 0 && g.rows[0].kind != "designs" && g.rows[0].kind != "themes": Rectangle {
+        border-radius: 16px * Theme.corner;
+        background: Theme.panel;
+        clip: true;
+        VerticalLayout {
+            for p[i] in root.g.rows: VerticalLayout {
+                if i > 0 && p.kind != "device" && p.kind != "caps": Rectangle { height: 1px; background: Theme.border.transparentize(0.5); }
+                if p.kind == "caps": HorizontalLayout {
+                    Cap { width: root.room / 2; what: p.label; key: p.value; }
+                    Cap { width: root.room / 2; what: p.note; key: p.placeholder; }
+                }
+                if p.kind == "device": Device { p: p; }
+                if p.kind == "text": Rectangle {
+                    height: 240px;
+                    ScrollView {
+                        x: 20px;
+                        y: 14px;
+                        width: parent.width - 32px;
+                        height: parent.height - 28px;
+                        content-height: notice.preferred-height;
+                        notice := Text { x: 0; y: 0; text: p.note; width: parent.visible-width; font-size: 12px; color: Theme.muted; wrap: word-wrap; vertical-alignment: top; }
                     }
                 }
-            }
-            Divider { }
-            SettingRow {
-                label: "Corners";
-                Picker {
-                    choices: [{ label: "Sharp", value: "Sharp" }, { label: "Soft", value: "Soft" }, { label: "Round", value: "Round" }];
-                    value: Prefs.corner-style;
-                    picked(v) => { Prefs.set("corner_style", v); }
+                // Slint's licence asks for this where a program says what it is.
+                if p.kind == "slint": HorizontalLayout {
+                    padding: 14px;
+                    padding-left: 20px;
+                    Rectangle {
+                        width: 300px;
+                        height: 116px;
+                        border-radius: 14px * Theme.corner;
+                        background: Palette.color-scheme == ColorScheme.dark ? Colors.white.mix(Colors.black, 12%) : Colors.white;
+                        AboutSlint { width: parent.width; height: parent.height; }
+                        if Prefs.quiet: TouchArea { }
+                    }
                 }
-            }
-            Divider { }
-            SettingRow {
-                label: "Row density";
-                Picker {
-                    choices: [{ label: "Compact", value: "Compact" }, { label: "Comfortable", value: "Comfortable" }, { label: "Spacious", value: "Spacious" }];
-                    value: Prefs.density;
-                    picked(v) => { Prefs.set("density", v); }
+                if p.kind == "own-themes": Rectangle {
+                    property <int> per: max(1, floor((root.room - 32px) / 108px));
+                    height: ceil(Prefs.own-themes.length / self.per) * 84px + 24px;
+                    for t[n] in Prefs.own-themes: SmallTheme {
+                        x: 20px + mod(n, parent.per) * 108px;
+                        y: 14px + floor(n / parent.per) * 84px;
+                        t: t;
+                        removable: true;
+                        clicked => { Prefs.set("own_theme", n); }
+                        removed => { Prefs.set("own_theme_remove", n); }
+                    }
                 }
+                if p.kind != "caps" && p.kind != "device" && p.kind != "text" && p.kind != "slint" && p.kind != "own-themes" && p.kind != "designs" && p.kind != "themes": Row { p: p; room: root.room; }
             }
-            Divider { }
-            SettingRow {
-                label: "Custom colours";
-                note: "Hex values such as #101418. Leave empty for the generated palette.";
+        }
+    }
+}
+
+export component SettingsLayer inherits Rectangle {
+    Scrim { }
+    property <bool> narrow: self.width < 900px;
+    TouchArea { clicked => { Nav.show-settings(false); } }
+    card := Sheet {
+        width: min(1240px, root.width * 0.94);
+        height: min(900px, root.height * 0.94);
+        radius: 28px * Theme.corner;
+        fill: Theme.low;
+        rise: 18px;
+        TouchArea { }
+        HorizontalLayout {
+            Rectangle {
+                width: root.narrow ? 76px : 256px;
+                background: Theme.lowest;
                 VerticalLayout {
-                    spacing: 6px;
-                    Field {
-                        width: 160px;
-                        placeholder: "Background";
-                        text: Prefs.custom-background;
-                        accepted(v) => { Prefs.set("custom_background", v); }
+                    padding: 12px;
+                    padding-top: 24px;
+                    spacing: 4px;
+                    alignment: start;
+                    if !root.narrow: Text {
+                        height: 44px;
+                        text: "  Settings";
+                        font-size: 26px;
+                        font-weight: 700;
+                        color: Theme.foreground;
+                        vertical-alignment: top;
                     }
-                    Field {
-                        width: 160px;
-                        placeholder: "Surface";
-                        text: Prefs.custom-surface;
-                        accepted(v) => { Prefs.set("custom_surface", v); }
+                    if !root.narrow: Rectangle {
+                        height: 42px;
+                        border-radius: 21px;
+                        background: Theme.raised;
+                        HorizontalLayout {
+                            padding-left: 16px;
+                            padding-right: 12px;
+                            spacing: 10px;
+                            Image { y: (parent.height - self.height) / 2; source: Icons.search; width: 18px; height: 18px; colorize: Theme.muted; }
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                if Prefs.filter == "": Text { x: 0; text: "Search settings"; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
+                                TextInput {
+                                    text <=> Prefs.filter;
+                                    color: Theme.foreground;
+                                    font-size: 14px;
+                                    vertical-alignment: center;
+                                    single-line: true;
+                                    selection-background-color: Theme.accent.transparentize(0.6);
+                                    edited => { Prefs.search(self.text); }
+                                    key-pressed(e) => {
+                                        if (e.text == Key.Escape) {
+                                            if (self.text == "") { Nav.show-settings(false); } else { self.text = ""; Prefs.search(""); }
+                                            return accept;
+                                        }
+                                        reject
+                                    }
+                                }
+                            }
+                        }
                     }
-                    Field {
-                        width: 160px;
-                        placeholder: "Text";
-                        text: Prefs.custom-text;
-                        accepted(v) => { Prefs.set("custom_text", v); }
-                    }
-                }
-            }
-        }
-
-        SettingGroup {
-            title: "Performance";
-            icon: Icons.speed;
-            SettingRow {
-                label: "Reduce motion";
-                note: "Turns off every transition. Nothing moves on its own while idle either way.";
-                Switch {
-                    checked: Prefs.reduced-motion;
-                    toggled => { Prefs.set("reduced_motion", self.checked ? "false" : "true"); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Now playing panel";
-                note: "The cover and lyrics beside the page. Off saves the lyric redraws.";
-                Switch {
-                    checked: Prefs.panel;
-                    toggled => { Prefs.set("panel", self.checked ? "false" : "true"); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Open the full player";
-                note: "Performance mode draws with the CPU in one window and keeps memory low. The full player has the visualiser, karaoke and the other designs.";
-                Button {
-                    text: "Open Rillune";
-                    clicked => { Prefs.set("open_full", ""); }
-                }
-            }
-        }
-
-        SettingGroup {
-            title: "Playback";
-            icon: Icons.audio;
-            SettingRow {
-                label: "Autoplay";
-                note: "Keep playing similar music when the queue runs out.";
-                Switch {
-                    checked: Prefs.autoplay;
-                    toggled => { Prefs.set("autoplay", self.checked ? "false" : "true"); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Even loudness";
-                note: "Brings every song to a similar level.";
-                Switch {
-                    checked: Prefs.normalize;
-                    toggled => { Prefs.set("normalize", self.checked ? "false" : "true"); }
-                }
-            }
-        }
-
-        SettingGroup {
-            title: "Lyrics";
-            icon: Icons.lyrics;
-            SettingRow {
-                label: "Lyrics source";
-                note: "Automatic asks each service in turn and keeps the first with timed lines.";
-                stacked: root.stack;
-                Picker {
-                    choices: Prefs.lyrics-sources;
-                    value: Prefs.lyrics-source;
-                    picked(v) => { Prefs.set("lyrics_source", v); }
-                }
-            }
-        }
-
-        SettingGroup {
-            title: "Sources";
-            icon: Icons.search-library;
-            SettingRow {
-                label: "Search on";
-                note: "Where a search looks besides your own library.";
-                Picker {
-                    choices: Prefs.sources;
-                    value: Prefs.music-source;
-                    picked(v) => { Prefs.set("music_source", v); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Offline";
-                note: "Only your own files and what is already downloaded.";
-                Switch {
-                    checked: Prefs.offline;
-                    toggled => { Prefs.set("offline", self.checked ? "false" : "true"); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Streaming tools";
-                note: Prefs.tools-note;
-            }
-            Divider { }
-            SettingRow {
-                label: "Library";
-                note: Prefs.library-note;
-            }
-        }
-
-        SettingGroup {
-            title: "Desktop";
-            icon: Icons.settings;
-            SettingRow {
-                label: "Global shortcuts";
-                note: Prefs.shortcuts-note;
-                Switch {
-                    checked: Prefs.global-shortcuts;
-                    toggled => { Prefs.set("global_shortcuts", self.checked ? "false" : "true"); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Keep playing in the tray";
-                note: "Closing the window leaves Rillune in the tray. Off, closing ends it.";
-                Switch {
-                    checked: Prefs.keep-in-tray;
-                    toggled => { Prefs.set("keep_in_tray", self.checked ? "false" : "true"); }
-                }
-            }
-        }
-
-        SettingGroup {
-            title: "Last.fm";
-            icon: Icons.history;
-            SettingRow {
-                label: "Account";
-                note: Prefs.lastfm-note;
-                Button {
-                    text: Prefs.lastfm-connected ? "Disconnect" : "Connect";
-                    clicked => { Prefs.set("lastfm_connect", ""); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "API key and shared secret";
-                note: "Press Enter in each to keep it.";
-                VerticalLayout {
-                    spacing: 6px;
-                    Field {
-                        width: 220px;
-                        placeholder: "API key";
-                        text: Prefs.lastfm-key;
-                        accepted(v) => { Prefs.set("lastfm_key", v); }
-                    }
-                    Field {
-                        width: 220px;
-                        placeholder: "Shared secret";
-                        secret: true;
-                        text: Prefs.lastfm-secret;
-                        accepted(v) => { Prefs.set("lastfm_secret", v); }
+                    if !root.narrow: Rectangle { height: 8px; }
+                    for t[i] in [
+                        { label: "Look", icon: Icons.palette }, { label: "Sound", icon: Icons.headphones },
+                        { label: "Music and services", icon: Icons.link }, { label: "Shortcuts", icon: Icons.keyboard },
+                        { label: "About", icon: Icons.info },
+                    ]: Rectangle {
+                        property <bool> on: Prefs.tab == i && !Prefs.filtered;
+                        height: 48px;
+                        border-radius: 14px * Theme.corner;
+                        background: on ? Theme.accent-container : nt.has-hover ? Theme.hover : transparent;
+                        accessible-role: tab;
+                        accessible-label: t.label;
+                        accessible-checked: on;
+                        accessible-action-default => { Prefs.turn(i); }
+                        nt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Prefs.turn(i); }
+                        }
+                        HorizontalLayout {
+                            padding-left: root.narrow ? 16px : 18px;
+                            spacing: 14px;
+                            Image { y: (parent.height - self.height) / 2; source: t.icon; width: 20px; height: 20px; colorize: on ? Theme.on-accent-container : Theme.muted; }
+                            if !root.narrow: Text { text: t.label; font-size: 15px; font-weight: 500; color: on ? Theme.on-accent-container : Theme.muted; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; }
+                        }
                     }
                 }
             }
-            Divider { }
-            SettingRow {
-                label: "Scrobble what plays";
-                Switch {
-                    checked: Prefs.lastfm-scrobble;
-                    toggled => { Prefs.set("lastfm_scrobble", self.checked ? "false" : "true"); }
+            Rectangle {
+                horizontal-stretch: 1;
+                pane := ScrollView {
+                    width: parent.width;
+                    height: parent.height;
+                    content-height: body.preferred-height;
+                    content-width: self.visible-width;
+                    property <int> at: Prefs.tab;
+                    changed at => { self.content-y = 0; }
+                    body := VerticalLayout {
+                        width: pane.visible-width;
+                        padding-left: 32px;
+                        padding-right: 64px;
+                        padding-top: 28px;
+                        padding-bottom: 40px;
+                        spacing: 24px;
+                        alignment: start;
+                        if Prefs.filtered && Prefs.groups.length == 0: Text {
+                            text: "No setting is called that.";
+                            font-size: 15px;
+                            color: Theme.muted;
+                        }
+                        for g in Prefs.groups: Section { g: g; room: pane.visible-width - 96px; }
+                        if Prefs.can-more: HorizontalLayout {
+                            alignment: start;
+                            Button {
+                                ghost: true;
+                                has-icon: true;
+                                icon: Prefs.more ? Icons.chevron-up : Icons.chevron-down;
+                                text: Prefs.more ? "Fewer options" : "More options";
+                                clicked => { Prefs.set("more", ""); }
+                            }
+                        }
+                    }
                 }
             }
         }
-
-        SettingGroup {
-            title: "Discord";
-            icon: Icons.share;
-            SettingRow {
-                label: "Show what's playing";
-                note: Prefs.discord-status;
-                Switch {
-                    checked: Prefs.discord;
-                    toggled => { Prefs.set("discord", self.checked ? "false" : "true"); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Application ID";
-                note: "Your own app from discord.com/developers. Nothing is sent while this is empty.";
-                Field {
-                    placeholder: "Application ID";
-                    text: Prefs.discord-app-id;
-                    accepted(v) => { Prefs.set("discord_app_id", v); }
-                }
-            }
-            Divider { }
-            SettingRow {
-                label: "Show the artist";
-                note: "\"Listening to <artist>\" in the member list instead of \"Listening to Rillune\".";
-                Switch {
-                    checked: Prefs.discord-show-artist;
-                    toggled => { Prefs.set("discord_show_artist", self.checked ? "false" : "true"); }
-                }
-            }
-        }
-
-        Text {
-            text: "Rillune " + Prefs.version + " · performance mode";
-            font-size: 12px;
-            color: Theme.muted.transparentize(0.3);
-            horizontal-alignment: center;
+        IconButton {
+            x: parent.width - self.width - 20px;
+            y: 20px;
+            icon: Icons.close;
+            size: 36px;
+            glyph: 18px;
+            tint: Theme.muted;
+            label: "Close settings";
+            clicked => { Nav.show-settings(false); }
         }
     }
 }

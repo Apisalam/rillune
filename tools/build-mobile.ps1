@@ -26,7 +26,7 @@ try {
     Pop-Location
     if ($code -ne 0) { throw 'The app did not build.' }
     # A package for the release, only when it is signed with the publisher's own key.
-    if (-not $Debug -and $Abi -eq 'arm64-v8a' -and (Test-Path mobile/android/key.properties)) {
+    if (-not $Debug -and $Abi -eq 'arm64-v8a' -and (Test-Path mobile/android/key.properties) -and -not (Select-String -Quiet -Path mobile/android/key.properties -Pattern '^kind=development')) {
         $version = (Select-String -Path 'Cargo.toml' -Pattern '^version = "([^"]+)"' | Select-Object -First 1).Matches[0].Groups[1].Value
         New-Item -ItemType Directory -Force dist | Out-Null
         Copy-Item mobile/build/app/outputs/flutter-apk/app-release.apk "dist/Rillune-$version.apk" -Force

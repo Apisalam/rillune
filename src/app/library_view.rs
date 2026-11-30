@@ -1,5 +1,15 @@
 use super::*;
 
+/// Where a song comes from in the words of the panel's head, and its format.
+fn playing_from(t: &Track) -> (String, String) {
+    if t.title.is_empty() {
+        return Default::default();
+    }
+    let from = if !t.plays_from.is_empty() { &t.plays_from } else { &t.source };
+    let from = if t.is_local() { "Your files" } else { crate::provider::current_source(from) };
+    (from.to_owned(), rillune_core::model::sound_badge(t))
+}
+
 impl PlayerApp {
     /// The page body, wrapped so every view change gets the same soft rise and
     /// fade-in Riff uses when it swaps views. The key changes on each visit, so
@@ -464,28 +474,7 @@ impl PlayerApp {
                 self.viewport_width,
             )))
             .child(self.panel_edge())
-            .child(
-                div()
-                    .absolute()
-                    .top(px(12.))
-                    .left(px(12.))
-                    .right(px(12.))
-                    .flex()
-                    .justify_center()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(crate::theme::RIGHT_PANEL_ACTION_GAP))
-                            .py(px(5.))
-                            .px(px(10.))
-                            .rounded_full()
-                            .bg(self.panel())
-                            .child(self.rp_action("np-lyrics", "lyrics", self.lyrics_panel, cx))
-                            .child(self.rp_action("np-queue", "queue", !self.lyrics_panel, cx))
-                            .child(self.rp_action("close-panel", "close", false, cx)),
-                    ),
-            )
+            .child(self.panel_source(&track))
             .child(
                 div()
                     .flex()
@@ -495,13 +484,10 @@ impl PlayerApp {
                     .flex_shrink_0()
                     .child(self.cover_at(
                         &track,
-                        // `.right-panel.lyrics-empty` grows the cover, because
-                        // the room the lyrics block took has suddenly come free.
-                        if self.lyrics_panel {
-                            crate::theme::RIGHT_PANEL_ART
-                        } else {
-                            crate::theme::RIGHT_PANEL_ART_EMPTY
-                        },
+                        crate::theme::panel_art(
+                            crate::theme::panel_width(self.settings.right_panel_width, self.viewport_width),
+                            self.viewport_height,
+                        ),
                         crate::theme::RIGHT_PANEL_ART_RADIUS,
                         self.panel(),
                         36.,
@@ -557,16 +543,15 @@ impl PlayerApp {
                     .flex()
                     .items_center()
                     .justify_between()
+                    // In a narrow panel the buttons stand under the two words.
+                    .flex_wrap()
+                    .gap(px(6.))
                     .pb(px(8.))
-                    .child(
-                        div()
-                            .text_size(desktop::fs(crate::theme::META))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Lyrics"),
-                    )
+                    .child(self.panel_tabs(cx))
                     .child(
                         div()
                             .flex()
+                            .flex_wrap()
                             .items_center()
                             .gap(px(4.))
                             .when(!self.lyrics.lines.is_empty(), |chips| {
@@ -621,12 +606,7 @@ impl PlayerApp {
                     .items_center()
                     .justify_between()
                     .pb(px(8.))
-                    .child(
-                        div()
-                            .text_size(desktop::fs(crate::theme::META))
-                            .font_weight(FontWeight::BOLD)
-                            .child("Up next"),
-                    ),
+                    .child(self.panel_tabs(cx)),
             );
             let start = self.state.queue.current.map_or(0, |i| i + 1);
             panel = panel.child(
@@ -662,50 +642,71 @@ impl PlayerApp {
         }
         panel.into_any_element()
     }
-    /// The now playing header pill: `.lyrics-action-btn` is a 32 pixel circle
-    /// with a 16 pixel glyph on `surface-container` that lightens to
-    /// `surface-container-high` on hover and turns `primary` while its mode is
-    /// on.
-    pub(super) fn rp_action(
-        &self,
-        id: &'static str,
-        glyph: &'static str,
-        selected: bool,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
+    /// The head of the panel: where the song that plays comes from, and how good it is.
+    fn panel_source(&self, track: &Track) -> AnyElement {
+        let playing = self.state.playing;
+        let (from, sound) = playing_from(track);
         div()
-            .id(id)
-            .flex_none()
-            .size(px(crate::theme::RIGHT_PANEL_ACTION))
+            .absolute()
+            .top(px(16.))
+            .left(px(crate::theme::RIGHT_PANEL_PADDING))
+            .right(px(crate::theme::RIGHT_PANEL_PADDING))
+            .h(px(28.))
             .flex()
             .items_center()
             .justify_center()
-            .rounded_full()
-            .cursor_pointer()
-            .bg(if selected {
-                self.accent()
-            } else {
-                self.panel()
+            .gap(px(8.))
+            .text_size(desktop::fs(13.))
+            .when(!from.is_empty(), |row| {
+                row.child(
+                    div()
+                        .flex_none()
+                        .size(px(8.))
+                        .rounded_full()
+                        .border_1()
+                        .border_color(self.accent())
+                        .when(playing, |dot| dot.bg(self.accent())),
+                )
+                .child(div().min_w_0().truncate().font_weight(FontWeight::SEMIBOLD).child(from))
+                .when(!sound.is_empty(), |row| {
+                    row.child(
+                        div()
+                            .flex_none()
+                            .px(px(8.))
+                            .py(px(2.))
+                            .rounded_full()
+                            .bg(self.accent_container())
+                            .text_color(self.on_accent_container())
+                            .text_size(desktop::fs(11.))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(sound),
+                    )
+                })
             })
-            .text_color(if selected {
-                self.on_accent()
-            } else {
-                self.muted()
-            })
-            .when(!selected, |action| {
-                action.hover(|state| state.bg(self.raised()).text_color(self.foreground()))
-            })
-            .on_click(cx.listener(move |this, _, _, cx| {
-                match id {
-                    // Each button is the way back from the half of the panel it shows.
-                    "np-lyrics" => this.toggle_now_playing("np-lyrics"),
-                    "np-queue" => this.toggle_now_playing("np-queue"),
-                    "close-panel" => this.toggle_now_playing("close"),
-                    _ => {}
-                }
-                cx.notify();
-            }))
-            .child(icon(glyph).size(px(crate::theme::RIGHT_PANEL_ACTION_GLYPH)))
+            .into_any_element()
+    }
+    /// The two halves of the panel as words, the one on show in full ink.
+    fn panel_tabs(&self, cx: &mut Context<Self>) -> AnyElement {
+        let tab = |id: &'static str, label: &'static str, on: bool| {
+            div()
+                .id(id)
+                .flex_none()
+                .cursor_pointer()
+                .text_size(desktop::fs(crate::theme::META))
+                .font_weight(FontWeight::BOLD)
+                .text_color(if on { self.foreground() } else { self.muted().opacity(0.7) })
+                .hover(|d| d.text_color(self.foreground()))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    this.lyrics_panel = id == "np-lyrics";
+                    cx.notify();
+                }))
+        };
+        div()
+            .flex()
+            .gap(px(14.))
+            .child(tab("np-lyrics", "Lyrics", self.lyrics_panel))
+            .child(tab("np-queue", "Up next", !self.lyrics_panel))
             .into_any_element()
     }
     /// `.lyrics-action-btn` when it carries a word: 4 by 10 pixels of padding
@@ -1204,7 +1205,7 @@ impl PlayerApp {
                                 cx.notify();
                             })),
                     )
-                    .child(self.sleep_menu(cx))
+                    .child(self.sleep_button(cx))
                     // Riff drops the volume slider from the right column when the
                     // row runs out of room; the same arithmetic decides it here.
                     .when(
@@ -1430,12 +1431,7 @@ impl PlayerApp {
             sources.push(crate::source::subsonic::SOURCE);
         }
         sources.extend([crate::source::archive::SOURCE, "SoundCloud"]);
-        if crate::source::tidal::signed_in() {
-            sources.push(crate::source::tidal::SOURCE);
-        }
-        if crate::source::spotify::signed_in() {
-            sources.push(crate::source::spotify::SOURCE);
-        }
+        sources.extend(rillune_core::plugin::manager().sources().iter().filter(|i| i.id != "local").map(|i| i.name));
         sources.push("Local");
         for (i, source) in sources.into_iter().enumerate() {
             let chosen = self.source == source;
@@ -1468,6 +1464,10 @@ impl PlayerApp {
                     .on_click(cx.listener(move |this, _, _, cx| {
                         this.source = source.into();
                         this.settings.music_source = source.into();
+                        // Picking a source is what starts it; signing in is for Settings.
+                        if let Some(info) = rillune_core::plugin::manager().named(source) {
+                            this.source_job(info.id, sources_view::SourceJob::Start, cx);
+                        }
                         this.save();
                         this.search_deadline = Some(Instant::now());
                         this.searching = true;

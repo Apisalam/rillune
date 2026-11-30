@@ -17,6 +17,7 @@ class SettingsScreen extends StatefulWidget {
 
 class _SettingsState extends State<SettingsScreen> {
   Map accounts = const {};
+  List<Map> storage = const [];
   Map? update;
   String looked = '';
   double? fetching;
@@ -36,7 +37,12 @@ class _SettingsState extends State<SettingsScreen> {
 
   Future<void> read() async {
     final all = await App.it.act('accounts');
-    if (mounted && all is Map) setState(() => accounts = all);
+    final used = await App.it.act('storage');
+    if (!mounted) return;
+    setState(() {
+      if (all is Map) accounts = all;
+      if (used is List) storage = used.cast<Map>();
+    });
   }
 
   /// A form of a few lines; [send] throws what went wrong.
@@ -111,22 +117,6 @@ class _SettingsState extends State<SettingsScreen> {
         throw 'Last.fm did not hear a yes. Try again.';
       }, note: 'From your own API account at last.fm/api. They stay on this phone.', start: ['${App.it.settings['lastfm_key'] ?? ''}']);
 
-  Future<void> tidal() => form('TIDAL', ['Client ID', 'Client secret'], (f) async {
-        await App.it.ask('set', {
-          'values': {'tidal_client': f[0], 'tidal_secret': f[1]}
-        });
-        App.it.settings['tidal_client'] = f[0];
-        final code = await App.it.ask('tidal') as Map;
-        await App.it.browse('${code['link']}');
-        final every = Duration(seconds: (code['every'] as num).toInt());
-        for (var i = 0; i < 150; i++) {
-          await Future<void>.delayed(every);
-          if (await App.it.ask('tidal_check', {'code': code['code']}) != null) return;
-          if (!mounted) return;
-        }
-        throw 'TIDAL did not hear a yes. Try again.';
-      }, note: 'The client TIDAL issued to you. You sign in on TIDAL\'s own page.', start: ['${App.it.settings['tidal_client'] ?? ''}']);
-
   Future<void> look() async {
     setState(() => looked = 'Looking…');
     try {
@@ -183,7 +173,7 @@ class _SettingsState extends State<SettingsScreen> {
               head('Playing'),
               flag('autoplay', 'Keep playing similar songs'),
               flag('normalize', 'Even loudness'),
-              flag('best_copy', 'Play the best copy', 'Your own files, your server or TIDAL first'),
+              flag('best_copy', 'Play the best copy', 'Your own files or your server first'),
               flag('offline', 'Work offline', 'Only what is already on this phone'),
               go('Sound', 'Equaliser, speed and effects', () => soundSheet(context)),
               head('Music on this phone'),
@@ -195,10 +185,22 @@ class _SettingsState extends State<SettingsScreen> {
               }),
               go('Import a playlist', 'A link or a playlist file', () => Navigator.push(context, page(const ImportScreen()))),
               head('Accounts'),
-              account('Your music server', server == null ? 'Lossless from Navidrome, Jellyfin or any Subsonic server' : '${server['user']} on ${server['server']}', server != null, this.server, 'server_out'),
-              account('TIDAL', accounts['tidal'] == null ? 'With the client TIDAL issued to you' : '${accounts['tidal']}', accounts['tidal'] != null, tidal, 'tidal_out'),
+              account('Your music server', server == null ? 'From Navidrome, Jellyfin or any Subsonic server' : '${server['user']} on ${server['server']}', server != null, this.server, 'server_out'),
               account('Last.fm', fm['user'] == null ? 'Scrobbles what you listen to' : '${fm['user']}${'${fm['note']}'.isEmpty ? '' : '\n${fm['note']}'}', fm['user'] != null, lastfm, 'lastfm_out'),
               if (fm['user'] != null) flag('lastfm_scrobble', 'Scrobble'),
+              head('Storage'),
+              for (final (name, size) in [('Everything that can be cleared', ''), for (final s in storage) ('${s['name']}', '${s['size']}')])
+                ListTile(
+                  title: Text(name, style: titleStyle),
+                  subtitle: size.isEmpty ? null : Text(size, style: subStyle),
+                  trailing: TextButton(
+                      onPressed: () async {
+                        final freed = await App.it.act('clear', {'name': size.isEmpty ? '' : name});
+                        if (freed != null) App.it.say('$freed cleared');
+                        read();
+                      },
+                      child: Text(size.isEmpty ? 'Clear all' : 'Clear')),
+                ),
               head('About'),
               go('Stats', 'What you played most', () => Navigator.push(context, page(const StatsScreen()))),
               flag('auto_update', 'Look for updates', 'Asks GitHub twice a day'),
@@ -208,7 +210,7 @@ class _SettingsState extends State<SettingsScreen> {
                 trailing: update == null ? null : FilledButton(onPressed: fetching != null ? null : fetch, child: Text(update!['file'] == true ? 'Install' : 'Open')),
                 onTap: update == null ? look : null,
               ),
-              ListTile(title: const Text('Rillune', style: titleStyle), subtitle: const Text('By apisalam. Built on Riff by rootscripts.\nOpen-source licences', style: subStyle), onTap: () => showLicensePage(context: context, applicationName: 'Rillune')),
+              ListTile(title: const Text('Rillune', style: titleStyle), subtitle: const Text('A music player by apisalam.\nOpen-source licences', style: subStyle), onTap: () => showLicensePage(context: context, applicationName: 'Rillune')),
             ]),
           );
         },

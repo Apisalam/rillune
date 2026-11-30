@@ -20,8 +20,12 @@ impl PlayerApp {
         } else {
             crate::theme::KARAOKE_COVER_RADIUS
         };
-        let base: Hsla = rgb(crate::theme::KARAOKE_BASE).into();
-        let ink: Hsla = rgb(crate::theme::KARAOKE_FOREGROUND).into();
+        // Light mode has a light surface with dark words; the dark one keeps its own black.
+        let (base, ink): (Hsla, Hsla) = if self.light() {
+            (self.background(), self.foreground())
+        } else {
+            (rgb(crate::theme::KARAOKE_BASE).into(), rgb(crate::theme::KARAOKE_FOREGROUND).into())
+        };
         // Riff keeps five knobs on this surface, and they are its own numbers:
         // the words scaled by --tvk-scale, weighted by --tvk-weight, spaced by
         // --tvk-gap, aligned by data-tvk-align, and held back by whatever the
@@ -261,7 +265,7 @@ impl PlayerApp {
                     !self.lyrics.lines.is_empty(),
                     self.settings.karaoke_visualizer_lyrics,
                 ),
-                |surface| surface.child(self.viz_strip(width, ink)),
+                |surface| surface.child(self.viz_strip(width, if self.light() { self.accent() } else { ink })),
             )
             .child(
                 div()
@@ -350,7 +354,7 @@ impl PlayerApp {
     /// 16, rounded 24, centred 64 pixels below the top edge, its rows 14 apart
     /// and each row a label with its current value above the control.
     fn karaoke_panel(&self, cx: &mut Context<Self>) -> AnyElement {
-        let ink: Hsla = rgb(crate::theme::KARAOKE_FOREGROUND).into();
+        let ink = self.foreground();
         let row = |label: &'static str, value: String, control: AnyElement| {
             div()
                 .flex()
@@ -484,7 +488,7 @@ impl PlayerApp {
         icons: bool,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let ink: Hsla = rgb(crate::theme::KARAOKE_FOREGROUND).into();
+        let ink = self.foreground();
         div()
             .id(group)
             .w_full()

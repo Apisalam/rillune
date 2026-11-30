@@ -145,7 +145,6 @@ pub fn artwork_host(host: &str) -> bool {
             | "i2.sndcdn.com"
             | "i3.sndcdn.com"
             | "i4.sndcdn.com"
-            | "resources.tidal.com"
             | "archive.org"
     )
 }
@@ -182,6 +181,66 @@ pub fn cover_colour(path: &Path) -> Option<u32> {
     Some(((r as u32) << 16) | ((g as u32) << 8) | b as u32)
 }
 
+/// The colour a cover is remembered for: the liveliest hue that takes up a fair part of
+/// it, where `cover_colour` is what all of it comes to. A grey cover has none.
+pub fn cover_vivid(path: &Path) -> Option<u32> {
+    const HUES: usize = 24;
+    let small = small_cover(path);
+    let image = image::open(if small.is_file() { &small } else { path }).ok()?.thumbnail(64, 64).to_rgb8();
+    let mut parts = [[0f64; 4]; HUES];
+    let mut all = 0f64;
+    for pixel in image.pixels() {
+        let [r, g, b] = pixel.0.map(f64::from);
+        let (max, min) = (r.max(g).max(b), r.min(g).min(b));
+        all += 1.;
+        // Hardly a colour, next to black, or burnt out: says nothing of the hue.
+        if max < 40. || max - min < 26. || min > 225. {
+            continue;
+        }
+        let d = max - min;
+        let hue = if max == r { ((g - b) / d).rem_euclid(6.) } else if max == g { (b - r) / d + 2. } else { (r - g) / d + 4. };
+        let weight = (d / max) * (0.35 + max / 255.);
+        let at = ((hue / 6. * HUES as f64) as usize).min(HUES - 1);
+        for (to, from) in parts[at].iter_mut().zip([r * weight, g * weight, b * weight, weight]) {
+            *to += from;
+        }
+    }
+    // A hue and its neighbours are one colour to the eye.
+    let near = |i: usize, k: usize| parts[(i + HUES - 1) % HUES][k] * 0.6 + parts[i][k] + parts[(i + 1) % HUES][k] * 0.6;
+    let best = (0..HUES).max_by(|a, b| near(*a, 3).total_cmp(&near(*b, 3)))?;
+    let weight = near(best, 3);
+    if weight < all * 0.015 {
+        return None;
+    }
+    let [r, g, b] = [0, 1, 2].map(|k| (near(best, k) / weight).clamp(0., 255.) as u32);
+    Some((r << 16) | (g << 8) | b)
+}
+
+/// The client every cover is fetched with, so connections are kept and used again.
+fn artwork_client() -> &'static reqwest::blocking::Client {
+    static CLIENT: std::sync::OnceLock<reqwest::blocking::Client> = std::sync::OnceLock::new();
+    CLIENT.get_or_init(|| {
+        crate::source::http::builder()
+            .timeout(Duration::from_secs(8))
+            .pool_idle_timeout(Duration::from_secs(60))
+            .pool_max_idle_per_host(6)
+            // The Internet Archive answers from whichever of its own machines has the
+            // picture. Nobody else is followed anywhere.
+            .redirect(reqwest::redirect::Policy::custom(|next| {
+                let own = |u: &url::Url| u.scheme() == "https" && u.host_str().is_some_and(|h| h == "archive.org" || h.ends_with(".archive.org"));
+                if next.previous().len() < 4 && own(next.url()) && next.previous().iter().all(own) { next.follow() } else { next.stop() }
+            }))
+            .build()
+            .unwrap_or_else(|_| reqwest::blocking::Client::new())
+    })
+}
+
+/// The cover of a song that is on the disk already.
+pub fn kept_thumbnail(track: &Track, dir: &Path) -> Option<PathBuf> {
+    let digest = model::digest(track.id.as_bytes());
+    ["jpg", "png"].into_iter().map(|kind| dir.join(format!("{digest}.{kind}"))).find(|p| p.is_file())
+}
+
 pub fn thumbnail(track: &Track, dir: &Path, ticket: &Ticket) -> Result<Option<PathBuf>> {
     if let Some(path) = &track.cover
         && path.is_file()
@@ -215,15 +274,7 @@ pub fn thumbnail(track: &Track, dir: &Path, ticket: &Ticket) -> Result<Option<Pa
     let bytes = if server {
         crate::source::subsonic::cover(&track.thumbnail)?
     } else {
-        let client = crate::source::http::builder()
-            .timeout(Duration::from_secs(8))
-            // The Internet Archive answers from whichever of its own machines has the
-            // picture. Nobody else is followed anywhere.
-            .redirect(reqwest::redirect::Policy::custom(|next| {
-                let own = |u: &url::Url| u.scheme() == "https" && u.host_str().is_some_and(|h| h == "archive.org" || h.ends_with(".archive.org"));
-                if next.previous().len() < 4 && own(next.url()) && next.previous().iter().all(own) { next.follow() } else { next.stop() }
-            }))
-            .build()?;
+        let client = artwork_client();
         let response = client.get(url).send()?.error_for_status()?;
         let mut bytes = Vec::new();
         response.take(4 * 1024 * 1024 + 1).read_to_end(&mut bytes)?;
@@ -239,12 +290,16 @@ pub fn thumbnail(track: &Track, dir: &Path, ticket: &Ticket) -> Result<Option<Pa
     limits.max_image_height = Some(4096);
     reader.limits(limits);
     save_cover(&reader.decode()?, &path)?;
-    trim_artifacts(
-        dir,
-        &["jpg", "png"],
-        COVER_BUDGET,
-        &[path.clone(), small_cover(&path)],
-    );
+    // Counting the whole folder takes longer than fetching a cover: now and then is enough.
+    static SAVED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    if SAVED.fetch_add(1, std::sync::atomic::Ordering::Relaxed) % 64 == 0 {
+        trim_artifacts(
+            dir,
+            &["jpg", "png"],
+            COVER_BUDGET,
+            &[path.clone(), small_cover(&path)],
+        );
+    }
     Ok(Some(path))
 }
 /// Save a picture twice: once at the size the panel asks for, once at the size a row
@@ -308,4 +363,45 @@ pub fn trim_artifacts(dir: &Path, extensions: &[&str], budget: u64, keep: &[Path
             total = total.saturating_sub(size)
         }
     }
+}
+
+#[cfg(test)]
+mod colour_tests {
+    use super::*;
+
+    #[test]
+    fn a_cover_is_remembered_for_its_liveliest_colour() {
+        let dir = std::env::temp_dir().join(format!("rillune-vivid-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let save = |name: &str, f: &dyn Fn(u32, u32) -> [u8; 3]| {
+            let path = dir.join(name);
+            image::RgbImage::from_fn(96, 96, |x, y| image::Rgb(f(x, y))).save(&path).unwrap();
+            path
+        };
+        // Mostly grey, a fifth of it red: red.
+        let red = cover_vivid(&save("r.png", &|x, _| if x < 20 { [200, 30, 40] } else { [120, 120, 122] })).unwrap();
+        assert!(red >> 16 > 120 && (red >> 8) & 0xff < 90, "{red:06x}");
+        // Red and green in equal parts come to a brown nobody sees in it.
+        let both = cover_vivid(&save("b.png", &|x, _| if x < 50 { [210, 40, 40] } else { [40, 160, 60] })).unwrap();
+        assert!((both >> 16).abs_diff((both >> 8) & 0xff) > 60, "{both:06x}");
+        assert!(cover_vivid(&save("g.png", &|x, y| [(x + y) as u8; 3])).is_none());
+        let _ = std::fs::remove_dir_all(dir);
+    }
+}
+
+/// The country this computer is set to, in two letters, or nothing.
+pub fn country() -> String {
+    #[cfg(windows)]
+    let found = {
+        let mut name = [0u16; 16];
+        let n = unsafe { windows_sys::Win32::Globalization::GetUserDefaultGeoName(name.as_mut_ptr(), name.len() as i32) };
+        String::from_utf16_lossy(&name[..(n.max(1) as usize - 1).min(name.len())])
+    };
+    #[cfg(not(windows))]
+    let found = ["LC_ALL", "LANG"]
+        .iter()
+        .filter_map(|v| std::env::var(v).ok())
+        .find_map(|v| v.split('.').next().and_then(|l| l.split_once('_')).map(|(_, c)| c.to_owned()))
+        .unwrap_or_default();
+    if found.len() == 2 && found.bytes().all(|b| b.is_ascii_uppercase()) { found } else { String::new() }
 }

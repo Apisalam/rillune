@@ -296,6 +296,7 @@ impl Render for VizLayer {
             });
         }
         let meter = target.meter.map(|m| {
+            let ink = target.ink.unwrap_or(gpui::white());
             let peak = self.bars.iter().copied().fold(0., f32::max).clamp(0., 1.);
             let mean = (self.bars.iter().sum::<f32>() / count).clamp(0., 1.);
             self.held = if peak >= self.held { peak } else { (self.held - 0.012).max(peak) };
@@ -313,7 +314,7 @@ impl Render for VizLayer {
                     .w(px(width))
                     .h(px(6.))
                     .rounded(px(1.))
-                    .bg(gpui::white().opacity(0.08))
+                    .bg(ink.opacity(0.15))
                     .child(div().absolute().left_0().top_0().h_full().w(px(width * level)).rounded(px(1.)).bg(colour))
                     .when_some(held, |bar, held| {
                         bar.child(
@@ -323,7 +324,7 @@ impl Render for VizLayer {
                                 .left(px((width * held - 2.).max(0.)))
                                 .w(px(2.))
                                 .h_full()
-                                .bg(gpui::white().opacity(0.85)),
+                                .bg(ink.opacity(0.85)),
                         )
                     })
             };

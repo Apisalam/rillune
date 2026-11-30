@@ -1,0 +1,510 @@
+// The Sound Lab and the sleep timer, after their board: the equaliser as a curve to pull
+// at over what plays, the speed as a dial, every effect with the frequencies it works on.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Sound, Sleep, PresetCard } from "state.slint";
+import { Bar, Button, IconButton, Switch, Field, Sheet, Scrim } from "widgets.slint";
+
+// Two words, one of them chosen.
+component Either inherits Rectangle {
+    in property <string> left;
+    in property <string> right;
+    in property <bool> is-right;
+    callback picked(bool);
+    height: 38px;
+    width: row.preferred-width + 6px;
+    border-radius: 12px * Theme.corner;
+    background: Theme.lowest;
+    row := HorizontalLayout {
+        padding: 3px;
+        spacing: 2px;
+        for w[i] in [root.left, root.right]: Rectangle {
+            property <bool> on: (i == 1) == root.is-right;
+            width: t.preferred-width + 32px;
+            border-radius: 9px * Theme.corner;
+            background: on ? Theme.accent-container : ta.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: w;
+            accessible-checked: on;
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { root.picked(i == 1); }
+            }
+            t := Text { text: w; font-size: 13px; font-weight: on ? 600 : 500; color: on ? Theme.on-accent-container : Theme.muted; }
+        }
+    }
+}
+
+component Card inherits Rectangle {
+    in property <PresetCard> p;
+    callback clicked;
+    callback removed;
+    callback renamed;
+    width: 112px;
+    height: 74px;
+    border-radius: 12px * Theme.corner;
+    background: p.on ? Theme.accent-container : ta.has-hover ? Theme.highest : Theme.raised;
+    accessible-role: button;
+    accessible-label: p.name;
+    accessible-checked: p.on;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+        double-clicked => { if (root.p.own) { root.renamed(); } }
+    }
+    Image { x: 12px; y: 8px; width: 88px; height: 32px; source: root.p.curve; image-fit: fill; }
+    Text {
+        x: 12px;
+        y: 46px;
+        width: parent.width - 20px;
+        text: root.p.name;
+        font-size: 13px;
+        font-weight: 600;
+        color: root.p.on ? Theme.on-accent-container : Theme.muted;
+        overflow: elide;
+    }
+    if root.p.own && (ta.has-hover || rt.has-hover): Rectangle { }
+    rt := TouchArea {
+        x: parent.width - 24px;
+        y: 2px;
+        width: 22px;
+        height: 22px;
+        enabled: root.p.own;
+        mouse-cursor: pointer;
+        clicked => { root.removed(); }
+    }
+    if root.p.own && (ta.has-hover || rt.has-hover): Image {
+        x: parent.width - 19px;
+        y: 7px;
+        width: 12px;
+        height: 12px;
+        source: Icons.close;
+        colorize: rt.has-hover ? Theme.foreground : Theme.muted;
+    }
+}
+
+// The equaliser's stage: what plays behind, the curve over it, and ten points to pull.
+component Stage inherits Rectangle {
+    property <int> held: -1;
+    function level(gain: float) -> length { return root.height * (0.5 - gain / 27); }
+    function band(x: length) -> int { return clamp(floor(x / root.width * 10), 0, 9); }
+    function gain-at(y: length) -> float {
+        return clamp((0.5 - y / root.height) * 27, -12, 12);
+    }
+    function place(hz: float) -> float { return clamp((log(max(hz, 1) / 31.25, 2) + 0.5) / 10, 0, 1); }
+    for b[i] in Sound.bars: Rectangle {
+        x: i * root.width / 48 + 1px;
+        width: root.width / 48 - 2px;
+        height: root.height * 0.9 * b;
+        y: root.height - self.height;
+        border-radius: 2px;
+        background: Theme.accent.transparentize(0.84);
+    }
+    for g in [12, 6, 0, -6, -12]: Rectangle {
+        y: level(g);
+        height: 1px;
+        background: Theme.border.transparentize(g == 0 ? 0.4 : 0.75);
+        Text { x: parent.width - self.width; y: -16px; text: (g > 0 ? "+" : "") + g; font-size: 10px; color: Theme.outline; }
+    }
+    // Where the effect under the pointer works.
+    if Sound.lit >= 0: Rectangle {
+        x: place(Sound.lit-low) * root.width;
+        width: max(2px, (place(Sound.lit-high) - place(Sound.lit-low)) * root.width);
+        background: Theme.accent.transparentize(0.88);
+    }
+    Image { width: 100%; height: 100%; source: Sound.curve; image-fit: fill; }
+    for gain[i] in Sound.eq: Rectangle {
+        property <length> r: root.held == i ? 9px : 7px;
+        x: (i + 0.5) * root.width / 10 - self.r;
+        y: level(gain) - self.r;
+        width: self.r * 2;
+        height: self.r * 2;
+        border-radius: self.r;
+        border-width: 3px;
+        border-color: Theme.accent;
+        background: Theme.low;
+    }
+    ta := TouchArea {
+        mouse-cursor: ns-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                root.held = band(self.mouse-x);
+                Sound.set("eq" + root.held, gain-at(self.mouse-y));
+            }
+            if (e.kind == PointerEventKind.up) { root.held = -1; Sound.keep(); }
+        }
+        moved => { if (self.pressed && root.held >= 0) { Sound.set("eq" + root.held, gain-at(self.mouse-y)); } }
+        double-clicked => { Sound.set("eq" + band(self.mouse-x), 0); Sound.keep(); }
+        scroll-event(e) => {
+            Sound.set("eq" + band(self.mouse-x), Sound.eq[band(self.mouse-x)] + (e.delta-y > 0 ? 0.5 : -0.5));
+            Sound.keep();
+            return accept;
+        }
+    }
+}
+
+component Dial inherits Rectangle {
+    property <float> from: 1;
+    property <length> x0;
+    property <length> y0;
+    width: 200px;
+    height: 200px;
+    Image { width: 100%; height: 100%; source: Sound.dial; }
+    VerticalLayout {
+        alignment: center;
+        Text { text: round(Sound.speed * 100) / 100 + "×"; font-size: 30px; font-weight: 700; color: Theme.foreground; horizontal-alignment: center; }
+        Text { text: Sound.speed-note; font-size: 12.5px; color: Theme.muted; horizontal-alignment: center; }
+    }
+    ta := TouchArea {
+        mouse-cursor: ns-resize;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.from = Sound.speed; root.x0 = self.mouse-x; root.y0 = self.mouse-y; }
+            if (e.kind == PointerEventKind.up) { Sound.keep(); }
+        }
+        // Up or to the right is faster, like turning a knob up.
+        moved => { if (self.pressed) { Sound.set("speed", root.from * pow(2, ((self.mouse-x - root.x0) - (self.mouse-y - root.y0)) / 160px)); } }
+        double-clicked => { Sound.set("speed", 1); Sound.keep(); }
+        scroll-event(e) => {
+            Sound.set("speed", Sound.speed + (e.delta-y > 0 ? 1 : -1) * (abs(Sound.speed - 1) < 0.005 ? 0.02 : 0.01));
+            Sound.keep();
+            return accept;
+        }
+    }
+}
+
+// The frequencies an effect works on: a strip of hearing with an end to pull at either side.
+component Range inherits VerticalLayout {
+    in property <int> which;
+    in property <float> low;
+    in property <float> high;
+    function hz(x: float) -> float { return 20 * pow(1000, clamp(x, 0, 1)); }
+    function at(v: float) -> float { return clamp(log(max(v, 20) / 20, 1000), 0, 1); }
+    function said(v: float) -> string { return v >= 1000 ? round(v / 100) / 10 + " kHz" : round(v) + " Hz"; }
+    property <bool> all: low <= 21 && high >= 19900;
+    property <bool> over: ta.has-hover || ta.pressed;
+    changed over => {
+        if (root.over && !root.all) { Sound.lit = root.which; Sound.lit-low = root.low; Sound.lit-high = root.high; }
+        else if (Sound.lit == root.which) { Sound.lit = -1; }
+    }
+    changed low => { if (Sound.lit == root.which || root.over) { Sound.lit = root.all ? -1 : root.which; Sound.lit-low = root.low; Sound.lit-high = root.high; } }
+    changed high => { if (Sound.lit == root.which || root.over) { Sound.lit = root.all ? -1 : root.which; Sound.lit-low = root.low; Sound.lit-high = root.high; } }
+    spacing: 4px;
+    Rectangle {
+        height: 18px;
+        Rectangle { y: 7px; height: 4px; border-radius: 2px; background: Theme.highest; }
+        Rectangle {
+            x: at(root.low) * parent.width;
+            width: max(2px, (at(root.high) - at(root.low)) * parent.width);
+            y: 7px;
+            height: 4px;
+            border-radius: 2px;
+            background: root.all ? Theme.outline.transparentize(0.5) : Theme.accent.transparentize(0.25);
+        }
+        for v in [root.low, root.high]: Rectangle {
+            x: clamp(at(v) * parent.width - 4px, 0px, parent.width - 8px);
+            y: 2px;
+            width: 8px;
+            height: 14px;
+            border-radius: 4px;
+            background: root.all ? Theme.outline : Theme.foreground;
+        }
+        ta := TouchArea {
+            property <bool> upper;
+            mouse-cursor: ew-resize;
+            function pull(x: float) {
+                if (self.upper) { Sound.set-range(root.which, root.low, hz(x)); } else { Sound.set-range(root.which, hz(x), root.high); }
+            }
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.down) {
+                    self.upper = abs(self.mouse-x / self.width - at(root.high)) < abs(self.mouse-x / self.width - at(root.low));
+                    self.pull(self.mouse-x / self.width);
+                }
+                if (e.kind == PointerEventKind.up) { Sound.keep(); }
+            }
+            moved => { if (self.pressed) { self.pull(self.mouse-x / self.width); } }
+            double-clicked => { Sound.set-range(root.which, 20, 20000); Sound.keep(); }
+        }
+    }
+    HorizontalLayout {
+        spacing: 4px;
+        Text {
+            text: root.all ? "All frequencies" : said(root.low) + " – " + said(root.high);
+            font-size: 11.5px;
+            color: root.all ? Theme.outline : Theme.lit;
+            vertical-alignment: center;
+            horizontal-stretch: 1;
+        }
+        for r in [{ name: "All", low: 20, high: 20000 }, { name: "Bass", low: 20, high: 250 }, { name: "Mids", low: 250, high: 4000 }, { name: "Highs", low: 4000, high: 20000 }]: Rectangle {
+            property <bool> on: abs(root.low - r.low) < 2 && abs(root.high - r.high) < 20;
+            width: t.preferred-width + 14px;
+            height: 22px;
+            border-radius: 11px;
+            background: on ? Theme.accent-container : ct.has-hover ? Theme.hover : transparent;
+            accessible-role: button;
+            accessible-label: r.name;
+            accessible-checked: on;
+            ct := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { Sound.set-range(root.which, r.low, r.high); Sound.keep(); }
+            }
+            t := Text { text: r.name; font-size: 11.5px; font-weight: 500; color: on ? Theme.on-accent-container : Theme.muted; }
+        }
+    }
+}
+
+component Knob inherits VerticalLayout {
+    in property <string> label;
+    in property <string> shown;
+    in property <string> key;
+    in property <float> low;
+    in property <float> high: 1;
+    in property <float> value;
+    in property <int> ranged: -1;
+    horizontal-stretch: 1;
+    preferred-width: 0px;
+    min-width: 0px;
+    alignment: start;
+    spacing: 4px;
+    HorizontalLayout {
+        Text { text: root.label; font-size: 14px; font-weight: 500; color: Theme.foreground; horizontal-stretch: 1; }
+        Text { text: root.shown; font-size: 13px; color: Theme.muted; }
+    }
+    Bar {
+        always-knob: true;
+        fill: Theme.accent;
+        value: (root.value - root.low) / (root.high - root.low);
+        moved(v) => { Sound.set(root.key, root.low + v * (root.high - root.low)); }
+        released(v) => {
+            Sound.set(root.key, root.low + v * (root.high - root.low));
+            Sound.keep();
+        }
+    }
+    if root.ranged >= 0: Range { which: root.ranged; low: Sound.ranges[root.ranged * 2]; high: Sound.ranges[root.ranged * 2 + 1]; }
+}
+
+export component SoundLayer inherits Rectangle {
+    Scrim { }
+    function percent(v: float) -> string { return v < 0.005 ? "Off" : round(v * 100) + "%"; }
+    TouchArea { clicked => { Sound.shown = false; } }
+    Sheet {
+        width: min(980px, root.width - 48px);
+        height: min(body.preferred-height, root.height - 32px);
+        fill: Theme.low;
+        TouchArea { }
+        Flickable {
+            content-height: body.preferred-height;
+            content-width: self.width;
+            body := VerticalLayout {
+                width: parent.width;
+                padding-left: 32px;
+                padding-right: 32px;
+                padding-top: 24px;
+                padding-bottom: 28px;
+                spacing: 20px;
+                HorizontalLayout {
+                    spacing: 12px;
+                    height: 40px;
+                    Text { text: "Sound Lab"; font-size: 22px; font-weight: 700; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                    Button { y: (parent.height - self.height) / 2; height: 36px; ghost: true; text: "Reset"; clicked => { Sound.reset(); } }
+                    Either {
+                        y: (parent.height - self.height) / 2;
+                        left: "Without";
+                        right: "With";
+                        is-right: !Sound.without;
+                        picked(with) => { Sound.compare(!with); }
+                    }
+                    IconButton { y: (parent.height - self.height) / 2; icon: Icons.close; size: 36px; glyph: 18px; tint: Theme.muted; label: "Close the Sound Lab"; clicked => { Sound.shown = false; } }
+                }
+                Rectangle {
+                    property <int> per: max(1, floor((self.width + 64px) / 120px));
+                    property <int> count: Sound.cards.length + 1;
+                    height: ceil(self.count / self.per) * 84px - 10px;
+                    for p[i] in Sound.cards: Card {
+                        x: mod(i, parent.per) * 120px;
+                        y: floor(i / parent.per) * 84px;
+                        p: p;
+                        clicked => { Sound.use-preset(i); }
+                        removed => { Sound.remove-preset(i); }
+                        renamed => { Sound.naming = p.name; }
+                    }
+                    Rectangle {
+                        x: mod(Sound.cards.length, parent.per) * 120px;
+                        y: floor(Sound.cards.length / parent.per) * 84px;
+                        width: 56px;
+                        height: 74px;
+                        border-radius: 12px * Theme.corner;
+                        background: nt.has-hover ? Theme.highest : Theme.raised;
+                        accessible-role: button;
+                        accessible-label: "Keep this sound as a preset";
+                        nt := TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Sound.save-preset(); }
+                        }
+                        Image { source: Icons.add; width: 20px; height: 20px; colorize: Theme.muted; }
+                    }
+                }
+                if Sound.naming != "": HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    Text { text: "Name"; font-size: 13.5px; color: Theme.muted; vertical-alignment: center; }
+                    name := Field { width: 260px; height: 38px; text: Sound.naming; }
+                    Button { height: 38px; primary: true; text: "Save"; clicked => { Sound.rename(name.text); } }
+                }
+                HorizontalLayout {
+                    spacing: 24px;
+                    Rectangle {
+                        horizontal-stretch: 1;
+                        height: 290px;
+                        border-radius: 16px * Theme.corner;
+                        background: Theme.panel;
+                        Stage { x: 16px; y: 18px; width: parent.width - 32px; height: parent.height - 52px; }
+                        for b[i] in ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"]: Text {
+                            x: 16px + (i + 0.5) * (parent.width - 32px) / 10 - self.width / 2;
+                            y: parent.height - 26px;
+                            text: b;
+                            font-size: 11px;
+                            color: Theme.muted;
+                        }
+                    }
+                    Rectangle {
+                        width: 236px;
+                        height: 290px;
+                        border-radius: 16px * Theme.corner;
+                        background: Theme.panel;
+                        VerticalLayout {
+                            padding: 14px;
+                            spacing: 4px;
+                            alignment: space-between;
+                            Text { text: Sound.link ? "Speed (pitch)" : "Speed"; font-size: 14px; font-weight: 600; color: Theme.foreground; horizontal-alignment: center; }
+                            HorizontalLayout { alignment: center; Dial { } }
+                            HorizontalLayout {
+                                height: 32px;
+                                Text { text: "Pitch separately"; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                                Switch {
+                                    checked: !Sound.link;
+                                    toggled => { Sound.set("link", Sound.link ? 0 : 1); Sound.keep(); }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !Sound.link: Knob { label: "Pitch"; key: "pitch"; low: -12; high: 12; value: Sound.pitch; shown: (Sound.pitch > 0 ? "+" : "") + round(Sound.pitch * 10) / 10 + " st"; }
+                HorizontalLayout {
+                    spacing: 32px;
+                    Knob { width: (body.width - 128px) / 3; label: "Reverb"; key: "reverb"; value: Sound.reverb; shown: percent(Sound.reverb); ranged: 1; }
+                    Knob { width: (body.width - 128px) / 3; label: "Echo"; key: "echo"; value: Sound.echo; shown: percent(Sound.echo); ranged: 0; }
+                    Knob { width: (body.width - 128px) / 3; label: "Drive"; key: "distortion"; value: Sound.distortion; shown: percent(Sound.distortion); ranged: 2; }
+                }
+                HorizontalLayout {
+                    spacing: 32px;
+                    Knob { width: (body.width - 128px) / 3; label: "Preamp"; key: "preamp"; low: -12; high: 12; value: Sound.preamp; shown: (Sound.preamp > 0 ? "+" : "") + round(Sound.preamp) + " dB"; }
+                    Knob { width: (body.width - 128px) / 3; label: "Crossfade"; key: "crossfade"; high: 12; value: Sound.crossfade; shown: Sound.crossfade < 0.5 ? "Off" : round(Sound.crossfade) + " s"; }
+                    HorizontalLayout {
+                        width: (body.width - 128px) / 3;
+                        Text { text: "Even loudness"; font-size: 14px; font-weight: 500; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                        Switch {
+                            y: (parent.height - self.height) / 2;
+                            checked: Sound.even;
+                            toggled => { Sound.set("normalize", Sound.even ? 0 : 1); Sound.keep(); }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component SleepChip inherits Rectangle {
+    in property <string> text;
+    in property <bool> on;
+    callback clicked;
+    height: 36px;
+    min-width: t.preferred-width + 28px;
+    border-radius: 18px;
+    background: on ? Theme.accent-container : ta.has-hover ? Theme.highest : Theme.raised;
+    accessible-role: button;
+    accessible-label: text;
+    accessible-checked: on;
+    accessible-action-default => { clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    t := Text { text: root.text; font-size: 13.5px; font-weight: 600; color: root.on ? Theme.on-accent-container : Theme.foreground; }
+}
+
+// The sleep timer's own card, over the button that opens it.
+export component SleepLayer inherits Rectangle {
+    TouchArea { clicked => { Sleep.shown = false; } }
+    Sheet {
+        x: root.width - self.width - 16px;
+        y: root.height - self.height - 96px;
+        width: 340px;
+        height: body.preferred-height;
+        TouchArea { }
+        body := VerticalLayout {
+            padding: 22px;
+            spacing: 16px;
+            HorizontalLayout {
+                height: 32px;
+                Text { text: "Sleep timer"; font-size: 17px; font-weight: 700; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                if Sleep.on: Button { height: 32px; ghost: true; text: "Turn off"; clicked => { Sleep.set("off"); } }
+            }
+            HorizontalLayout {
+                alignment: center;
+                Rectangle {
+                    width: 200px;
+                    height: 200px;
+                    Image { width: 100%; height: 100%; source: Sleep.ring; }
+                    VerticalLayout {
+                        alignment: center;
+                        Text { text: Sleep.big; font-size: 36px; font-weight: 700; color: Theme.foreground; horizontal-alignment: center; }
+                        Text { text: Sleep.small; font-size: 12.5px; color: Theme.muted; horizontal-alignment: center; }
+                    }
+                }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                for m in ["15", "30", "45", "60", "90"]: SleepChip { text: m; on: Sleep.choice == m; clicked => { Sleep.set(m); } }
+            }
+            HorizontalLayout {
+                alignment: center;
+                spacing: 6px;
+                SleepChip { text: "−5 min"; clicked => { Sleep.set("minus"); } }
+                SleepChip { text: "+5 min"; clicked => { Sleep.set("plus"); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                SleepChip { horizontal-stretch: 1; text: "End of song"; on: Sleep.choice == "end"; clicked => { Sleep.set("end"); } }
+                SleepChip { horizontal-stretch: 1; text: "End of queue"; on: Sleep.choice == "queue"; clicked => { Sleep.set("queue"); } }
+            }
+            HorizontalLayout {
+                height: 34px;
+                Text { text: "Fade out over"; font-size: 13.5px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                Rectangle {
+                    width: fades.preferred-width;
+                    border-radius: 12px * Theme.corner;
+                    background: Theme.lowest;
+                    fades := HorizontalLayout {
+                        padding: 3px;
+                        spacing: 2px;
+                        for f in [{ label: "10 s", seconds: 10 }, { label: "1 min", seconds: 60 }, { label: "5 min", seconds: 300 }]: Rectangle {
+                            property <bool> on: abs(Sleep.fade - f.seconds) < 1;
+                            width: ft.preferred-width + 20px;
+                            border-radius: 9px * Theme.corner;
+                            background: on ? Theme.accent-container : fa.has-hover ? Theme.hover : transparent;
+                            fa := TouchArea {
+                                mouse-cursor: pointer;
+                                clicked => { Sleep.set-fade(f.seconds); }
+                            }
+                            ft := Text { text: f.label; font-size: 12.5px; font-weight: 500; color: on ? Theme.on-accent-container : Theme.muted; }
+                        }
+                    }
+                }
+            }
+        }
+    }
+}

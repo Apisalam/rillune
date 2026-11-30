@@ -1,6 +1,6 @@
 # Builds what Windows cannot: the Linux packages and the macOS disk image. Runs when a
-# release is published and attaches them to it; started by hand, it only keeps them as
-# artifacts of the run.
+# release is published and attaches what it does not have yet; started by hand, it only
+# keeps them as artifacts of the run.
 name: Release
 
 on:
@@ -46,7 +46,12 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/*.deb* dist/*.AppImage* --clobber
+        run: |
+          # A file that is there already was tried by hand and stays.
+          there=" $(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(" ")') "
+          for f in dist/*.deb* dist/*.AppImage*; do
+            case "$there" in *" $(basename "$f") "*) ;; *) gh release upload "$TAG" "$f" ;; esac
+          done
 
   macos:
     runs-on: macos-latest
@@ -74,4 +79,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
           TAG: ${{ github.event.release.tag_name }}
-        run: gh release upload "$TAG" dist/*.dmg* --clobber
+        run: |
+          # A file that is there already was tried by hand and stays.
+          there=" $(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(" ")') "
+          for f in dist/*.dmg*; do
+            case "$there" in *" $(basename "$f") "*) ;; *) gh release upload "$TAG" "$f" ;; esac
+          done

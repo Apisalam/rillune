@@ -53,6 +53,10 @@ impl Config {
 }
 
 /// Discord application IDs are snowflakes: a long run of digits.
+/// Rillune's own application at Discord: what its name and picture are shown from. A
+/// public number, and not the listener's to fill in.
+pub const APP_ID: &str = "1575972103532847265";
+
 pub fn valid_id(id: &str) -> bool {
     let id = id.trim();
     (15..=22).contains(&id.len()) && id.bytes().all(|b| b.is_ascii_digit())

@@ -26,6 +26,48 @@ enum Paint {
 
 /// `(name, paint, stroke width, inner markup)` in Riff's 24×24 viewBox.
 const ICONS: &[(&str, Paint, &str, &str)] = &[
+    (
+        "lock",
+        Paint::Line,
+        "2",
+        r#"<rect x="5" y="11" width="14" height="9.5" rx="2.5"/><path d="M8 11V8a4 4 0 0 1 8 0v3"/>"#,
+    ),
+    (
+        "devices",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="5" width="12" height="10" rx="2"/><path d="M6 19h6"/><rect x="15.5" y="9" width="5.5" height="10.5" rx="1.6"/><circle cx="18.2" cy="15.6" r="1.1"/>"#,
+    ),
+    (
+        "computer",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="4.5" width="18" height="12" rx="2"/><path d="M8.5 20h7M12 16.5V20"/>"#,
+    ),
+    (
+        "bluetooth",
+        Paint::Line,
+        "2",
+        r#"<path d="m7 7.5 10 9-5 4.5V3l5 4.5-10 9"/>"#,
+    ),
+    (
+        "tv",
+        Paint::Line,
+        "2",
+        r#"<rect x="3" y="5" width="18" height="12" rx="2"/><path d="M8 20.5h8"/>"#,
+    ),
+    (
+        "speaker",
+        Paint::Line,
+        "2",
+        r#"<rect x="6" y="3" width="12" height="18" rx="2.5"/><circle cx="12" cy="14.5" r="3.2"/><circle cx="12" cy="7.2" r="1"/>"#,
+    ),
+    (
+        "server",
+        Paint::Line,
+        "2",
+        r#"<rect x="3.5" y="4" width="17" height="7" rx="2"/><rect x="3.5" y="13" width="17" height="7" rx="2"/><path d="M7.5 7.5h.01M7.5 16.5h.01M11 7.5h.01M11 16.5h.01"/>"#,
+    ),
     // Rillune's own additions, drawn on the same 24 grid with the same stroke.
     (
         "pin",
@@ -458,12 +500,11 @@ const ICONS: &[(&str, Paint, &str, &str)] = &[
         r#"<polygon points="11 5 6 9 2 9 2 15 6 15 11 19 11 5"/><path d="M15.54 8.46a5 5 0 0 1 0 7.07"/><path d="M19.07 4.93a10 10 0 0 1 0 14.14"/>"#,
     ),
     (
-        // Rillune's own mark, the app icon in one colour: a crescent cut from a
-        // record above a small stream.
+        // Rillune's own mark: a moon bitten to a crescent, its foot cut off by a stream.
         "brand",
         Paint::Solid,
         "2",
-        r##"<path fill-rule="evenodd" d="M11.3 2.9a6.96 6.96 0 1 0 6.3 9.9 5.9 5.9 0 1 1-6.3-9.9Z"/><path d="M5.3 20.1c1.1-.9 2.1-.9 3.2 0s2.1.9 3.2 0 2.1-.9 3.2 0 2.1.9 3.2 0" fill="none" stroke="#ffffff" stroke-width="1.7" stroke-linecap="round"/>"##,
+        r##"<mask id="rill"><rect width="24" height="24" fill="#000"/><circle cx="12" cy="12" r="10.2" fill="#fff"/><circle cx="17" cy="7.6" r="7.7" fill="#000"/><path d="M-2 17.2C2 13.6 4.8 13.9 8.2 16.2S14.4 18.9 18 16.3 22.5 13.6 26 15.4" fill="none" stroke="#000" stroke-width="2"/></mask><rect width="24" height="24" mask="url(#rill)"/>"##,
     ),
     (
         // The speaker with its waves crossed out, for a muted player.

@@ -27,6 +27,8 @@ enum Mode {
     Off,
     Until { ends: Instant, minutes: u32 },
     EndOfTrack { track: String, left: f64 },
+    /// When the last song of the queue ends.
+    EndOfQueue,
 }
 
 /// What the app should do with the sound after a step.
@@ -53,11 +55,15 @@ impl Step {
 #[derive(Clone, Debug, PartialEq)]
 pub struct SleepTimer {
     mode: Mode,
+    /// How long the sound takes to fade out, in seconds.
+    fade: f64,
+    /// The song that is on is the last of the queue.
+    last: bool,
 }
 
 impl Default for SleepTimer {
     fn default() -> Self {
-        Self { mode: Mode::Off }
+        Self { mode: Mode::Off, fade: FADE, last: false }
     }
 }
 
@@ -84,6 +90,20 @@ impl SleepTimer {
             track: track.to_string(),
             left: f64::INFINITY,
         };
+    }
+    /// Stop when the queue has played.
+    pub fn end_of_queue(&mut self) {
+        self.mode = Mode::EndOfQueue;
+    }
+    pub fn at_end_of_queue(&self) -> bool {
+        self.mode == Mode::EndOfQueue
+    }
+    pub fn set_fade(&mut self, seconds: f64) {
+        self.fade = if seconds.is_finite() { seconds.clamp(1., 600.) } else { FADE };
+    }
+    /// Told with every step, for the end of the queue.
+    pub fn is_last(&mut self, last: bool) {
+        self.last = last;
     }
     /// Riff's "+5" stretches a running countdown and starts a five minute one
     /// otherwise, including over "end of track".
@@ -116,7 +136,8 @@ impl SleepTimer {
     pub fn label(&self, now: Instant) -> String {
         match &self.mode {
             Mode::Off => "Off".into(),
-            Mode::EndOfTrack { .. } => "End of track".into(),
+            Mode::EndOfTrack { .. } => "End of song".into(),
+            Mode::EndOfQueue => "End of queue".into(),
             Mode::Until { ends, .. } => {
                 let left = ends.saturating_duration_since(now).as_secs();
                 format!("{}:{:02} left", left / 60, left % 60)
@@ -127,15 +148,23 @@ impl SleepTimer {
     /// when none), `position` and `duration` are in seconds, `duration` zero when the
     /// length is not known.
     pub fn step(&mut self, now: Instant, track: &str, position: f64, duration: f64) -> Step {
+        let long = self.fade;
         match &mut self.mode {
             Mode::Off => Step::UNTOUCHED,
+            Mode::EndOfQueue => {
+                if !self.last {
+                    return Step::UNTOUCHED;
+                }
+                self.end_of_track(track);
+                self.step(now, track, position, duration)
+            }
             Mode::Until { ends, .. } => {
                 let left = ends.saturating_duration_since(now).as_secs_f64();
                 if left <= 0. {
                     self.mode = Mode::Off;
                     return Step::DONE;
                 }
-                fade(left)
+                fade(left, long)
             }
             Mode::EndOfTrack {
                 track: armed,
@@ -162,18 +191,18 @@ impl SleepTimer {
                     self.mode = Mode::Off;
                     return Step::DONE;
                 }
-                fade(left)
+                fade(left, long.min(duration / 2.))
             }
         }
     }
 }
 
-fn fade(left: f64) -> Step {
-    if left >= FADE {
+fn fade(left: f64, long: f64) -> Step {
+    if left >= long {
         Step::UNTOUCHED
     } else {
         Step {
-            scale: (left / FADE).clamp(0., 1.) as f32,
+            scale: (left / long.max(0.01)).clamp(0., 1.) as f32,
             pause: false,
         }
     }
@@ -185,6 +214,22 @@ mod tests {
 
     fn at(start: Instant, seconds: f64) -> Instant {
         start + Duration::from_secs_f64(seconds)
+    }
+
+    #[test]
+    fn the_queues_end_is_the_end_of_its_last_song() {
+        let start = Instant::now();
+        let mut timer = SleepTimer::default();
+        timer.set_fade(20.);
+        timer.end_of_queue();
+        timer.is_last(false);
+        assert_eq!(timer.step(start, "a", 199.9, 200.), Step::UNTOUCHED);
+        assert!(timer.at_end_of_queue());
+        timer.is_last(true);
+        assert_eq!(timer.step(start, "b", 100., 200.), Step::UNTOUCHED);
+        assert_eq!(timer.step(start, "b", 190., 200.).scale, 0.5);
+        assert_eq!(timer.step(start, "b", 199.9, 200.), Step::DONE);
+        assert!(!timer.is_set());
     }
 
     #[test]
@@ -251,7 +296,7 @@ mod tests {
         let mut timer = SleepTimer::default();
         timer.end_of_track("song");
         assert!(timer.at_end_of_track());
-        assert_eq!(timer.label(start), "End of track");
+        assert_eq!(timer.label(start), "End of song");
         assert_eq!(timer.step(start, "song", 100., 200.), Step::UNTOUCHED);
         let fading = timer.step(start, "song", 195., 200.);
         assert!((fading.scale - 0.5).abs() < 0.01 && !fading.pause);

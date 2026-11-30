@@ -26,11 +26,13 @@ pub struct Format {
 impl Format {
     pub fn describe(&self) -> String {
         format!(
-            "exclusive, {} kHz, {}-bit{}",
-            f64::from(self.rate) / 1000.,
-            self.valid_bits,
-            if self.float { " float" } else { "" }
+            "exclusive, {}",
+            self.words()
         )
+    }
+    /// "44.1 kHz, 24-bit".
+    pub fn words(&self) -> String {
+        format!("{} kHz, {}-bit{}", f64::from(self.rate) / 1000., self.valid_bits, if self.float { " float" } else { "" })
     }
 }
 

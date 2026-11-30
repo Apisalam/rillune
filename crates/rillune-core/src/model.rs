@@ -23,7 +23,7 @@ pub struct Track {
     pub plays: u32,
     pub skips: u32,
     pub modified: u64,
-    /// The id the service itself uses: a YouTube video id, a TIDAL track number.
+    /// The id the service itself uses: a YouTube video id.
     pub source_id: String,
     /// The service's id for the artist and the record, so their pages can open.
     pub artist_id: String,
@@ -36,8 +36,12 @@ pub struct Track {
     /// (`LOSSLESS`, `HI_RES_LOSSLESS`).
     pub quality: String,
     /// Where the audio really comes from, when that is not the service the song was
-    /// found on: a Spotify song plays from TIDAL or YouTube Music.
+    /// found on: a Spotify song plays from YouTube Music.
     pub plays_from: String,
+    /// Where a provider says the audio is, for as long as it is played. Never saved:
+    /// the address may carry a sign-in.
+    #[serde(skip)]
+    pub stream: Option<crate::source::RemoteStream>,
 }
 impl Track {
     pub fn local(path: &Path) -> anyhow::Result<Self> {
@@ -95,7 +99,7 @@ impl Track {
         self.source == "Local"
     }
     /// The badge for a song found on one service and played from another:
-    /// "Spotify · TIDAL". Empty when the two are the same.
+    /// "Spotify · YouTube Music". Empty when the two are the same.
     pub fn provenance(&self) -> String {
         if self.plays_from.is_empty() || self.plays_from == self.source {
             String::new()
@@ -196,6 +200,12 @@ pub struct Preset {
     pub echo: f32,
     pub distortion: f32,
     pub eq: [f32; 10],
+    /// Where the echo, the reverb and the drive work, in hertz.
+    #[serde(default = "every_range")]
+    pub ranges: [[f32; 2]; 3],
+}
+fn every_range() -> [[f32; 2]; 3] {
+    [crate::dsp::ALL_HZ; 3]
 }
 impl Preset {
     fn new(name: &str, speed: f32, pitch: f32, reverb: f32, echo: f32, distortion: f32) -> Self {
@@ -207,6 +217,7 @@ impl Preset {
             echo,
             distortion,
             eq: [0.; 10],
+            ranges: every_range(),
         }
     }
 }
@@ -309,6 +320,10 @@ pub fn built_in_themes() -> Vec<SavedTheme> {
 }
 /// Riff's own presets. Speed and pitch share the playback rate in this engine, so a
 /// preset that raises one raises the other, as a record played faster does.
+/// The built-in presets, and after them the listener's own.
+pub fn all_presets(s: &Settings) -> Vec<Preset> {
+    built_in_presets().into_iter().chain(s.presets.iter().cloned()).collect()
+}
 pub fn built_in_presets() -> Vec<Preset> {
     let mut bass = Preset::new("Bass boost", 1., 0., 0., 0., 0.);
     bass.eq = [6., 5., 3.5, 1.5, 0., 0., 0., 0., 0., 0.];
@@ -316,7 +331,8 @@ pub fn built_in_presets() -> Vec<Preset> {
     vocal.eq = [-2., -1.5, -1., 0., 1.5, 3., 3.5, 2.5, 1., 0.];
     vec![
         Preset::new("Default", 1., 0., 0., 0., 0.),
-        Preset::new("Speed up", 1.25, 0., 0., 0., 0.),
+        // Up with the speed, as a faster record goes: 12 log2(1.25) semitones.
+        Preset::new("Speed up", 1.25, 3.86, 0., 0., 0.),
         // Down with the speed, as a slowed record goes: 12 log2(0.85) semitones.
         Preset::new("Slowed + reverb", 0.85, -2.81, 0.45, 0., 0.),
         Preset::new("Nightcore", 1.12, 2., 0., 0., 0.),
@@ -329,6 +345,8 @@ pub fn built_in_presets() -> Vec<Preset> {
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Settings {
+    /// The window Rillune opens in: "full" or "slim". Classic is the theme of its own.
+    pub edition: String,
     pub theme: String,
     pub accent: String,
     /// Where the window last was: x, y, width, height. All four at zero means
@@ -393,10 +411,20 @@ pub struct Settings {
     pub speed: f32,
     /// Speed and pitch move together, as on a turntable.
     pub link_pitch: bool,
+    /// The listener has touched the speed or the pitch since they became one control.
+    pub pitch_chosen: bool,
+    /// Decibels before the equaliser, down or up.
+    pub preamp: f32,
+    /// From -1, all on the left, to 1, all on the right.
+    pub balance: f32,
+    /// Seconds the sleep timer takes to fade the music out.
+    pub sleep_fade: f64,
     pub pitch: f32,
     pub reverb: f32,
     pub echo: f32,
     pub distortion: f32,
+    /// Where the echo, the reverb and the drive work, in hertz.
+    pub ranges: [[f32; 2]; 3],
     pub eq: [f32; 10],
     pub quality: String,
     pub device: String,
@@ -409,16 +437,10 @@ pub struct Settings {
     /// anonymous listeners. Empty means no sign-in is offered.
     #[serde(default)]
     pub cookies: String,
-    pub spotify_client: String,
-    pub tidal_client: String,
-    /// The secret that goes with the TIDAL client ID, when the client has one.
-    pub tidal_secret: String,
-    /// `HIGH`, `LOSSLESS` or `HI_RES_LOSSLESS`.
-    pub tidal_quality: String,
     pub soundcloud_client: String,
     pub first_run: bool,
     /// Play a streamed song from the best copy there is: the listener's own file,
-    /// their music server, their TIDAL.
+    /// their music server.
     pub best_copy: bool,
     pub lyrics_offset: f64,
     /// The words of these songs arrive early or late at the source: seconds to add, per song.
@@ -499,6 +521,7 @@ pub struct Settings {
 impl Default for Settings {
     fn default() -> Self {
         Self {
+            edition: String::new(),
             theme: "Dark".into(),
             accent: "#5247D1".into(),
             window: [0., 0., 0., 0.],
@@ -522,11 +545,16 @@ impl Default for Settings {
             volume: 0.65,
             crossfade: 3.,
             speed: 1.,
-            link_pitch: false,
+            link_pitch: true,
+            pitch_chosen: false,
+            preamp: 0.,
+            balance: 0.,
+            sleep_fade: 10.,
             pitch: 0.,
             reverb: 0.,
             echo: 0.,
             distortion: 0.,
+            ranges: every_range(),
             eq: [0.; 10],
             quality: "Medium".into(),
             device: String::new(),
@@ -536,10 +564,6 @@ impl Default for Settings {
             yt_dlp: String::new(),
             ffmpeg: String::new(),
             cookies: String::new(),
-            spotify_client: String::new(),
-            tidal_client: String::new(),
-            tidal_secret: String::new(),
-            tidal_quality: "LOSSLESS".into(),
             soundcloud_client: String::new(),
             first_run: true,
             best_copy: true,
@@ -597,6 +621,99 @@ fn artist_key(track: &Track) -> String {
 fn album_key(track: &Track) -> String {
     let name = track.album.trim().to_lowercase();
     if name.is_empty() { format!("\u{0}{}", track.id) } else { name }
+}
+
+/// The speeds Rillune plays at.
+pub const SPEEDS: std::ops::RangeInclusive<f32> = 0.5..=2.0;
+/// What a speed does to the pitch when nothing is done about it, in semitones.
+pub fn semitones(speed: f32) -> f32 {
+    12. * speed.max(0.01).log2()
+}
+
+impl Preset {
+    /// Its pitch is what its speed makes it, as on a turntable.
+    pub fn linked(&self) -> bool {
+        (self.pitch - semitones(self.speed)).abs() < 0.1
+    }
+}
+
+/// Speed and pitch, and everything else the Sound Lab sets: one place for every edition.
+impl Settings {
+    /// Whether speed and pitch are one control. They are, for everyone who never parted them.
+    pub fn linked(&self) -> bool {
+        if self.pitch_chosen { self.link_pitch } else { self.link_pitch || (self.pitch - semitones(self.speed)).abs() < 0.1 }
+    }
+    fn choose_pitch(&mut self) {
+        if !self.pitch_chosen {
+            self.link_pitch = self.linked();
+            self.pitch_chosen = true;
+        }
+    }
+    /// Higher is faster, and higher in pitch while the two are one.
+    pub fn set_speed(&mut self, to: f32) {
+        self.choose_pitch();
+        let to = if to.is_finite() { to.clamp(*SPEEDS.start(), *SPEEDS.end()) } else { 1. };
+        // The middle holds on a little, so normal is easy to find again.
+        self.speed = if (to - 1.).abs() < 0.015 { 1. } else { (to * 100.).round() / 100. };
+        if self.link_pitch {
+            self.pitch = semitones(self.speed);
+        }
+    }
+    pub fn set_pitch(&mut self, to: f32) {
+        self.choose_pitch();
+        let to = if to.is_finite() { to.clamp(-12., 12.) } else { 0. };
+        if self.link_pitch {
+            self.set_speed(2f32.powf(to / 12.));
+        } else {
+            self.pitch = if to.abs() < 0.15 { 0. } else { (to * 10.).round() / 10. };
+        }
+    }
+    /// Part them, or make them one again. Parted, the song is at its own pitch.
+    pub fn set_linked(&mut self, on: bool) {
+        self.pitch_chosen = true;
+        self.link_pitch = on;
+        self.pitch = if on { semitones(self.speed) } else { 0. };
+    }
+    pub fn apply_preset(&mut self, p: &Preset) {
+        self.pitch_chosen = true;
+        self.link_pitch = p.linked();
+        self.speed = p.speed.clamp(*SPEEDS.start(), *SPEEDS.end());
+        self.pitch = p.pitch.clamp(-12., 12.);
+        self.reverb = p.reverb.clamp(0., 1.);
+        self.echo = p.echo.clamp(0., 1.);
+        self.distortion = p.distortion.clamp(0., 1.);
+        self.eq = p.eq.map(|g| g.clamp(-12., 12.));
+        self.ranges = p.ranges.map(crate::dsp::tidy_range);
+    }
+    /// Whether the sound is what this preset makes it.
+    pub fn sounds_like(&self, p: &Preset) -> bool {
+        let near = |a: f32, b: f32| (a - b).abs() < 0.006;
+        near(p.speed, self.speed)
+            && near(p.reverb, self.reverb)
+            && near(p.echo, self.echo)
+            && near(p.distortion, self.distortion)
+            && p.eq.iter().zip(&self.eq).all(|(a, b)| near(*a, *b))
+            && p.ranges.iter().flatten().zip(self.ranges.iter().flatten()).all(|(a, b)| (a - b).abs() < 1.)
+            && (if self.linked() { p.linked() } else { (p.pitch - self.pitch).abs() < 0.1 })
+    }
+    /// The sound as a preset of this name.
+    pub fn as_preset(&self, name: &str) -> Preset {
+        Preset {
+            name: name.into(),
+            speed: self.speed,
+            pitch: if self.linked() { semitones(self.speed) } else { self.pitch },
+            reverb: self.reverb,
+            echo: self.echo,
+            distortion: self.distortion,
+            eq: self.eq,
+            ranges: self.ranges,
+        }
+    }
+    /// Everything back to how the song was made. The crossfade is not a sound.
+    pub fn reset_sound(&mut self) {
+        self.apply_preset(&built_in_presets()[0]);
+        self.preamp = 0.;
+    }
 }
 
 impl Settings {
@@ -946,6 +1063,8 @@ pub struct Queue {
     pub smart: bool,
     /// The songs Smart Shuffle put in, by id, so they can be marked and taken out again.
     pub suggested: Vec<String>,
+    /// The first song autoplay added to what the listener chose.
+    pub continued: Option<String>,
 }
 impl Queue {
     /// Whether this song is one Smart Shuffle added rather than one the listener chose.
@@ -1026,6 +1145,7 @@ impl Queue {
         self.current = None;
         self.unshuffled.clear();
         self.suggested.clear();
+        self.continued = None;
         if !self.shuffle || self.tracks.len() < 2 {
             return index;
         }
@@ -1037,6 +1157,23 @@ impl Queue {
         spread(&mut self.tracks, &mut rng);
         self.tracks.insert(0, first);
         0
+    }
+    /// Once autoplay has taken over, what has played goes: only the song before this one
+    /// stays, for a step back. The listener's own list is left as it is while it plays.
+    /// How many songs went.
+    pub fn drop_played(&mut self) -> usize {
+        let (Some(first), Some(now)) = (&self.continued, self.current) else { return 0 };
+        // Gone from the list, its place has been passed.
+        let from = self.tracks.iter().position(|t| &t.id == first).unwrap_or(0);
+        if self.repeat != 0 || now < from || now < 2 || now >= self.tracks.len() {
+            return 0;
+        }
+        self.tracks.drain(..now - 1);
+        self.current = Some(1);
+        let left: std::collections::HashSet<&str> = self.tracks.iter().map(|t| t.id.as_str()).collect();
+        self.unshuffled.retain(|id| left.contains(id.as_str()));
+        self.suggested.retain(|id| left.contains(id.as_str()));
+        now - 1
     }
     pub fn current(&self) -> Option<&Track> {
         self.current.and_then(|i| self.tracks.get(i))
@@ -1159,9 +1296,86 @@ impl Queue {
     }
 }
 
+/// The format of a song as a badge: "FLAC 24/96", "OPUS 160".
+pub fn sound_badge(t: &Track) -> String {
+    let codec = t.codec.to_ascii_uppercase();
+    match (t.bit_depth, t.sample_rate) {
+        (bits, rate) if bits > 0 && rate > 0 => {
+            let khz = f64::from(rate) / 1000.;
+            let khz = if (khz - khz.round()).abs() < 0.05 { format!("{}", khz.round()) } else { format!("{khz:.1}") };
+            format!("{codec} {bits}/{khz}").trim().to_owned()
+        }
+        _ if !codec.is_empty() && t.bitrate > 0 && codec != "FLAC" => format!("{codec} {}", t.bitrate),
+        _ => codec,
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn what_autoplay_played_goes_and_the_listeners_own_list_stays() {
+        let song = |n: usize| Track { id: format!("s{n}"), ..Track::default() };
+        let mut q = Queue { tracks: (0..10).map(song).collect(), current: Some(4), ..Queue::default() };
+        assert_eq!(q.drop_played(), 0, "nothing was added yet");
+        q.continued = Some("s6".into());
+        assert_eq!(q.drop_played(), 0, "the listener's own songs still play");
+        q.current = Some(6);
+        assert_eq!(q.drop_played(), 5);
+        assert_eq!((q.tracks[0].id.as_str(), q.current().unwrap().id.as_str(), q.tracks.len()), ("s5", "s6", 5));
+        assert_eq!(q.drop_played(), 0, "one song before it stays");
+        q.current = Some(3);
+        assert_eq!(q.drop_played(), 2, "the first one is gone, and autoplay still goes on");
+        assert_eq!(q.current().unwrap().id, "s8");
+        q.repeat = 1;
+        q.current = Some(2);
+        assert_eq!(q.drop_played(), 0, "a list that goes round is kept whole");
+        q.choose((0..3).map(song).collect(), 0);
+        assert!(q.continued.is_none());
+    }
+
+    #[test]
+    fn speed_and_pitch_are_one_control_until_they_are_parted() {
+        let mut s = Settings::default();
+        assert!(s.linked());
+        s.set_speed(1.5);
+        assert!((s.pitch - 7.02).abs() < 0.01, "faster is higher");
+        s.set_speed(0.5);
+        assert!((s.pitch + 12.).abs() < 0.01, "slower is deeper");
+        s.set_pitch(12.);
+        assert_eq!(s.speed, 2.);
+        s.set_speed(9.);
+        assert_eq!(s.speed, 2.);
+        s.set_speed(1.01);
+        assert_eq!((s.speed, s.pitch), (1., 0.), "the middle holds on");
+        s.set_speed(f32::NAN);
+        assert_eq!(s.speed, 1.);
+        s.set_speed(1.2);
+        s.set_linked(false);
+        assert_eq!((s.speed, s.pitch), (1.2, 0.));
+        s.set_speed(1.4);
+        s.set_pitch(-3.);
+        assert_eq!((s.speed, s.pitch), (1.4, -3.), "parted, each is its own");
+        s.set_linked(true);
+        assert!((s.pitch - semitones(1.4)).abs() < 1e-4);
+        // Settings from before: one who never touched it gets one control, one who
+        // had set the two apart keeps them so.
+        let old: Settings = serde_json::from_str(r#"{"link_pitch":false}"#).unwrap();
+        assert!(old.linked());
+        let mut old: Settings = serde_json::from_str(r#"{"link_pitch":false,"speed":1.25,"pitch":0.0}"#).unwrap();
+        assert!(!old.linked());
+        old.set_speed(1.3);
+        assert_eq!(old.pitch, 0.);
+        for p in built_in_presets() {
+            let mut s = Settings::default();
+            s.apply_preset(&p);
+            assert!(s.sounds_like(&p), "{}", p.name);
+            assert!(s.sounds_like(&s.as_preset("x")));
+        }
+        s.reset_sound();
+        assert!(s.sounds_like(&built_in_presets()[0]));
+    }
 
     #[test]
     fn a_folder_is_watched_once() {
@@ -1691,6 +1905,7 @@ mod tests {
             resume_playing: false,
             smart: false,
             suggested: Vec::new(),
+            continued: None,
         };
         assert!(
             queue.clear(),

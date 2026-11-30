@@ -1,0 +1,410 @@
+// The first launch, after its boards, and the card after an update.
+
+import { Theme } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Welcome, Prefs, Importing, Tile } from "state.slint";
+import { Button, Cover, Field, IconButton, Segment, Sheet, Scrim, Shadow } from "widgets.slint";
+
+// The mark on its tile.
+component Mark inherits Rectangle {
+    in property <length> size: 168px;
+    width: size;
+    height: size;
+    if Theme.rich && root.size >= 100px: Rectangle {
+        x: -root.size * 0.3;
+        y: -root.size * 0.18;
+        width: root.size * 1.6;
+        height: self.width;
+        background: @radial-gradient(circle, Theme.brand-foot.transparentize(Theme.dark ? 0.45 : 0.6) 40%, Theme.brand-foot.transparentize(1) 70%);
+    }
+    Rectangle {
+        border-radius: root.size * 0.3;
+        background: @linear-gradient(145deg, Theme.brand-top 0%, Theme.brand-foot 100%);
+        Image { source: Icons.brand; width: root.size * 0.62; height: self.width; colorize: white; }
+    }
+}
+
+// One of the two ways the window can look, drawn small.
+component Look inherits VerticalLayout {
+    in property <string> name;
+    in property <bool> on;
+    in property <int> kind;    // light, dark, as the system
+    callback clicked;
+    spacing: 10px;
+    Rectangle {
+        width: 196px;
+        height: 122px;
+        border-radius: 16px;
+        border-width: root.on ? 3px : 1px;
+        border-color: root.on ? Theme.accent : Theme.border;
+        background: root.kind == 0 ? Colors.white.darker(7%) : Colors.white.mix(Colors.black, 10%);
+        accessible-role: radio-button;
+        accessible-label: root.name;
+        accessible-checked: root.on;
+        accessible-action-default => { root.clicked(); }
+        if root.kind == 2: Rectangle { x: parent.width / 2; y: 3px; width: parent.width / 2 - 3px; height: parent.height - 6px; background: Colors.white.darker(7%); border-top-right-radius: 13px; border-bottom-right-radius: 13px; }
+        Rectangle { x: 12px; y: 12px; width: 22px; height: 72px; border-radius: 6px; background: root.kind == 0 ? Colors.white : Colors.white.transparentize(0.9); }
+        Rectangle { x: 40px; y: 12px; width: 94px; height: 72px; border-radius: 6px; background: Theme.accent.transparentize(0.55); }
+        Rectangle { x: 140px; y: 12px; width: 44px; height: 72px; border-radius: 6px; background: Theme.accent.transparentize(0.7); }
+        Rectangle { x: 12px; y: 92px; width: 172px; height: 18px; border-radius: 7px; background: Theme.accent.transparentize(0.78); }
+        TouchArea {
+            mouse-cursor: pointer;
+            clicked => { root.clicked(); }
+        }
+    }
+    Text { text: root.name; font-size: 14px; font-weight: 600; color: root.on ? Theme.lit : Theme.foreground; horizontal-alignment: center; }
+}
+
+component Feel inherits Rectangle {
+    in property <string> name;
+    in property <string> note;
+    in property <string> cost;
+    in property <bool> on;
+    in property <bool> rich;
+    callback clicked;
+    width: 420px;
+    height: 292px;
+    border-radius: 26px * Theme.corner;
+    background: Theme.panel;
+    border-width: on ? 3px : 1px;
+    border-color: on ? Theme.accent : Theme.border.transparentize(0.4);
+    accessible-role: radio-button;
+    accessible-label: name;
+    accessible-checked: on;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 16px;
+        y: 16px;
+        width: parent.width - 32px;
+        height: 182px;
+        border-radius: 18px * Theme.corner;
+        background: root.rich ? @linear-gradient(160deg, Theme.accent-container 0%, Theme.background 100%) : Theme.raised;
+        for k in 3: Rectangle {
+            x: parent.width / 2 - 157px + k * 110px;
+            y: (parent.height - self.height) / 2;
+            width: k == 1 ? 104px : 92px;
+            height: self.width;
+            if root.rich && Theme.rich: Shadow { reach: 18px; lift: 10px; }
+            Rectangle { border-radius: 14px; background: k == 1 ? Theme.accent : Theme.accent.mix(root.rich ? Theme.accent-container : Theme.raised, 55%); }
+        }
+    }
+    Text { x: 22px; y: 212px; text: root.name; font-size: 18px; font-weight: 700; color: Theme.foreground; }
+    Rectangle {
+        x: parent.width - self.width - 22px;
+        y: 213px;
+        width: c.preferred-width + 20px;
+        height: 24px;
+        border-radius: 12px;
+        background: Theme.accent-container;
+        c := Text { text: root.cost; font-size: 12.5px; font-weight: 600; color: Theme.on-accent-container; }
+    }
+    Text { x: 22px; y: 244px; width: parent.width - 44px; text: root.note; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
+    TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+component Where inherits Rectangle {
+    in property <image> icon;
+    in property <string> name;
+    in property <string> note;
+    in property <string> action;
+    in property <bool> on;
+    callback clicked;
+    height: 80px;
+    border-radius: 20px * Theme.corner;
+    background: Theme.panel;
+    border-width: 1px;
+    border-color: Theme.border.transparentize(0.4);
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 18px;
+        spacing: 16px;
+        Rectangle {
+            width: 48px;
+            Rectangle {
+                width: 48px;
+                height: 48px;
+                border-radius: 15px * Theme.corner;
+                background: root.on ? Theme.accent : Theme.raised;
+                Image { source: root.on ? Icons.check : root.icon; width: 22px; height: 22px; colorize: root.on ? Theme.on-accent : Theme.muted; }
+            }
+        }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            Text { text: root.name; font-size: 16px; font-weight: 700; color: Theme.foreground; }
+            Text { text: root.note; font-size: 14px; color: Theme.muted; overflow: elide; }
+        }
+        Button { y: (parent.height - self.height) / 2; text: root.action; clicked => { root.clicked(); } }
+    }
+}
+
+component Person inherits Rectangle {
+    in property <Tile> tile;
+    callback clicked;
+    width: 136px;
+    height: 170px;
+    accessible-role: checkbox;
+    accessible-label: tile.title;
+    accessible-checked: tile.current;
+    accessible-action-default => { root.clicked(); }
+    Rectangle {
+        x: 1px;
+        y: 0;
+        width: 134px;
+        height: 134px;
+        border-radius: 67px;
+        border-width: root.tile.current ? 3px : 0px;
+        border-color: Theme.accent;
+        background: ta.has-hover ? Theme.hover : transparent;
+    }
+    Cover { x: 4px; y: 3px; width: 128px; height: 128px; round: true; border-radius: 64px; source: root.tile.cover; has-cover: root.tile.has-cover; fallback: Icons.headphones; }
+    if root.tile.current: Rectangle {
+        x: 98px;
+        y: 98px;
+        width: 32px;
+        height: 32px;
+        border-radius: 16px;
+        background: Theme.accent;
+        Image { source: Icons.check; width: 17px; height: 17px; colorize: Theme.on-accent; }
+    }
+    Text { x: 0; y: 144px; width: parent.width; text: root.tile.title; font-size: 13.5px; font-weight: 600; color: Theme.foreground; horizontal-alignment: center; overflow: elide; }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+}
+
+export component WelcomeLayer inherits Rectangle {
+    background: Theme.lowest;
+    property <int> step: Welcome.step;
+    property <float> here: 1;
+    animate here { duration: Theme.rich && !Theme.reduced-motion ? 260ms : 0ms; easing: ease-out; }
+    changed step => { if (Theme.rich) { self.here = 0; } }
+    Timer {
+        interval: 16ms;
+        running: root.here < 0.5;
+        triggered => { root.here = 1; }
+    }
+    TouchArea { }
+    if Theme.rich: Rectangle {
+        background: @radial-gradient(circle, Theme.accent.transparentize(0.72) 0%, Theme.accent.transparentize(1) 68%);
+        x: -root.width * 0.2;
+        y: -root.height * 0.4;
+        width: root.width * 0.7;
+        height: self.width;
+    }
+    if Theme.rich: Rectangle {
+        background: @radial-gradient(circle, Theme.accent-container.transparentize(0.1) 0%, Theme.accent-container.transparentize(1) 66%);
+        x: root.width * 0.5;
+        y: root.height * 0.36;
+        width: root.width * 0.76;
+        height: self.width;
+    }
+    HorizontalLayout {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: 64px;
+        padding-left: 22px;
+        padding-right: 148px;
+        spacing: 12px;
+        Rectangle { width: 34px; Mark { size: 34px; } }
+        Text { text: "Rillune"; font-size: 16px; font-weight: 700; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+        Button { y: (parent.height - self.height) / 2; ghost: true; text: "Skip"; clicked => { Welcome.skip(); } }
+    }
+    Rectangle {
+        x: 0;
+        y: 64px + (1 - root.here) * 16px;
+        width: root.width;
+        height: root.height - 160px;
+        opacity: root.here;
+        VerticalLayout {
+            alignment: center;
+            spacing: 26px;
+            if root.step == 0: HorizontalLayout {
+                alignment: center;
+                padding-bottom: 20px;
+                Mark { }
+            }
+            VerticalLayout {
+                spacing: 8px;
+                Text { text: ["Music, the way you like it", "Make it yours", "How should it feel?", "Where is your music?", "Who do you listen to?"][root.step]; font-size: root.width > 900px ? 40px : 32px; font-weight: 700; color: Theme.foreground; horizontal-alignment: center; }
+                Text { text: ["Five short steps, about a minute. Everything can be changed later.", "One accent for everything. What you see changes as you choose.", "You can switch at any time, in Settings.", "Each of these can wait. Searching and streaming work without any.", "Pick a few, and your first mixes are ready when you are."][root.step]; font-size: 16px; color: Theme.muted; horizontal-alignment: center; wrap: word-wrap; }
+            }
+            if root.step == 1: VerticalLayout {
+                spacing: 26px;
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 26px;
+                    Look { name: "Light"; kind: 0; on: Prefs.color-mode == "Light"; clicked => { Prefs.set("color_mode", "Light"); } }
+                    Look { name: "Dark"; kind: 1; on: Prefs.color-mode == "Dark"; clicked => { Prefs.set("color_mode", "Dark"); } }
+                    Look { name: "As the system has it"; kind: 2; on: Prefs.color-mode == "System"; clicked => { Prefs.set("color_mode", "System"); } }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 16px;
+                    for s in Prefs.accents: Rectangle {
+                        width: 44px;
+                        height: 44px;
+                        border-radius: 22px;
+                        border-width: Prefs.accent == s.value ? 3px : 0px;
+                        border-color: s.swatch;
+                        accessible-role: radio-button;
+                        accessible-label: s.label;
+                        accessible-checked: Prefs.accent == s.value;
+                        Rectangle { width: 34px; height: 34px; border-radius: 17px; background: s.swatch; }
+                        TouchArea {
+                            mouse-cursor: pointer;
+                            clicked => { Prefs.set("accent", s.value); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    spacing: 20px;
+                    for g in [
+                        { key: "corner_style", names: ["Sharp", "Soft", "Round"] },
+                        { key: "density", names: ["Compact", "Comfortable", "Spacious"] },
+                    ]: Rectangle {
+                        width: 340px;
+                        height: 46px;
+                        border-radius: 14px * Theme.corner;
+                        background: Theme.raised;
+                        HorizontalLayout {
+                            padding: 5px;
+                            spacing: 4px;
+                            for n in g.names: Segment { horizontal-stretch: 1; text: n; selected: (g.key == "density" ? Prefs.density : Prefs.corners) == n; clicked => { Prefs.set(g.key, n); } }
+                        }
+                    }
+                }
+            }
+            if root.step == 2: HorizontalLayout {
+                alignment: center;
+                spacing: 20px;
+                Feel { name: "All the details"; note: "Shadows, washes, fades and everything that moves."; cost: "about 35 MB"; rich: true; on: Theme.rich; clicked => { Prefs.set("plain", "false"); } }
+                Feel { name: "Performance mode"; note: "The same window without them, for older computers."; cost: "about 25 MB"; on: !Theme.rich; clicked => { Prefs.set("plain", "true"); } }
+            }
+            if root.step == 3: HorizontalLayout {
+                alignment: center;
+                VerticalLayout {
+                    width: min(640px, root.width - 80px);
+                    spacing: 10px;
+                    Where { icon: Icons.files; name: "From this computer"; note: "A folder with everything in it"; action: "Choose"; clicked => { Importing.choose("folder"); } }
+                    Where { icon: Icons.link; name: "A playlist link"; note: "Spotify, YouTube, SoundCloud, Apple Music, Deezer"; action: self.on ? "Not now" : "Right after"; on: Welcome.then == "link"; clicked => { Welcome.wants("link"); } }
+                    Where { icon: Icons.server; name: "Your music server"; note: "Navidrome, Jellyfin and others"; action: self.on ? "Not now" : "Right after"; on: Welcome.then == "server"; clicked => { Welcome.wants("server"); } }
+                }
+            }
+            if root.step == 4: VerticalLayout {
+                spacing: 24px;
+                HorizontalLayout {
+                    alignment: center;
+                    Field { width: min(720px, root.width - 80px); height: 48px; border-radius: 24px; placeholder: "Find an artist"; text <=> Welcome.query; edited(t) => { Welcome.search(t); } }
+                }
+                HorizontalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: 5 * 136px + 4 * 14px;
+                        property <int> most: root.height < 720px ? 5 : 10;
+                        height: self.most / 5 * 180px - 10px;
+                        for a[i] in Welcome.artists: Person {
+                            visible: i < parent.most;
+                            x: mod(i, 5) * 150px;
+                            y: floor(i / 5) * 180px;
+                            tile: a;
+                            clicked => { Welcome.pick(i); }
+                        }
+                        if Welcome.artists.length == 0: Text { text: "Type a name to find them."; font-size: 14px; color: Theme.muted; }
+                    }
+                }
+            }
+        }
+    }
+    HorizontalLayout {
+        x: 0;
+        y: root.height - 96px;
+        width: root.width;
+        height: 96px;
+        padding-left: 40px;
+        padding-right: 40px;
+        spacing: 10px;
+        for i in 5: Rectangle {
+            width: i == root.step ? 24px : 8px;
+            animate width { duration: Theme.t-normal; }
+            Rectangle { height: 8px; border-radius: 4px; background: i == root.step ? Theme.accent : Theme.highest; }
+        }
+        Rectangle { horizontal-stretch: 1; }
+        if root.step > 0: Button { y: (parent.height - self.height) / 2; height: 46px; ghost: true; text: "Back"; clicked => { Welcome.go(root.step - 1); } }
+        Button { y: (parent.height - self.height) / 2; height: 46px; width: 170px; primary: true; text: root.step == 0 ? "Set it up" : root.step == 4 ? "Start listening" : "Next"; clicked => { Welcome.go(root.step + 1); } }
+    }
+}
+
+export component NewsLayer inherits Rectangle {
+    Scrim { }
+    TouchArea { clicked => { Welcome.news = false; } }
+    Sheet {
+        width: min(600px, root.width - 48px);
+        height: min(body.preferred-height, root.height - 32px);
+        radius: 28px * Theme.corner;
+        rise: 18px;
+        TouchArea { }
+        body := VerticalLayout {
+            Rectangle {
+                height: 140px;
+                background: @linear-gradient(150deg, Theme.accent-container 0%, Theme.panel 100%);
+                HorizontalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 22px;
+                    Rectangle { width: 72px; Mark { size: 72px; } }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        Text { text: "Rillune " + Prefs.version; font-size: 14px; color: Theme.muted; }
+                        Text { text: "What is new"; font-size: 30px; font-weight: 700; color: Theme.foreground; }
+                    }
+                }
+            }
+            VerticalLayout {
+                padding: 32px;
+                padding-top: 18px;
+                spacing: 18px;
+                for n in [
+                    { icon: Icons.headphones, name: "Playlists made for you, every day", note: "Mixes from what you play, at the time you play it. Keep the ones you like." },
+                    { icon: Icons.download, name: "Downloads with your sound", note: "Any format, your effects, cut where you want." },
+                    { icon: Icons.devices, name: "Your speakers and television", note: "Play on what is on your network, with your effects." },
+                    { icon: Icons.lyrics, name: "A new window", note: "Everything in one place, in one colour, with words you can scroll." },
+                    { icon: Icons.stats, name: "Lighter", note: "The same features in a fraction of the memory, and it gives back what it took." },
+                ]: HorizontalLayout {
+                    spacing: 16px;
+                    Rectangle {
+                        width: 44px;
+                        Rectangle {
+                            y: 0;
+                            width: 44px;
+                            height: 44px;
+                            border-radius: 14px * Theme.corner;
+                            background: Theme.accent-container;
+                            Image { source: n.icon; width: 21px; height: 21px; colorize: Theme.on-accent-container; }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 2px;
+                        alignment: center;
+                        Text { text: n.name; font-size: 15px; font-weight: 700; color: Theme.foreground; }
+                        Text { text: n.note; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button { primary: true; text: "Start listening"; clicked => { Welcome.news = false; } }
+                }
+            }
+        }
+    }
+}

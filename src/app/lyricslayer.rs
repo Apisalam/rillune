@@ -88,10 +88,10 @@ pub type SharedFeed = Rc<RefCell<LyricsFeed>>;
 fn distance_opacity(distance: usize, past: bool) -> f32 {
     match distance {
         0 => 1.,
-        1 => 0.5,
-        2 => 0.36,
-        _ if past => 0.24,
-        _ => 0.3,
+        1 => 0.62,
+        2 => 0.52,
+        _ if past => 0.4,
+        _ => 0.46,
     }
 }
 

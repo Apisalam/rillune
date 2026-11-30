@@ -176,7 +176,6 @@ impl Lyrics {
 pub enum Provider {
     Lrclib,
     YouTubeMusic,
-    Tidal,
     NetEase,
     Kugou,
     Musixmatch,
@@ -186,11 +185,10 @@ pub enum Provider {
 pub const AUTO: &str = "auto";
 
 /// What the Settings page offers for `lyrics_source`, as label and stored value.
-pub const SOURCES: [(&str, &str); 7] = [
+pub const SOURCES: [(&str, &str); 6] = [
     ("Auto", AUTO),
     ("LRCLIB", "lrclib"),
     ("YouTube Music", "ytmusic"),
-    ("TIDAL", "tidal"),
     ("NetEase", "netease"),
     ("Kugou", "kugou"),
     ("Musixmatch", "musixmatch"),
@@ -201,13 +199,12 @@ pub const SOURCES: [(&str, &str); 7] = [
 const AGENT: &str = concat!("Rillune/", env!("CARGO_PKG_VERSION"), " (native music player)");
 
 impl Provider {
-    /// Riff's chain, with the two services that already know the song first: LRCLIB
+    /// Riff's chain, with the two that already know the song first: LRCLIB
     /// for its open catalogue, then the service the song is playing from, then the
     /// three catalogues that are searched by title.
-    pub const ALL: [Provider; 6] = [
+    pub const ALL: [Provider; 5] = [
         Provider::Lrclib,
         Provider::YouTubeMusic,
-        Provider::Tidal,
         Provider::NetEase,
         Provider::Kugou,
         Provider::Musixmatch,
@@ -216,7 +213,6 @@ impl Provider {
         match self {
             Provider::Lrclib => "lrclib",
             Provider::YouTubeMusic => "ytmusic",
-            Provider::Tidal => "tidal",
             Provider::NetEase => "netease",
             Provider::Kugou => "kugou",
             Provider::Musixmatch => "musixmatch",
@@ -226,7 +222,6 @@ impl Provider {
         match self {
             Provider::Lrclib => "LRCLIB",
             Provider::YouTubeMusic => "YouTube Music",
-            Provider::Tidal => "TIDAL",
             Provider::NetEase => "NetEase",
             Provider::Kugou => "Kugou",
             Provider::Musixmatch => "Musixmatch",
@@ -241,13 +236,7 @@ impl Provider {
             Provider::YouTubeMusic if !track.id.starts_with("ytmusic:") => Some(
                 "YouTube Music lyrics are only for songs played from YouTube Music.".into(),
             ),
-            Provider::Tidal if !track.id.starts_with("tidal:") => {
-                Some("TIDAL lyrics are only for songs played from TIDAL.".into())
-            }
-            Provider::Tidal if !crate::source::tidal::signed_in() => {
-                Some("Sign in to TIDAL in Settings to use its lyrics.".into())
-            }
-            Provider::YouTubeMusic | Provider::Tidal => None,
+            Provider::YouTubeMusic => None,
             _ if track.title.trim().is_empty() || track.artist.trim().is_empty() => {
                 Some("Add artist metadata or import an LRC file.".into())
             }
@@ -265,11 +254,6 @@ impl Provider {
                     anyhow::anyhow!("YouTube Music lyrics could not be loaded. {e}")
                 })?;
                 Ok(found.and_then(|(text, footer)| parse::ytm_text(&text, &footer)))
-            }
-            Provider::Tidal => {
-                let answer = crate::source::tidal::lyrics(&track.id, ticket)
-                    .map_err(|e| anyhow::anyhow!("TIDAL lyrics could not be loaded. {e}"))?;
-                Ok(parse::tidal_lyrics(&answer))
             }
             Provider::NetEase => netease(track, ticket),
             Provider::Kugou => kugou(track, ticket),
@@ -469,12 +453,138 @@ fn musixmatch(track: &Track, ticket: &Ticket) -> Result<Option<Lyrics>> {
 /// Asks the chosen service, or every service in turn for Auto. Auto stops at the
 /// first timed lyrics and otherwise keeps the first plain ones it was given, because
 /// a song that scrolls along is worth one more request.
+/// How long the services further down the list wait before they are asked too, and how
+/// long the ones further up are waited for once somebody has timed words.
+const HEDGE: std::time::Duration = std::time::Duration::from_millis(250);
+const GRACE: std::time::Duration = std::time::Duration::from_millis(600);
+
+/// Ask every service, the first at once and each next one a moment later, so a slow one
+/// holds nobody up. Timed words win over plain ones; between two that are timed, the one
+/// further up the list, if it answers in time.
+fn race<P: Copy + Send + 'static + Asked>(
+    order: Vec<P>,
+    track: &Track,
+    ticket: &Ticket,
+    ask: impl Fn(P, &Track, &Ticket) -> Result<Option<Lyrics>> + Send + Sync + Clone + 'static,
+) -> Result<Lyrics> {
+    use std::sync::{Arc, atomic::{AtomicU64, Ordering}, mpsc};
+    use std::time::Instant;
+    let flag = Arc::new(AtomicU64::new(0));
+    let (send, receive) = mpsc::channel();
+    let mut needs_artist = false;
+    let mut asked = 0;
+    for provider in order {
+        if let Some(why) = provider.missing(track) {
+            needs_artist |= why.starts_with("Add artist");
+            continue;
+        }
+        let (rank, track, flag, send, ask) = (asked, track.clone(), flag.clone(), send.clone(), ask.clone());
+        std::thread::Builder::new().name("rillune-lyrics".into()).spawn(move || {
+            let ticket = Ticket::from_flag(flag, 0);
+            let from = Instant::now() + HEDGE * rank as u32;
+            while Instant::now() < from {
+                if ticket.canceled() {
+                    return;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(10));
+            }
+            let _ = send.send((rank, ask(provider, &track, &ticket)));
+        })?;
+        asked += 1;
+    }
+    drop(send);
+    let mut answers: Vec<Option<Result<Option<Lyrics>>>> = (0..asked).map(|_| None).collect();
+    let mut timed_at: Option<Instant> = None;
+    let timed = |a: &Option<Result<Option<Lyrics>>>| matches!(a, Some(Ok(Some(l))) if l.synchronized || l.instrumental);
+    loop {
+        if ticket.canceled() {
+            flag.store(1, Ordering::Relaxed);
+            anyhow::bail!("Canceled");
+        }
+        match receive.recv_timeout(std::time::Duration::from_millis(25)) {
+            Ok((rank, answer)) => answers[rank] = Some(answer),
+            Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+        if let Some(best) = answers.iter().position(timed) {
+            let since = *timed_at.get_or_insert_with(Instant::now);
+            if answers[..best].iter().all(Option::is_some) || since.elapsed() >= GRACE {
+                break;
+            }
+        }
+    }
+    flag.store(1, Ordering::Relaxed);
+    let mut plain = None;
+    let mut failures = Vec::new();
+    let mut answered = false;
+    for answer in answers.into_iter().flatten() {
+        match answer {
+            Ok(Some(l)) if l.synchronized || l.instrumental => return Ok(l),
+            Ok(Some(l)) => {
+                answered = true;
+                if plain.is_none() && !l.lines.is_empty() {
+                    plain = Some(l);
+                }
+            }
+            Ok(None) => answered = true,
+            Err(e) => failures.push(e.to_string()),
+        }
+    }
+    if let Some(found) = plain {
+        return Ok(found);
+    }
+    if !answered {
+        match failures.len() {
+            0 if needs_artist => anyhow::bail!("Add artist metadata or import an LRC file."),
+            0 => {}
+            1 => anyhow::bail!(failures.remove(0)),
+            _ => anyhow::bail!("No lyrics service could be reached. Check the connection and try again."),
+        }
+    }
+    anyhow::bail!("No lyrics were found for this song. You can import an LRC file.")
+}
+/// Why a service can't be asked about a song, if it can't.
+trait Asked {
+    fn missing(self, track: &Track) -> Option<String>;
+}
+impl Asked for Provider {
+    fn missing(self, track: &Track) -> Option<String> {
+        self.unavailable(track).map(|w| w.to_string())
+    }
+}
+
+static ASKED: std::sync::Mutex<Vec<String>> = std::sync::Mutex::new(Vec::new());
+pub(crate) fn kept() -> usize {
+    ASKED.lock().map_or(0, |a| a.len())
+}
+
+/// Fetch a song's words ahead of time, so they are there when it begins. Once each, in the
+/// background, and quietly.
+pub fn prefetch(track: &Track, cache: &Path, source: &str) {
+    {
+        let mut asked = ASKED.lock().unwrap_or_else(|p| p.into_inner());
+        if asked.contains(&track.id) {
+            return;
+        }
+        asked.push(track.id.clone());
+        let many = asked.len().saturating_sub(200);
+        asked.drain(..many);
+    }
+    let (track, cache, source) = (track.clone(), cache.to_owned(), source.to_owned());
+    let _ = std::thread::Builder::new().name("rillune-words-next".into()).spawn(move || {
+        let _ = fetch(&track, &cache, &source, &Ticket::detached());
+    });
+}
+
 pub fn look_up(track: &Track, source: &str, ticket: &Ticket) -> Result<Lyrics> {
     let chosen = Provider::from_key(source);
     if let Some(provider) = chosen
         && let Some(why) = provider.unavailable(track)
     {
         anyhow::bail!(why);
+    }
+    if chosen.is_none() {
+        return race(Provider::ALL.to_vec(), track, ticket, |p, t, k| p.fetch(t, k));
     }
     let order = chosen.map_or(Provider::ALL.to_vec(), |p| vec![p]);
     let mut plain: Option<Lyrics> = None;
@@ -547,15 +657,35 @@ pub fn fetch(track: &Track, cache: &Path, source: &str, ticket: &Ticket) -> Resu
     // The source is part of the name, so changing it in Settings asks again rather
     // than showing what the old source found.
     let file = cache.join(format!(
-        "{}.{source}.2.json",
+        "{}.{source}.3.json",
         crate::model::digest(track.id.as_bytes())
     ));
-    if let Ok(bytes) = std::fs::read(&file)
-        && let Ok(kept) = serde_json::from_slice::<Lyrics>(&bytes)
+    let kept = std::fs::read(&file).ok().and_then(|bytes| serde_json::from_slice::<Lyrics>(&bytes).ok());
+    // Words without times are asked for again now and then: somebody may have timed them.
+    let old = || file.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|age| age.as_secs() > 3 * 86_400));
+    if let Some(kept) = &kept
+        && (kept.synchronized || kept.instrumental || !old())
     {
-        return Ok(kept);
+        return Ok(kept.clone());
     }
-    let lyrics = look_up(track, source, ticket)?;
+    let mut best: Option<Result<Lyrics>> = None;
+    for named in parse::names(track) {
+        let found = look_up(&named, source, ticket);
+        let timed = found.as_ref().is_ok_and(|l| l.synchronized || l.instrumental);
+        let words = found.as_ref().is_ok_and(|l| !l.lines.is_empty());
+        if timed || words && !best.as_ref().is_some_and(|b| b.as_ref().is_ok_and(|l| !l.lines.is_empty())) || best.is_none() {
+            best = Some(found);
+        }
+        if timed || ticket.canceled() {
+            break;
+        }
+    }
+    let lyrics = match (best, kept) {
+        (Some(Ok(l)), _) => l,
+        (_, Some(kept)) => return Ok(kept),
+        (Some(Err(e)), None) => return Err(e),
+        (None, None) => anyhow::bail!("No lyrics were found for this song. You can import an LRC file."),
+    };
     if !lyrics.lines.is_empty() || lyrics.instrumental {
         std::fs::write(&file, serde_json::to_vec(&lyrics)?)?
     }
@@ -590,6 +720,49 @@ pub fn save_custom(track: &Track, lyrics: &Lyrics, cache: &Path) -> Result<()> {
 }
 #[cfg(test)]
 mod tests {
+    /// Services that answer as they are told: after so long, and with what.
+    #[derive(Clone, Copy)]
+    struct Fake(u64, &'static str);
+    impl super::Asked for Fake {
+        fn missing(self, _: &super::Track) -> Option<String> {
+            None
+        }
+    }
+    fn answers(p: Fake, _: &super::Track, t: &super::Ticket) -> super::Result<Option<super::Lyrics>> {
+        let until = std::time::Instant::now() + std::time::Duration::from_millis(p.0);
+        while std::time::Instant::now() < until && !t.canceled() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+        let found = |synchronized| super::Lyrics { lines: vec![(1., p.0.to_string())], synchronized, ..super::Lyrics::default() };
+        match p.1 {
+            "timed" => Ok(Some(found(true))),
+            "plain" => Ok(Some(found(false))),
+            "none" => Ok(None),
+            _ => Err(anyhow::anyhow!("unreachable")),
+        }
+    }
+
+    #[test]
+    fn a_slow_service_holds_nobody_up_and_timed_words_win() {
+        let ask = |list: &[Fake]| {
+            let start = std::time::Instant::now();
+            let got = super::race(list.to_vec(), &super::Track::default(), &super::Ticket::detached(), answers);
+            (got.map(|l| (l.lines[0].1.clone(), l.synchronized)).map_err(|e| e.to_string()), start.elapsed().as_millis())
+        };
+        let (got, took) = ask(&[Fake(50, "timed"), Fake(10, "timed")]);
+        assert_eq!(got.unwrap().0, "50", "the first choice, when it answers");
+        assert!(took < 240, "{took}: the others are not even asked");
+        let (got, took) = ask(&[Fake(8000, "timed"), Fake(20, "timed")]);
+        assert_eq!(got.unwrap().0, "20");
+        assert!(took < 1300, "{took}");
+        let (got, _) = ask(&[Fake(10, "plain"), Fake(30, "timed")]);
+        assert_eq!(got.unwrap(), ("30".into(), true));
+        let (got, _) = ask(&[Fake(10, "plain"), Fake(30, "none")]);
+        assert_eq!(got.unwrap(), ("10".into(), false));
+        assert!(ask(&[Fake(5, "none"), Fake(5, "error")]).0.unwrap_err().contains("No lyrics were found"));
+        assert!(ask(&[Fake(5, "error"), Fake(5, "error")]).0.unwrap_err().contains("could be reached"));
+    }
+
     use super::*;
 
     #[test]

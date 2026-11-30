@@ -1,0 +1,91 @@
+//! A source of your own. Copy this file to `my_source.rs` beside it and change it.
+
+use anyhow::{Context, Result};
+use rillune_core::{
+    model::Track,
+    plugin::{AudioSourceProvider, Host, LoginHost, Registration},
+    source::{RemoteStream, http},
+    work::Ticket,
+};
+use std::sync::{Arc, Mutex};
+
+/// The name you see, and an id that never changes (songs in your library carry it).
+pub fn provider() -> Registration {
+    Registration { id: "my-source", name: "My source", make: |host| Ok(Arc::new(MySource::new(host))) }
+}
+
+struct MySource {
+    host: Host,
+    token: Mutex<Option<String>>,
+}
+
+impl MySource {
+    fn new(host: Host) -> Self {
+        let token = Mutex::new(host.kept("token"));
+        Self { host, token }
+    }
+    fn token(&self) -> Result<String> {
+        self.token.lock().unwrap().clone().context("Sign in first.")
+    }
+}
+
+impl AudioSourceProvider for MySource {
+    fn is_authenticated(&self) -> bool {
+        self.token.lock().unwrap().is_some()
+    }
+
+    fn login(&self, with: &dyn LoginHost, ticket: &Ticket) -> Result<()> {
+        // Ask your service for a code, show it, and wait until it was confirmed.
+        with.open("https://music.example.com/activate");
+        with.say("Type the code ABCD on that page.");
+        let token = loop {
+            anyhow::ensure!(!ticket.canceled(), "Canceled");
+            std::thread::sleep(std::time::Duration::from_secs(5));
+            let answer = http::client().get("https://music.example.com/api/token?code=ABCD").send()?;
+            if answer.status().is_success() {
+                break answer.text()?;
+            }
+        };
+        self.host.keep("token", &token)?;
+        *self.token.lock().unwrap() = Some(token);
+        Ok(())
+    }
+
+    fn logout(&self) -> Result<()> {
+        *self.token.lock().unwrap() = None;
+        self.host.keep("token", "")
+    }
+
+    fn search(&self, query: &str, _ticket: &Ticket) -> Result<Vec<Track>> {
+        let answer = http::client()
+            .get(url::Url::parse_with_params("https://music.example.com/api/search", [("q", query)])?)
+            .bearer_auth(self.token()?)
+            .send()?
+            .error_for_status()?;
+        let songs: Vec<serde_json::Value> = serde_json::from_slice(&http::body(answer, 4 * 1024 * 1024)?)?;
+        Ok(songs
+            .iter()
+            .filter_map(|s| {
+                Some(Track {
+                    id: s["id"].as_str()?.into(),
+                    title: s["title"].as_str()?.into(),
+                    artist: s["artist"].as_str().unwrap_or_default().into(),
+                    album: s["album"].as_str().unwrap_or_default().into(),
+                    duration: s["seconds"].as_f64().unwrap_or_default(),
+                    ..Track::default()
+                })
+            })
+            .collect())
+    }
+
+    fn get_stream_url(&self, track_id: &str, _ticket: &Ticket) -> Result<Track> {
+        Ok(Track {
+            stream: Some(RemoteStream {
+                url: format!("https://music.example.com/audio/{track_id}.flac"),
+                headers: vec![("Authorization".into(), format!("Bearer {}", self.token()?))],
+                ..RemoteStream::default()
+            }),
+            ..Track::default()
+        })
+    }
+}

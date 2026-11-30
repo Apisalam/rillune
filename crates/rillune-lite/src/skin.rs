@@ -1,34 +1,37 @@
-//! What the classic window looks like: three small units stacked, the player, its
-//! equaliser and its playlist, each of which can be put away, and a strip it rolls up
-//! into. Everything is drawn here, and every control says here where it can be pressed.
+//! Where everything is. The window is drawn at one dot a pixel, in the places the old
+//! players had things, and the result is put on the screen two, three or four times as
+//! large, without smoothing.
 
-use crate::paint::{Fonts, Painter, Rect};
+use crate::sprites::{Sheet, Skin, glyph};
 use rillune_core::{audio::State, model::Settings};
 
+/// The window's width, and the heights of what can be in it, in dots.
+pub const WIDTH: i32 = 275;
+pub const MAIN: i32 = 116;
+pub const EQ: i32 = 116;
+pub const LAB: i32 = 87;
+pub const SHADE: i32 = 14;
+/// A row of the list.
+pub const ROW: i32 = 9;
+/// The list is as tall as its frame and so many pieces of 29.
+pub const LIST_FRAME: i32 = 58;
+pub const PIECE: i32 = 29;
 pub const BARS: usize = 19;
-pub const ROW: f32 = 22.;
-pub const WIDTH: f32 = 500.;
-const BAR: f32 = 26.;
-const MAIN: f32 = 244.;
-const EQ: f32 = 176.;
-const LIST: f32 = 250.;
-pub const SHADE: f32 = 36.;
-const GAP: f32 = 4.;
 
-const FACE: (u32, u32) = (0x2d3038, 0x22252c);
-const KEY: (u32, u32) = (0x3a3e48, 0x262931);
-const EDGE: u32 = 0x0b0c0f;
-const SHINE: u32 = 0x4a4f5b;
-const LCD: u32 = 0x07090b;
-const GREEN: u32 = 0x9ff0c0;
-const UNLIT: u32 = 0x0e1512;
-const INK: u32 = 0xdfe4ee;
-const MUTED: u32 = 0x9aa1ad;
-const VIOLET: u32 = 0xcfc0ff;
-const CHOSEN: u32 = 0x2b2560;
-const BACK: u32 = 0x0d0e0f;
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Rect {
+    pub x: i32,
+    pub y: i32,
+    pub w: i32,
+    pub h: i32,
+}
+impl Rect {
+    pub fn contains(&self, x: f32, y: f32) -> bool {
+        x >= self.x as f32 && x < (self.x + self.w) as f32 && y >= self.y as f32 && y < (self.y + self.h) as f32
+    }
+}
 
-/// What a press on the window does.
+/// Everything that can be pressed.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Hit {
     Drag,
@@ -48,12 +51,16 @@ pub enum Hit {
     Autoplay,
     ShowEq,
     ShowList,
+    ShowLab,
     Words,
     Sleep,
+    Time,
     Seek,
     Volume,
+    Balance,
     Analyzer,
     Row(usize),
+    Grow,
     Remove,
     Clear,
     Find,
@@ -62,43 +69,62 @@ pub enum Hit {
     Level,
     Link,
     Band(usize),
+    Preamp,
     Speed,
     Pitch,
     Reverb,
+    Echo,
+    Drive,
+    Crossfade,
+    Scroll,
 }
 impl Hit {
     /// A control that follows the pointer while it is held.
     pub fn slides(self) -> bool {
-        matches!(self, Hit::Seek | Hit::Volume | Hit::Band(_) | Hit::Speed | Hit::Pitch | Hit::Reverb)
+        matches!(
+            self,
+            Hit::Seek | Hit::Volume | Hit::Balance | Hit::Band(_) | Hit::Preamp | Hit::Speed | Hit::Pitch | Hit::Reverb | Hit::Echo | Hit::Drive | Hit::Crossfade | Hit::Scroll | Hit::Grow
+        )
+    }
+    /// How long its handle is, along the way it slides.
+    pub fn handle(self) -> f32 {
+        match self {
+            Hit::Seek => 29.,
+            Hit::Volume | Hit::Balance => 14.,
+            Hit::Band(_) | Hit::Preamp => 11.,
+            Hit::Scroll => 18.,
+            _ => 11.,
+        }
+    }
+    pub fn upright(self) -> bool {
+        matches!(self, Hit::Band(_) | Hit::Preamp | Hit::Scroll)
     }
 }
 
-/// Which units are on show, kept from one day to the next.
+/// Which parts are on show, kept from one day to the next.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Units {
     pub eq: bool,
     pub list: bool,
+    pub lab: bool,
     pub words: bool,
     pub shade: bool,
+    /// How many pieces of 29 the list has.
+    pub pieces: i32,
 }
 impl Default for Units {
     fn default() -> Self {
-        Self { eq: true, list: true, words: true, shade: false }
+        Self { eq: true, list: true, lab: false, words: true, shade: false, pieces: 4 }
     }
 }
 impl Units {
-    /// As small as the window may be, and as tall as it opens.
-    pub fn height(&self, list: f32) -> f32 {
-        if self.shade {
-            return SHADE;
-        }
-        MAIN + if self.eq { GAP + EQ } else { 0. } + if self.list { GAP + list.max(140.) } else { 0. }
+    pub fn height(&self) -> i32 {
+        let top = if self.shade { SHADE } else { MAIN };
+        top + if self.eq { EQ } else { 0 } + if self.lab { LAB } else { 0 } + if self.list { LIST_FRAME + self.pieces.clamp(1, 20) * PIECE } else { 0 }
     }
-    pub fn opens(&self) -> f32 {
-        self.height(LIST)
-    }
-    pub fn least(&self) -> f32 {
-        self.height(0.)
+    /// The rows of the list that can be seen.
+    pub fn rows(&self) -> usize {
+        ((self.pieces.clamp(1, 20) * PIECE) / ROW) as usize
     }
 }
 
@@ -108,19 +134,24 @@ pub struct View<'a> {
     pub settings: &'a Settings,
     pub units: Units,
     pub title: Option<String>,
-    pub facts: Vec<String>,
+    pub kbps: String,
+    pub khz: String,
     pub liked: bool,
     pub line: String,
     pub sleep: Option<String>,
     pub preset: String,
     pub bars: &'a [f32; BARS],
+    pub peaks: &'a [f32; BARS],
     pub marquee: f32,
+    pub remaining: bool,
     pub scroll: usize,
     pub selected: Option<usize>,
     pub find: Option<&'a str>,
     /// The slider being held and where it has been taken.
     pub held: Option<(Hit, f32)>,
-    pub over: (f32, f32),
+    /// The button being held down.
+    pub down: Option<Hit>,
+    pub focused: bool,
 }
 
 pub fn clock(seconds: f32) -> String {
@@ -128,506 +159,530 @@ pub fn clock(seconds: f32) -> String {
     if s >= 3600 { format!("{}:{:02}:{:02}", s / 3600, s / 60 % 60, s % 60) } else { format!("{}:{:02}", s / 60, s % 60) }
 }
 
-struct Pen<'p, 'b, 'f> {
-    p: &'p mut Painter<'b>,
-    f: &'f mut Fonts,
-    hits: &'f mut Vec<(Rect, Hit)>,
-    over: (f32, f32),
+pub struct Pen<'a> {
+    pub on: &'a mut Sheet,
+    pub skin: &'a Skin,
+    pub hits: &'a mut Vec<(Rect, Hit)>,
 }
-
-#[derive(Clone, Copy)]
-enum Glyph {
-    Previous,
-    Play,
-    Pause,
-    Stop,
-    Next,
-    Heart,
-    Open,
-    Cross,
-    Line,
-    Up,
-    Plus,
-    Find,
-    Bin,
-}
-
-impl Pen<'_, '_, '_> {
-    fn say(&mut self, text: &str, x: f32, y: f32, size: f32, colour: u32, right: f32) -> f32 {
-        self.p.text(self.f, text, x, y, size, colour, right)
+impl Pen<'_> {
+    fn hit(&mut self, x: i32, y: i32, w: i32, h: i32, hit: Hit) {
+        self.hits.push((Rect { x, y, w, h }, hit));
     }
-    fn wide(&mut self, text: &str, size: f32) -> f32 {
-        self.f.width(text, size * self.p.scale) / self.p.scale
-    }
-    fn unit(&mut self, r: Rect) {
-        self.p.round(r, 6., EDGE, EDGE);
-        self.p.round(Rect::new(r.x + 1., r.y + 1., r.w - 2., r.h - 2.), 5., FACE.0, FACE.1);
-        self.p.fill(Rect::new(r.x + 6., r.y + 1., r.w - 12., 1.), SHINE);
-    }
-    fn lcd(&mut self, r: Rect) {
-        self.p.round(Rect::new(r.x, r.y, r.w, r.h + 1.), 4., 0x474c57, 0x474c57);
-        self.p.round(r, 4., LCD, LCD);
-    }
-    fn glyph(&mut self, g: Glyph, r: Rect, c: u32) {
-        let (x, y) = (r.x + r.w / 2., r.y + r.h / 2.);
-        let p = &mut *self.p;
-        match g {
-            Glyph::Play => p.poly(&[(x - 4., y - 5.5), (x - 4., y + 5.5), (x + 5.5, y)], c),
-            Glyph::Pause => {
-                p.fill(Rect::new(x - 5., y - 5., 3.5, 10.), c);
-                p.fill(Rect::new(x + 1.5, y - 5., 3.5, 10.), c);
-            }
-            Glyph::Stop => p.fill(Rect::new(x - 4.5, y - 4.5, 9., 9.), c),
-            Glyph::Next => {
-                p.poly(&[(x - 5., y - 5.), (x - 5., y + 5.), (x + 3., y)], c);
-                p.fill(Rect::new(x + 3., y - 5., 2., 10.), c);
-            }
-            Glyph::Previous => {
-                p.poly(&[(x + 5., y - 5.), (x + 5., y + 5.), (x - 3., y)], c);
-                p.fill(Rect::new(x - 5., y - 5., 2., 10.), c);
-            }
-            Glyph::Heart => {
-                p.round(Rect::new(x - 6., y - 5., 6.6, 6.6), 3.3, c, c);
-                p.round(Rect::new(x - 0.6, y - 5., 6.6, 6.6), 3.3, c, c);
-                p.poly(&[(x - 5.7, y - 0.4), (x + 5.7, y - 0.4), (x, y + 6.)], c);
-                p.fill(Rect::new(x - 3., y - 2.5, 6., 3.), c);
-            }
-            Glyph::Open => {
-                p.poly(&[(x - 5.5, y + 1.), (x + 5.5, y + 1.), (x, y - 5.)], c);
-                p.fill(Rect::new(x - 5.5, y + 2.8, 11., 2.2), c);
-            }
-            Glyph::Cross => {
-                p.poly(&[(x - 4., y - 3.), (x - 3., y - 4.), (x + 4., y + 3.), (x + 3., y + 4.)], c);
-                p.poly(&[(x + 4., y - 3.), (x + 3., y - 4.), (x - 4., y + 3.), (x - 3., y + 4.)], c);
-            }
-            Glyph::Line => p.fill(Rect::new(x - 4., y + 2., 8., 1.6), c),
-            Glyph::Up => {
-                p.fill(Rect::new(x - 4., y - 4., 8., 1.6), c);
-                p.poly(&[(x - 3.5, y + 3.), (x + 3.5, y + 3.), (x, y - 1.)], c);
-            }
-            Glyph::Plus => {
-                p.fill(Rect::new(x - 5., y - 0.9, 10., 1.8), c);
-                p.fill(Rect::new(x - 0.9, y - 5., 1.8, 10.), c);
-            }
-            Glyph::Find => {
-                p.round(Rect::new(x - 5.5, y - 5.5, 9., 9.), 4.5, c, c);
-                p.round(Rect::new(x - 3.8, y - 3.8, 5.6, 5.6), 2.8, KEY.0, KEY.1);
-                p.poly(&[(x + 1.4, y + 2.6), (x + 2.6, y + 1.4), (x + 6., y + 4.8), (x + 4.8, y + 6.)], c);
-            }
-            Glyph::Bin => {
-                p.fill(Rect::new(x - 5., y - 4., 10., 1.6), c);
-                p.fill(Rect::new(x - 2., y - 5.6, 4., 1.6), c);
-                p.poly(&[(x - 4., y - 1.4), (x + 4., y - 1.4), (x + 3.2, y + 5.6), (x - 3.2, y + 5.6)], c);
-            }
-        }
-    }
-    /// A key: raised, a little lighter under the pointer.
-    fn face(&mut self, r: Rect) {
-        let lit = r.contains(self.over.0, self.over.1);
-        let up = |c: u32| if lit { c + 0x0a0a0c } else { c };
-        self.p.round(r, 3., 0x101216, 0x101216);
-        self.p.round(Rect::new(r.x + 1., r.y + 1., r.w - 2., r.h - 2.), 2., up(KEY.0), up(KEY.1));
-        self.p.fill(Rect::new(r.x + 2., r.y + 1., r.w - 4., 1.), 0x5a606e);
-    }
-    fn key(&mut self, g: Glyph, r: Rect, hit: Hit, colour: u32) {
-        self.face(r);
-        self.glyph(g, r, colour);
-        self.hits.push((r, hit));
-    }
-    /// A key with a lamp and a word. Returns where the next one may start.
-    fn lamp(&mut self, word: &str, on: bool, x: f32, y: f32, hit: Hit) -> f32 {
-        let w = self.wide(word, 10.) + 30.;
-        let r = Rect::new(x, y, w, 26.);
-        self.face(r);
-        self.p.round(Rect::new(x + 9., y + 9.5, 7., 7.), 3.5, if on { GREEN } else { 0x14201a }, if on { GREEN } else { 0x14201a });
-        self.say(word, x + 21., y + 16.8, 10., INK, r.x + r.w);
-        self.hits.push((r, hit));
-        x + w + 4.
-    }
-    /// A slider lying down, `at` from nought to one.
-    fn slide(&mut self, r: Rect, at: f32, hit: Hit) {
-        self.p.round(Rect::new(r.x, r.y + r.h / 2. - 4., r.w, 8.), 4., 0x050607, 0x14171b);
-        let x = r.x + (r.w - 28.) * at.clamp(0., 1.);
-        self.face(Rect::new(x, r.y + r.h / 2. - 8., 28., 16.));
-        self.p.fill(Rect::new(x + 13., r.y + r.h / 2. - 4., 2., 8.), 0x14171b);
-        self.hits.push((r, hit));
-    }
-    fn title_bar(&mut self, r: Rect, word: &str, player: bool) {
-        self.hits.push((r, Hit::Drag));
-        let w = self.wide(word, 11.);
-        let middle = r.x + r.w / 2.;
-        for k in 0..3 {
-            let y = r.y + 9. + k as f32 * 3.5;
-            let left = r.x + if player { 32. } else { 12. };
-            self.p.fill(Rect::new(left, y, middle - w / 2. - 10. - left, 1.), 0x545a68);
-            let from = middle + w / 2. + 10.;
-            let end = r.x + r.w - if player { 78. } else { 34. };
-            self.p.fill(Rect::new(from, y, end - from, 1.), 0x545a68);
-        }
-        self.say(word, middle - w / 2., r.y + 17., 11., 0xc9cedb, r.x + r.w);
-        if player {
-            // The mark: the moon over the water, on its own violet.
-            let m = Rect::new(r.x + 9., r.y + 6., 15., 15.);
-            self.p.round(m, 4., 0x7b6cff, 0x24186e);
-            self.p.round(Rect::new(m.x + 4., m.y + 2.5, 7., 7.), 3.5, 0xffffff, 0xffffff);
-            self.p.round(Rect::new(m.x + 6., m.y + 1.5, 6.5, 6.5), 3.2, 0x6e5ff0, 0x5344c4);
-            self.p.fill(Rect::new(m.x + 3., m.y + 11.2, 9., 1.2), 0xffffff);
-        }
-    }
-    fn corner(&mut self, g: Glyph, x: f32, y: f32, hit: Hit) {
-        let r = Rect::new(x, y, 20., 20.);
-        let lit = r.contains(self.over.0, self.over.1);
-        self.glyph(g, r, if lit { 0xffffff } else { 0xc9cedb });
-        self.hits.push((r, hit));
-    }
-    fn spectrum(&mut self, r: Rect, bars: &[f32; BARS], cells: usize) {
-        let w = (r.w - (BARS as f32 - 1.) * 2.) / BARS as f32;
-        let h = r.h / cells as f32;
-        for (i, level) in bars.iter().enumerate() {
-            let lit = (level * cells as f32).round() as usize;
-            for cell in 0..cells {
-                let part = cell as f32 / cells as f32;
-                let c = if part > 0.82 { 0xff7a5c } else if part > 0.6 { 0xf5c43d } else { 0x6dd58c };
-                let at = Rect::new(r.x + i as f32 * (w + 2.), r.y + r.h - (cell as f32 + 1.) * h, w, (h - 1.).max(1.));
-                self.p.fill(at, if cell < lit { c } else { UNLIT });
-            }
-        }
-    }
-    fn time(&mut self, seconds: f32, x: f32, y: f32, w: f32, h: f32) {
-        let t = seconds.max(0.) as u32;
-        let (m, s) = ((t / 60).min(99), t % 60);
+    /// Letters in the list's font, kept between two edges.
+    fn say(&mut self, text: &str, x: i32, y: i32, right: i32, colour: u32) {
         let mut x = x;
-        for (i, d) in [m / 10, m % 10, s / 10, s % 10].into_iter().enumerate() {
-            if i == 2 {
-                for part in [0.3, 0.64] {
-                    self.p.fill(Rect::new(x, y + h * part, w * 0.2, w * 0.2), GREEN);
-                }
-                x += w * 0.5;
+        for c in text.chars() {
+            if x + 5 > right {
+                break;
             }
-            let on = if i == 0 && d == 0 { UNLIT } else { GREEN };
-            self.p.digit(d as u8, x, y, w, h, on, UNLIT);
-            x += w * 1.32;
+            glyph(c, |gx, gy| self.on.dot(x + gx, y + gy, colour));
+            x += 6;
+        }
+    }
+    /// Letters as the skin has them, five by six; starting anywhere, cut at the edges.
+    fn lcd(&mut self, text: &str, x: i32, y: i32, left: i32, right: i32) {
+        let skin = self.skin;
+        let colour = skin.lcd();
+        let step = if skin.text.is_some() { 5 } else { 6 };
+        for (i, c) in text.chars().enumerate() {
+            let at = x + i as i32 * step;
+            if at + 6 < left || at > right {
+                continue;
+            }
+            match &skin.text {
+                Some(sheet) => {
+                    let (col, row) = letter(c);
+                    for yy in 0..6 {
+                        for xx in 0..5 {
+                            if at + xx >= left && at + xx < right {
+                                self.on.dot(at + xx, y + yy, sheet.at(col * 5 + xx, row * 6 + yy));
+                            }
+                        }
+                    }
+                }
+                None => glyph(c, |gx, gy| {
+                    if at + gx >= left && at + gx < right {
+                        self.on.dot(at + gx, y + gy, colour);
+                    }
+                }),
+            }
         }
     }
 }
-
-pub fn draw(p: &mut Painter, f: &mut Fonts, hits: &mut Vec<(Rect, Hit)>, w: f32, h: f32, v: View) {
-    p.clear(BACK);
-    let mut pen = Pen { p, f, hits, over: v.over };
-    if v.units.shade {
-        return shade(&mut pen, w, &v);
+/// Where a letter is in the skins' sheet of small letters.
+fn letter(c: char) -> (i32, i32) {
+    const ROWS: [&str; 3] = ["ABCDEFGHIJKLMNOPQRSTUVWXYZ\"@", "0123456789….:()-'!_+\\/[]^&%,=$#", "ÅÖÄ?* "];
+    let c = crate::sprites::plain(c).to_ascii_uppercase();
+    for (row, letters) in ROWS.iter().enumerate() {
+        if let Some(col) = letters.chars().position(|l| l == c) {
+            return (col as i32, row as i32);
+        }
     }
-    let mut y = 0.;
-    player(&mut pen, Rect::new(0., y, w, MAIN), &v);
-    y += MAIN + GAP;
+    (30, 0)
+}
+
+/// Draw everything, or only what moves while a song plays: the top part.
+pub fn draw(pen: &mut Pen, v: &View, all: bool) {
+    let mut y = 0;
+    if v.units.shade {
+        shade(pen, v);
+        y += SHADE;
+    } else {
+        main(pen, v);
+        y += MAIN;
+    }
+    if !all {
+        return;
+    }
     if v.units.eq {
-        equaliser(&mut pen, Rect::new(0., y, w, EQ), &v);
-        y += EQ + GAP;
+        equalizer(pen, v, y);
+        y += EQ;
+    }
+    if v.units.lab {
+        lab(pen, v, y);
+        y += LAB;
     }
     if v.units.list {
-        playlist(&mut pen, Rect::new(0., y, w, (h - y).max(140.)), &v);
+        list(pen, v, y);
     }
 }
 
-fn share(v: &View, hit: Hit, otherwise: f32) -> f32 {
-    match v.held {
-        Some((held, at)) if held == hit => at,
-        _ => otherwise,
+fn held(v: &View, hit: Hit, value: f32) -> f32 {
+    v.held.filter(|(h, _)| *h == hit).map_or(value, |(_, at)| at).clamp(0., 1.)
+}
+
+fn title(pen: &mut Pen, v: &View, row: i32) {
+    let skin = pen.skin;
+    pen.hit(0, 0, 275, 14, Hit::Drag);
+    pen.on.put(&skin.title, 27, row, 275, 14, 0, 0);
+    let down = |h: Hit| if v.down == Some(h) { 9 } else { 0 };
+    pen.on.put(&skin.title, 0, down(Hit::Full), 9, 9, 6, 3);
+    pen.on.put(&skin.title, 9, down(Hit::Minimise), 9, 9, 244, 3);
+    pen.on.put(&skin.title, if v.down == Some(Hit::Shade) { 9 } else { 0 }, if v.units.shade { 27 } else { 18 }, 9, 9, 254, 3);
+    pen.on.put(&skin.title, 18, down(Hit::Close), 9, 9, 264, 3);
+    for (x, h) in [(6, Hit::Full), (244, Hit::Minimise), (254, Hit::Shade), (264, Hit::Close)] {
+        pen.hit(x, 3, 9, 9, h);
     }
 }
 
-fn progress(v: &View) -> f32 {
-    let now = if v.state.duration > 0. { v.state.position / v.state.duration } else { 0. };
-    share(v, Hit::Seek, now.clamp(0., 1.))
+fn shown_seconds(v: &View) -> f32 {
+    let at = held(v, Hit::Seek, if v.state.duration > 0. { v.state.position / v.state.duration } else { 0. }) * v.state.duration;
+    if v.remaining && v.state.duration > 0. { v.state.duration - at } else if v.state.duration > 0. { at } else { v.state.position }
 }
 
-fn shade(pen: &mut Pen, w: f32, v: &View) {
-    let r = Rect::new(0., 0., w, SHADE);
-    pen.unit(r);
-    pen.hits.push((r, Hit::Drag));
-    let m = Rect::new(10., 10., 16., 16.);
-    pen.p.round(m, 4., 0x7b6cff, 0x24186e);
-    let right = w - 48.;
-    for (i, (g, hit)) in [
-        (Glyph::Previous, Hit::Previous),
-        (if v.state.playing { Glyph::Pause } else { Glyph::Play }, Hit::Pause),
-        (Glyph::Next, Hit::Next),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        pen.key(g, Rect::new(right - 92. + i as f32 * 30., 6., 28., 24.), hit, INK);
+fn shade(pen: &mut Pen, v: &View) {
+    title(pen, v, if v.focused { 29 } else { 42 });
+    let skin = pen.skin;
+    if skin.own {
+        pen.on.fill(20, 3, 218, 9, 0x000000);
     }
-    pen.time(v.state.position, right - 154., 10., 9., 16.);
-    let spec = Rect::new(right - 226., 9., 62., 18.);
-    pen.spectrum(spec, v.bars, 6);
-    pen.hits.push((spec, Hit::Analyzer));
-    let title = v.title.clone().unwrap_or_else(|| "Rillune".into());
-    pen.say(&title, 34., 22.5, 12.5, GREEN, spec.x - 8.);
-    pen.corner(Glyph::Up, w - 46., 8., Hit::Shade);
-    pen.corner(Glyph::Cross, w - 25., 8., Hit::Close);
-    let line = Rect::new(34., SHADE - 4., w - 260. - 34., 2.);
-    pen.p.fill(line, 0x14171b);
-    pen.p.fill(Rect::new(line.x, line.y, line.w * progress(v), 2.), VIOLET);
-}
-
-fn player(pen: &mut Pen, r: Rect, v: &View) {
-    pen.unit(r);
-    pen.title_bar(Rect::new(r.x, r.y, r.w, BAR), "RILLUNE", true);
-    pen.corner(Glyph::Line, r.x + r.w - 70., r.y + 3., Hit::Minimise);
-    pen.corner(Glyph::Up, r.x + r.w - 48., r.y + 3., Hit::Shade);
-    pen.corner(Glyph::Cross, r.x + r.w - 26., r.y + 3., Hit::Close);
-
-    // The clock over the spectrum.
-    let lcd = Rect::new(r.x + 12., r.y + 34., 180., 106.);
-    pen.lcd(lcd);
-    let mark = Rect::new(lcd.x + 8., lcd.y + 16., 18., 18.);
-    let g = if v.state.playing { Glyph::Play } else if v.state.position > 0. { Glyph::Pause } else { Glyph::Stop };
-    pen.glyph(g, mark, GREEN);
-    pen.time(v.state.position, lcd.x + 40., lcd.y + 10., 22., 34.);
-    let spec = Rect::new(lcd.x + 12., lcd.y + 56., lcd.w - 24., 42.);
-    if v.settings.amp_analyzer {
-        pen.spectrum(spec, v.bars, 12);
+    let time = clock(shown_seconds(v));
+    if skin.own {
+        marquee(pen, v, 22, 4, 108);
     }
-    pen.hits.push((spec, Hit::Analyzer));
-
-    // What plays, what it is, and the line being sung.
-    let x = lcd.x + lcd.w + 10.;
-    let right = r.x + r.w - 12.;
-    let mq = Rect::new(x, r.y + 34., right - x, 32.);
-    pen.lcd(mq);
-    let title = v.title.clone().unwrap_or_else(|| "Rillune".into());
-    let wide = pen.wide(&title, 14.);
-    let shift = if wide > mq.w - 24. { v.marquee % (wide + 48.) } else { 0. };
-    pen.p.clip(mq);
-    pen.say(&title, mq.x + 12. - shift, mq.y + 21., 14., GREEN, f32::MAX);
-    if wide > mq.w - 24. {
-        pen.say(&title, mq.x + 12. - shift + wide + 48., mq.y + 21., 14., GREEN, f32::MAX);
-    }
-    pen.p.unclip();
-    let mut at = x + 2.;
-    for fact in &v.facts {
-        at = pen.say(fact, at, r.y + 84.5, 11., GREEN, right) + 14.;
-    }
-    if v.facts.is_empty() {
-        pen.say("Nothing playing", at, r.y + 84.5, 11., 0x5f7a6a, right);
-    }
-    let words = Rect::new(x, r.y + 96., right - x, 44.);
-    pen.lcd(words);
-    if v.units.words {
-        pen.p.clip(words);
-        let size = if pen.wide(&v.line, 14.) > words.w - 24. { 11.5 } else { 14. };
-        pen.say(&v.line, words.x + 12., words.y + 27., size, VIOLET, words.x + words.w - 6.);
-        pen.p.unclip();
-    }
-
-    pen.slide(Rect::new(r.x + 12., r.y + 146., r.w - 24., 20.), progress(v), Hit::Seek);
-    let y = r.y + 172.;
-    let mut kx = r.x + 12.;
-    for (g, hit) in [
-        (Glyph::Previous, Hit::Previous),
-        (Glyph::Play, Hit::Play),
-        (Glyph::Pause, Hit::Pause),
-        (Glyph::Stop, Hit::Stop),
-        (Glyph::Next, Hit::Next),
-    ] {
-        pen.key(g, Rect::new(kx, y, 40., 32.), hit, INK);
-        kx += 44.;
-    }
-    kx += 8.;
-    pen.key(Glyph::Heart, Rect::new(kx, y, 34., 32.), Hit::Like, if v.liked { VIOLET } else { INK });
-    pen.key(Glyph::Open, Rect::new(kx + 38., y, 34., 32.), Hit::Open, INK);
-    let vol = Rect::new(right - 112., y + 6., 112., 20.);
-    pen.say(if v.settings.volume <= 0.001 { "MUTE" } else { "VOL" }, vol.x - 34., y + 19.5, 10., MUTED, vol.x);
-    pen.slide(vol, share(v, Hit::Volume, v.settings.volume), Hit::Volume);
-
-    let q = &v.state.queue;
-    let y = r.y + 210.;
-    let mut lx = r.x + 12.;
-    lx = pen.lamp("SHUF", q.shuffle, lx, y, Hit::Shuffle);
-    lx = pen.lamp(if q.repeat == 2 { "ONE" } else { "RPT" }, q.repeat != 0, lx, y, Hit::Repeat);
-    lx = pen.lamp("AUTO", v.settings.autoplay, lx, y, Hit::Autoplay);
-    let words = [
-        ("EQ", v.units.eq, Hit::ShowEq),
-        ("LIST", v.units.list, Hit::ShowList),
-        ("WORDS", v.units.words, Hit::Words),
-        ("SLEEP", v.sleep.is_some(), Hit::Sleep),
-        ("FULL", false, Hit::Full),
-    ];
-    let total: f32 = words.iter().map(|(w, ..)| pen.wide(w, 10.) + 34.).sum();
-    let mut rx = (right - total + 4.).max(lx);
-    for (word, on, hit) in words {
-        rx = pen.lamp(word, on, rx, y, hit);
-    }
-}
-
-fn equaliser(pen: &mut Pen, r: Rect, v: &View) {
-    pen.unit(r);
-    pen.title_bar(Rect::new(r.x, r.y, r.w, BAR), "EQUALISER", false);
-    pen.corner(Glyph::Cross, r.x + r.w - 26., r.y + 3., Hit::ShowEq);
-    let y = r.y + 32.;
-    let mut x = r.x + 12.;
-    x = pen.lamp("LEVEL", v.settings.normalize, x, y, Hit::Level);
-    x = pen.lamp("LINK", v.settings.link_pitch, x, y, Hit::Link);
-    let flat = v.settings.eq == [0.; 10] && v.settings.speed == 1. && v.settings.pitch == 0. && v.settings.reverb == 0.;
-    pen.lamp("RESET", !flat, x, y, Hit::Reset);
-    let w = pen.wide(&v.preset, 12.) + 28.;
-    let key = Rect::new(r.x + r.w - 12. - w, y, w, 26.);
-    pen.face(key);
-    pen.say(&v.preset, key.x + 14., key.y + 17.5, 12., INK, key.x + key.w);
-    pen.hits.push((key, Hit::Preset));
-
-    let side = 172.;
-    let bands = Rect::new(r.x + 12., r.y + 68., r.w - 24. - side - 16., 82.);
-    let each = bands.w / 10.;
-    for (i, name) in ["31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"].into_iter().enumerate() {
-        let gain = share(v, Hit::Band(i), 0.5 - v.settings.eq[i] / 24.);
-        let x = bands.x + i as f32 * each + each / 2.;
-        pen.p.round(Rect::new(x - 4., bands.y, 8., bands.h), 4., 0xd9ac36, 0x5fba7a);
-        pen.p.fill(Rect::new(x - 1., bands.y + 4., 2., bands.h - 8.), 0x14171b);
-        pen.face(Rect::new(x - 10., bands.y + (bands.h - 12.) * gain.clamp(0., 1.), 20., 12.));
-        let w = pen.wide(name, 9.5);
-        pen.say(name, x - w / 2., bands.y + bands.h + 14., 9.5, MUTED, r.x + r.w);
-        pen.hits.push((Rect::new(x - each / 2., bands.y, each, bands.h), Hit::Band(i)));
-    }
-    let x = r.x + r.w - 12. - side;
-    pen.p.fill(Rect::new(x - 12., bands.y, 1., bands.h + 12.), EDGE);
-    let s = v.settings;
-    for (i, (name, at, hit, shown)) in [
-        ("Speed", (s.speed - 0.5) / 1.25, Hit::Speed, format!("{:.2}x", s.speed)),
-        ("Pitch", (s.pitch + 12.) / 24., Hit::Pitch, format!("{:+.1}", s.pitch)),
-        ("Reverb", s.reverb, Hit::Reverb, format!("{:.0}%", s.reverb * 100.)),
-    ]
-    .into_iter()
-    .enumerate()
-    {
-        let y = bands.y + i as f32 * 32.;
-        pen.say(name, x, y + 14., 11., 0xc3c8d2, x + 44.);
-        pen.slide(Rect::new(x + 44., y, 86., 20.), share(v, hit, at), hit);
-        let w = pen.wide(&shown, 10.);
-        pen.say(&shown, x + side - w, y + 13.5, 10., GREEN, x + side + 1.);
-    }
-}
-
-fn playlist(pen: &mut Pen, r: Rect, v: &View) {
-    pen.unit(r);
-    pen.title_bar(Rect::new(r.x, r.y, r.w, BAR), "PLAYLIST", false);
-    pen.corner(Glyph::Cross, r.x + r.w - 26., r.y + 3., Hit::ShowList);
-    let list = Rect::new(r.x + 12., r.y + 30., r.w - 24., r.h - 30. - 46.);
-    pen.lcd(list);
-    let q = &v.state.queue;
-    let shown = ((list.h - 8.) / ROW).floor().max(1.) as usize;
-    let start = v.scroll.min(q.tracks.len().saturating_sub(shown));
-    for (n, (i, t)) in q.tracks.iter().enumerate().skip(start).take(shown).enumerate() {
-        let row = Rect::new(list.x + 4., list.y + 4. + n as f32 * ROW, list.w - 8., ROW);
-        let playing = q.current == Some(i);
-        if v.selected == Some(i) {
-            pen.p.round(row, 3., CHOSEN, CHOSEN);
-        } else if row.contains(pen.over.0, pen.over.1) {
-            pen.p.round(row, 3., 0x12171a, 0x12171a);
+    pen.lcd(&time, 166 - time.len() as i32 * if skin.text.is_some() { 5 } else { 6 }, 4, 132, 168);
+    let x = 226;
+    let at = held(v, Hit::Seek, if v.state.duration > 0. { v.state.position / v.state.duration } else { 0. });
+    pen.on.fill(x, 4, 17, 7, 0x0a0b10);
+    pen.on.fill(x + (at * 14.) as i32, 4, 3, 7, skin.vis[6]);
+    pen.hit(x, 3, 17, 9, Hit::Seek);
+    for (i, h) in [Hit::Previous, Hit::Play, Hit::Pause, Hit::Stop, Hit::Next, Hit::Open].into_iter().enumerate() {
+        let x = 169 + 9 * i as i32;
+        if skin.own {
+            pen.on.fill(x, 4, 8, 7, 0x10111a);
+            let sign = ["\"", ">", "=", "#", "'", "^"][i];
+            let _ = sign;
+            let c = if v.down == Some(h) { skin.lcd() } else { 0xc8cde0 };
+            match i {
+                0 => tri(pen, x + 2, 5, true, c),
+                1 => tri(pen, x + 2, 5, false, c),
+                2 => {
+                    pen.on.fill(x + 2, 5, 1, 5, c);
+                    pen.on.fill(x + 5, 5, 1, 5, c);
+                }
+                3 => pen.on.fill(x + 2, 5, 4, 5, c),
+                4 => {
+                    tri(pen, x + 2, 5, false, c);
+                    pen.on.fill(x + 6, 5, 1, 5, c);
+                }
+                _ => {
+                    pen.on.fill(x + 2, 9, 5, 1, c);
+                    pen.on.fill(x + 3, 7, 3, 1, c);
+                    pen.on.fill(x + 4, 6, 1, 1, c);
+                }
+            }
         }
-        let colour = if playing { 0xffffff } else { GREEN };
-        let name = if t.artist.is_empty() { t.title.clone() } else { format!("{} - {}", t.artist, t.title) };
-        let len = if t.duration > 0. { clock(t.duration as f32) } else { String::new() };
-        let w = pen.wide(&len, 12.);
-        pen.say(&format!("{}. {}", i + 1, name), row.x + 8., row.y + 15.5, 12., colour, row.x + row.w - w - 18.);
-        pen.say(&len, row.x + row.w - w - 8., row.y + 15.5, 12., colour, row.x + row.w);
-        pen.hits.push((row, Hit::Row(i)));
+        pen.hit(x, 3, 9, 9, h);
     }
-    if q.tracks.len() > shown {
-        let part = list.h - 8.;
-        let h = (part * shown as f32 / q.tracks.len() as f32).max(16.);
-        let at = (part - h) * start as f32 / (q.tracks.len() - shown) as f32;
-        pen.p.round(Rect::new(list.x + list.w - 4., list.y + 4. + at, 3., h), 1.5, 0x3d5246, 0x3d5246);
+}
+fn tri(pen: &mut Pen, x: i32, y: i32, left: bool, c: u32) {
+    for i in 0..3 {
+        let h = 5 - 2 * i;
+        pen.on.fill(if left { x + 3 - i } else { x + i }, y + i, 1, h, c);
+    }
+}
+
+/// The song's name going round, or the words being sung while there are any.
+fn marquee(pen: &mut Pen, v: &View, x: i32, y: i32, w: i32) {
+    let skin = pen.skin;
+    let step = if skin.text.is_some() { 5 } else { 6 };
+    let say = match v.held {
+        Some((Hit::Volume, _)) => format!("Volume: {}%", (v.settings.volume * 100.).round()),
+        Some((Hit::Balance, _)) => match (v.settings.balance * 100.).round() as i32 {
+            0 => "Balance: center".into(),
+            b if b < 0 => format!("Balance: {}% left", -b),
+            b => format!("Balance: {b}% right"),
+        },
+        Some((Hit::Seek, at)) => format!("Seek to: {}/{} ({}%)", clock(at * v.state.duration), clock(v.state.duration), (at * 100.) as i32),
+        Some((Hit::Band(i), _)) => format!("EQ: {} Hz: {:+.1} dB", ["31", "62", "125", "250", "500", "1K", "2K", "4K", "8K", "16K"][i.min(9)], v.settings.eq[i.min(9)]),
+        Some((Hit::Preamp, _)) => format!("Preamp: {:+.1} dB", v.settings.preamp),
+        Some((Hit::Speed, _)) => format!("Speed: {:.2}x", v.settings.speed),
+        _ if v.state.loading => "Loading...".into(),
+        _ if !v.state.status.is_empty() && !v.state.playing => v.state.status.clone(),
+        _ if v.units.words && !v.line.is_empty() => v.line.clone(),
+        _ => v.title.clone().unwrap_or_else(|| "Rillune - drop some music here".into()),
+    };
+    let long = say.chars().count() as i32 * step;
+    if long <= w {
+        pen.lcd(&say, x, y, x, x + w);
+    } else {
+        let whole = format!("{say}  ***  ");
+        let round = whole.chars().count() as i32 * step;
+        let off = (v.marquee as i32).rem_euclid(round);
+        pen.lcd(&whole, x - off, y, x, x + w);
+        pen.lcd(&whole, x - off + round, y, x, x + w);
+    }
+}
+
+fn main(pen: &mut Pen, v: &View) {
+    let skin = pen.skin;
+    pen.on.put(&skin.main, 0, 0, 275, 116, 0, 0);
+    title(pen, v, if v.focused { 0 } else { 15 });
+    // The letters beside the display.
+    let lit = [(Hit::Full, false), (Hit::Like, v.liked), (Hit::Sleep, v.sleep.is_some()), (Hit::Words, v.units.words), (Hit::ShowLab, v.units.lab)];
+    for (i, (h, on)) in lit.into_iter().enumerate() {
+        let y = 22 + 9 * i as i32;
+        if skin.own {
+            pen.on.put(&skin.title, if on || v.down == Some(h) { 313 } else { 304 }, 9 * i as i32, 8, 9, 10, y);
+        }
+        pen.hit(10, y, 9, 9, h);
+    }
+    let playing = v.state.playing;
+    let sx = if playing { 0 } else if v.state.position > 0. && v.state.queue.current.is_some() { 9 } else { 18 };
+    pen.on.put(&skin.state, sx, 0, 9, 9, 26, 28);
+    // The time. A minus before it when it is what is left.
+    let seconds = shown_seconds(v).max(0.) as u32;
+    let minutes = seconds / 60;
+    let (a, b) = if minutes < 100 { (minutes / 10, minutes % 10) } else { (minutes / 60 % 10, minutes % 60 / 10) };
+    for (d, x) in [(a, 48), (b, 60), (seconds % 60 / 10, 78), (seconds % 10, 90)] {
+        pen.on.put(&skin.numbers, d as i32 * 9, 0, 9, 13, x, 26);
+    }
+    if v.remaining {
+        pen.on.fill(39, 32, 6, 1, skin.lcd());
+    }
+    if skin.own {
+        pen.on.fill(72, 29, 2, 2, skin.lcd());
+        pen.on.fill(72, 35, 2, 2, skin.lcd());
+    }
+    pen.hit(36, 24, 64, 17, Hit::Time);
+    analyser(pen, v, 24, 43);
+    pen.hit(22, 43, 78, 17, Hit::Analyzer);
+    marquee(pen, v, 111, if skin.text.is_some() { 27 } else { 26 }, 153);
+    let ty = if skin.text.is_some() { 43 } else { 42 };
+    pen.lcd(&v.kbps, 111 + (3 - v.kbps.len().min(3) as i32) * 5, ty, 111, 128);
+    pen.lcd(&v.khz, 156 + (2 - v.khz.len().min(2) as i32) * 5, ty, 155, 169);
+    let on = v.state.queue.current.is_some();
+    pen.on.put(&skin.mono, 29, if on { 12 } else { 12 }, 27, 12, 212, 41);
+    pen.on.put(&skin.mono, 0, if on { 0 } else { 12 }, 29, 12, 239, 41);
+    // Volume and balance: a picture for each of 28 places, and a handle on it.
+    let volume = held(v, Hit::Volume, v.settings.volume);
+    pen.on.put(&skin.volume, 0, (volume * 27.).round() as i32 * 15, 68, 13, 107, 57);
+    pen.on.put(&skin.volume, if v.down == Some(Hit::Volume) { 0 } else { 15 }, 422, 14, 11, 107 + (volume * 51.).round() as i32, 58);
+    pen.hit(107, 57, 65, 13, Hit::Volume);
+    let balance = held(v, Hit::Balance, v.settings.balance / 2. + 0.5);
+    pen.on.put(&skin.balance, 9, ((balance - 0.5).abs() * 54.).round() as i32 * 15, 38, 13, 177, 57);
+    pen.on.put(&skin.balance, if v.down == Some(Hit::Balance) { 0 } else { 15 }, 422, 14, 11, 177 + (balance * 24.).round() as i32, 58);
+    pen.hit(177, 57, 38, 13, Hit::Balance);
+    let down = |h: Hit| v.down == Some(h);
+    for (x, sx, h, on) in [(219, 0, Hit::ShowEq, v.units.eq), (242, 23, Hit::ShowList, v.units.list)] {
+        pen.on.put(&skin.shuffle, sx + if down(h) { 46 } else { 0 }, if on { 73 } else { 61 }, 23, 12, x, 58);
+        pen.hit(x, 58, 23, 12, h);
+    }
+    let at = held(v, Hit::Seek, if v.state.duration > 0. { v.state.position / v.state.duration } else { 0. });
+    pen.on.put(&skin.seek, 0, 0, 248, 10, 16, 72);
+    if v.state.duration > 0. {
+        pen.on.put(&skin.seek, if down(Hit::Seek) { 278 } else { 248 }, 0, 29, 10, 16 + (at * 219.).round() as i32, 72);
+    }
+    pen.hit(16, 72, 248, 10, Hit::Seek);
+    for (i, h) in [Hit::Previous, Hit::Play, Hit::Pause, Hit::Stop, Hit::Next].into_iter().enumerate() {
+        let w = if i == 4 { 22 } else { 23 };
+        pen.on.put(&skin.buttons, i as i32 * 23, if down(h) { 18 } else { 0 }, w, 18, 16 + i as i32 * 23, 88);
+        pen.hit(16 + i as i32 * 23, 88, w, 18, h);
+    }
+    pen.on.put(&skin.buttons, 114, if down(Hit::Open) { 16 } else { 0 }, 22, 16, 136, 89);
+    pen.hit(136, 89, 22, 16, Hit::Open);
+    let lamp = |on: bool, h: Hit| if on { 30 } else { 0 } + if down(h) { 15 } else { 0 };
+    pen.on.put(&skin.shuffle, 28, lamp(v.state.queue.shuffle, Hit::Shuffle), 47, 15, 164, 89);
+    pen.hit(164, 89, 47, 15, Hit::Shuffle);
+    pen.on.put(&skin.shuffle, 0, lamp(v.state.queue.repeat > 0, Hit::Repeat), 28, 15, 211, 89);
+    if v.state.queue.repeat == 2 {
+        pen.say("1", 234, 89, 240, skin.lcd());
+    }
+    pen.hit(211, 89, 28, 15, Hit::Repeat);
+    // The corner: the songs that go on by themselves, and how long until it sleeps.
+    if skin.own {
+        let c = if v.settings.autoplay { skin.lcd() } else { 0x4a5070 };
+        pen.say("AUTO", 245, 89, 272, c);
+        if let Some(left) = &v.sleep {
+            let left = left.split(' ').next().unwrap_or_default();
+            let left = left.split(':').next().unwrap_or(left);
+            pen.say(&format!("z{left}"), 245, 99, 272, skin.songs[1]);
+        }
+    }
+    pen.hit(243, 87, 29, 10, Hit::Autoplay);
+}
+
+fn analyser(pen: &mut Pen, v: &View, x: i32, y: i32) {
+    let skin = pen.skin;
+    if !v.settings.amp_analyzer {
+        return;
+    }
+    for yy in 0..16 {
+        for xx in 0..76 {
+            pen.on.dot(x + xx, y + yy, if xx % 2 == 0 && yy % 2 == 1 { skin.vis[1] } else { skin.vis[0] });
+        }
+    }
+    for (i, (bar, peak)) in v.bars.iter().zip(v.peaks).enumerate() {
+        let tall = (bar * 16.).round() as i32;
+        let bx = x + i as i32 * 4;
+        for k in 0..tall.min(16) {
+            pen.on.fill(bx, y + 15 - k, 3, 1, skin.vis[(2 + 15 - k) as usize]);
+        }
+        let top = (peak * 16.).round() as i32;
+        if top > 0 {
+            pen.on.fill(bx, y + 16 - top.min(16), 3, 1, skin.vis[23]);
+        }
+    }
+}
+
+fn equalizer(pen: &mut Pen, v: &View, y: i32) {
+    let skin = pen.skin;
+    pen.on.put(&skin.eq, 0, 0, 275, 116, 0, y);
+    pen.on.put(&skin.eq, 0, if v.focused { 134 } else { 149 }, 275, 14, 0, y);
+    pen.hit(0, y, 275, 14, Hit::Drag);
+    pen.on.put(&skin.eq, 0, if v.down == Some(Hit::ShowEq) { 125 } else { 116 }, 9, 9, 264, y + 3);
+    pen.hit(264, y + 3, 9, 9, Hit::ShowEq);
+    let down = |h: Hit| v.down == Some(h);
+    let lamp = |x: i32, on: bool, h: Hit| x + if on { 59 } else { 0 } + if down(h) { 118 } else { 0 };
+    let on = v.settings.eq.iter().any(|g| g.abs() > 0.01) || v.settings.preamp != 0.;
+    pen.on.put(&skin.eq, lamp(10, on, Hit::Reset), 119, 26, 12, 14, y + 18);
+    pen.hit(14, y + 18, 26, 12, Hit::Reset);
+    pen.on.put(&skin.eq, lamp(36, v.settings.normalize, Hit::Level), 119, 32, 12, 40, y + 18);
+    pen.hit(40, y + 18, 32, 12, Hit::Level);
+    pen.on.put(&skin.eq, 224, if down(Hit::Preset) { 176 } else { 164 }, 44, 12, 217, y + 18);
+    pen.hit(217, y + 18, 44, 12, Hit::Preset);
+    // The curve, in the colours the skin has for each height.
+    pen.on.put(&skin.eq, 0, 294, 113, 19, 86, y + 17);
+    let mut last = None;
+    for x in 0..113 {
+        let t = (x as f32 - 2.) / 108. * 9.;
+        let hz = 31.25 * 2f32.powf(t);
+        let db = rillune_core::dsp::response(&v.settings.eq, hz).clamp(-12., 12.);
+        let yy = 9 - (db / 12. * 9.).round() as i32;
+        let (from, to) = last.map_or((yy, yy), |l: i32| (l.min(yy), l.max(yy)));
+        for k in from..=to {
+            pen.on.dot(86 + x, y + 17 + k, skin.eq.at(115, 294 + k));
+        }
+        last = Some(yy);
+    }
+    let values: Vec<(Hit, f32, i32)> = std::iter::once((Hit::Preamp, v.settings.preamp, 21))
+        .chain(v.settings.eq.iter().enumerate().map(|(i, g)| (Hit::Band(i), *g, 78 + 18 * i as i32)))
+        .collect();
+    for (h, gain, x) in values {
+        let up = 1. - held(v, h, 0.5 - gain / 24.);
+        let f = (up * 27.).round() as i32;
+        pen.on.put(&skin.eq, 13 + (f % 14) * 15, 164 + (f / 14) * 65, 14, 63, x, y + 38);
+        pen.on.put(&skin.eq, 0, if down(h) { 176 } else { 164 }, 11, 11, x + 1, y + 38 + ((1. - up) * 51.).round() as i32);
+        pen.hit(x, y + 38, 14, 63, h);
+    }
+}
+
+/// The frame the list and the lab are put in, from the list's sheet.
+fn window(pen: &mut Pen, v: &View, y: i32, h: i32, name: Option<&str>) {
+    let skin = pen.skin;
+    let top = if v.focused { 0 } else { 21 };
+    let s = &skin.list;
+    pen.on.put(s, 0, top, 25, 20, 0, y);
+    for i in 0..9 {
+        pen.on.put(s, 127, top, 25, 20, 25 + 25 * i, y);
+    }
+    pen.on.put(s, 153, top, 25, 20, 250, y);
+    match name {
+        None => pen.on.put(s, 26, top, 100, 20, 87, y),
+        Some(name) => {
+            let w = name.len() as i32 * 6;
+            let ground = s.at(26 + 22, top + 5);
+            pen.on.fill(137 - w / 2 - 5, y + 4, w + 9, 11, ground);
+            pen.say(name, 137 - w / 2, y + 5, 270, if v.focused { 0xf4f0dc } else { 0x9098b4 });
+        }
+    }
+    let mut at = y + 20;
+    while at < y + h {
+        let piece = PIECE.min(y + h - at);
+        pen.on.put(s, 0, 42, 12, piece, 0, at);
+        pen.on.put(s, 31, 42, 20, piece, 255, at);
+        at += piece;
+    }
+    pen.hit(0, y, 275, 20, Hit::Drag);
+}
+
+fn lab(pen: &mut Pen, v: &View, y: i32) {
+    let skin = pen.skin;
+    window(pen, v, y, LAB, Some("SOUND LAB"));
+    pen.on.fill(12, y + 20, 243, LAB - 22, skin.songs[2]);
+    pen.on.fill(0, y + LAB - 2, 275, 2, 0x1e2030);
+    pen.hit(264, y + 3, 9, 9, Hit::ShowLab);
+    let s = v.settings;
+    let linked = s.linked();
+    let knobs = [
+        (Hit::Speed, if linked { "SPEED" } else { "Speed" }, (s.speed - 0.5) / 1.5, format!("{:.2}x", s.speed)),
+        (Hit::Pitch, "Pitch", s.pitch / 24. + 0.5, format!("{:+.1}", s.pitch)),
+        (Hit::Reverb, "Reverb", s.reverb, format!("{:.0}%", s.reverb * 100.)),
+        (Hit::Echo, "Echo", s.echo, format!("{:.0}%", s.echo * 100.)),
+        (Hit::Drive, "Drive", s.distortion, format!("{:.0}%", s.distortion * 100.)),
+        (Hit::Crossfade, "Fade", s.crossfade / 12., format!("{:.1}s", s.crossfade)),
+    ];
+    for (i, (h, name, value, shown)) in knobs.into_iter().enumerate() {
+        let (x, yy) = (17 + 121 * (i as i32 / 3), y + 24 + 14 * (i as i32 % 3));
+        let on = held(v, h, value);
+        pen.say(name, x, yy + 1, x + 40, skin.songs[0]);
+        pen.on.fill(x + 40, yy + 3, 44, 4, 0x14161f);
+        pen.on.fill(x + 40, yy + 6, 44, 1, 0x3c4058);
+        pen.on.fill(x + 41, yy + 4, (on * 42.) as i32, 2, skin.vis[(17. - on * 15.) as usize]);
+        pen.on.put(&skin.eq, 0, if v.down == Some(h) { 176 } else { 164 }, 11, 11, x + 40 + (on * 33.) as i32, yy - 1);
+        pen.say(&shown, x + 87, yy + 1, x + 119, skin.songs[1]);
+        pen.hit(x + 40, yy - 1, 44, 11, h);
+    }
+    let foot = y + LAB - 17;
+    let lamp = |pen: &mut Pen, x: i32, name: &str, on: bool, h: Hit| {
+        let w = name.len() as i32 * 6 + 14;
+        pen.on.fill(x, foot + 2, 5, 5, if on { skin.songs[0] } else { 0x1c3a24 });
+        pen.say(name, x + 8, foot + 1, 255, skin.songs[if v.down == Some(h) { 1 } else { 0 }]);
+        pen.hit(x, foot, w, 10, h);
+        x + w + 4
+    };
+    let x = lamp(pen, 17, "LINK", linked, Hit::Link);
+    let x = lamp(pen, x, "LEVEL", s.normalize, Hit::Level);
+    let x = lamp(pen, x, "RESET", false, Hit::Reset);
+    let name: String = v.preset.chars().take(((252 - x - 8) / 6).max(0) as usize).collect();
+    lamp(pen, x, &name, false, Hit::Preset);
+}
+
+fn list(pen: &mut Pen, v: &View, y: i32) {
+    let skin = pen.skin;
+    let high = LIST_FRAME + v.units.pieces.clamp(1, 20) * PIECE;
+    window(pen, v, y, high - 38, None);
+    let foot = y + high - 38;
+    pen.on.put(&skin.list, 0, 72, 125, 38, 0, foot);
+    pen.on.put(&skin.list, 126, 72, 150, 38, 125, foot);
+    pen.hit(264, y + 3, 9, 9, Hit::ShowList);
+    let rows = v.units.rows();
+    let inner = v.units.pieces.clamp(1, 20) * PIECE;
+    pen.on.fill(12, y + 20, 243, inner, skin.songs[2]);
+    let q = &v.state.queue;
+    for r in 0..rows {
+        let i = v.scroll + r;
+        let Some(t) = q.tracks.get(i) else { break };
+        let ry = y + 21 + r as i32 * ROW;
+        if v.selected == Some(i) {
+            pen.on.fill(12, ry - 1, 243, ROW, skin.songs[3]);
+        }
+        let colour = skin.songs[usize::from(q.current == Some(i))];
+        let length = if t.duration > 0. { clock(t.duration as f32) } else { String::new() };
+        let end = 252 - length.len() as i32 * 6;
+        pen.say(&length, end, ry, 256, colour);
+        let name = if t.artist.is_empty() { t.title.clone() } else { format!("{} - {}", t.artist, t.title) };
+        pen.say(&format!("{}. {name}", i + 1), 14, ry, end - 4, colour);
+        pen.hit(12, ry - 1, 243, ROW, Hit::Row(i));
     }
     if q.tracks.is_empty() {
-        let text = "Drop songs here, or press the key with the plus.";
-        let w = pen.wide(text, 12.);
-        pen.say(text, list.x + (list.w - w) / 2., list.y + list.h / 2. + 4., 12., 0x5f7a6a, list.x + list.w);
+        pen.say("Drop music here, or press ADD.", 46, y + 20 + inner / 2 - 4, 252, skin.songs[0]);
     }
-    let y = r.y + r.h - 40.;
-    for (i, (g, hit)) in [(Glyph::Plus, Hit::Open), (Glyph::Line, Hit::Remove), (Glyph::Bin, Hit::Clear), (Glyph::Find, Hit::Find)].into_iter().enumerate() {
-        pen.key(g, Rect::new(r.x + 12. + i as f32 * 38., y, 34., 30.), hit, if hit == Hit::Find && v.find.is_some() { GREEN } else { INK });
+    let most = q.tracks.len().saturating_sub(rows).max(1) as f32;
+    let at = held(v, Hit::Scroll, v.scroll as f32 / most);
+    pen.on.put(&skin.list, if v.down == Some(Hit::Scroll) { 61 } else { 52 }, 53, 8, 18, 260, y + 20 + (at * (inner - 18) as f32) as i32);
+    pen.hit(258, y + 20, 12, inner, Hit::Scroll);
+    for (i, h) in [Hit::Open, Hit::Remove, Hit::Find, Hit::Clear].into_iter().enumerate() {
+        pen.hit(11 + 29 * i as i32, foot + 8, 27, 18, h);
+        if v.down == Some(h) {
+            pen.on.fill(11 + 29 * i as i32, foot + 8, 27, 1, 0x14151f);
+            pen.on.fill(11 + 29 * i as i32, foot + 8, 1, 18, 0x14151f);
+        }
     }
-    let total: f64 = q.tracks.iter().map(|t| t.duration).sum();
-    let text = match (v.find, &v.sleep) {
-        (Some(words), _) => format!("Find: {words}_"),
-        (None, Some(left)) => format!("Sleep: {left}"),
-        _ => format!("{} / {}   {} songs", clock(v.state.position), clock(total as f32), q.tracks.len()),
+    let whole: f64 = q.tracks.iter().map(|t| t.duration.max(0.)).sum();
+    let say = match v.find {
+        Some(words) => format!("{words}_"),
+        None => format!("{}/{}", clock(v.state.position), clock(whole as f32)),
     };
-    let w = pen.wide(&text, 12.);
-    pen.say(&text, r.x + r.w - 14. - w, y + 19., 12., GREEN, r.x + r.w - 8.);
+    let from = say.chars().count().saturating_sub(15);
+    let say: String = say.chars().skip(from).collect();
+    pen.lcd(&say, 135, foot + 12, 133, 227);
+    pen.hit(125 + 130, foot + 18, 20, 20, Hit::Grow);
+    for k in 0..4 {
+        for j in 0..=k {
+            pen.on.dot(125 + 146 - j * 2, foot + 28 + k * 2, 0x8088a8);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use rillune_core::model::{Queue, Track};
+    use std::sync::Arc;
 
-    fn frame(units: Units, songs: usize) -> (Vec<(Rect, Hit)>, f32) {
-        let (w, h) = (WIDTH as usize, units.opens() as usize);
-        let mut buf = vec![0u32; w * h];
-        let mut fonts = Fonts::new(crate::FONT);
-        let mut hits = Vec::new();
-        let mut state = State::default();
-        let tracks = (0..songs).map(|i| Track { title: format!("Song {i}"), duration: 200., ..Track::default() }).collect();
-        state.queue = std::sync::Arc::new(Queue { tracks, current: Some(0), ..Queue::default() });
-        let settings = Settings::default();
-        let view = View {
-            state: &state,
-            settings: &settings,
-            units,
-            title: Some("Artist - a title long enough that it has to run along its window to be read".into()),
-            facts: vec!["FLAC".into(), "96 kHz".into()],
-            liked: true,
-            line: "A line of the song".into(),
-            sleep: None,
-            preset: "Default".into(),
-            bars: &[0.5; BARS],
-            marquee: 40.,
-            scroll: 0,
-            selected: Some(1),
-            find: None,
-            held: None,
-            over: (0., 0.),
-        };
-        let mut p = Painter::new(&mut buf, w, h, 1.);
-        draw(&mut p, &mut fonts, &mut hits, w as f32, h as f32, view);
-        assert!(buf.iter().any(|&c| c != buf[0]), "something was drawn");
-        (hits, h as f32)
-    }
-
-    #[test]
-    fn every_control_can_be_pressed_and_none_is_off_the_window() {
-        let (hits, h) = frame(Units::default(), 3);
-        use Hit::*;
-        for wanted in [
-            Drag, Minimise, Shade, Close, Full, Previous, Play, Pause, Stop, Next, Like, Open, Shuffle, Repeat, Autoplay, ShowEq, ShowList,
-            Words, Sleep, Seek, Volume, Analyzer, Remove, Clear, Find, Preset, Reset, Level, Link, Band(0), Band(9), Speed, Pitch, Reverb,
-        ] {
-            assert!(hits.iter().any(|(_, hit)| *hit == wanted), "{wanted:?} has nowhere to be pressed");
-        }
-        assert_eq!(hits.iter().filter(|(_, hit)| matches!(hit, Row(_))).count(), 3);
-        for (r, hit) in &hits {
-            assert!(r.x >= 0. && r.y >= 0. && r.x + r.w <= WIDTH + 0.5 && r.y + r.h <= h + 0.5, "{hit:?} is off the window: {r:?}");
-        }
-        // No two controls of the player's bottom row cover each other.
-        let lamps: Vec<Rect> = hits.iter().filter(|(_, h)| matches!(h, Shuffle | Repeat | Autoplay | Words | Sleep | Full)).map(|(r, _)| *r).collect();
-        for (i, a) in lamps.iter().enumerate() {
-            assert!(lamps.iter().skip(i + 1).all(|b| a.x + a.w <= b.x + 0.1 || b.x + b.w <= a.x + 0.1), "lamps overlap");
+    fn view<'a>(state: &'a State, settings: &'a Settings, units: Units, bars: &'a [f32; BARS]) -> View<'a> {
+        View {
+            state, settings, units, bars, peaks: bars,
+            title: Some("Somebody - A name that is too long for the display it is shown on".into()),
+            kbps: "1411".into(), khz: "44".into(), liked: true, line: String::new(), sleep: Some("12:00 left".into()),
+            preset: "A preset with a very long name of its own".into(), marquee: 33., remaining: true, scroll: 0,
+            selected: Some(1), find: None, held: None, down: None, focused: true,
         }
     }
 
     #[test]
-    fn a_unit_put_away_takes_its_room_with_it() {
-        let all = Units::default();
-        let bare = Units { eq: false, list: false, ..all };
-        assert!(bare.opens() < all.opens() && bare.opens() == bare.least());
-        assert_eq!(Units { shade: true, ..all }.opens(), SHADE);
-        let (hits, _) = frame(Units { shade: true, ..all }, 3);
-        for wanted in [Hit::Drag, Hit::Shade, Hit::Close, Hit::Pause, Hit::Next] {
-            assert!(hits.iter().any(|(_, h)| *h == wanted));
+    fn every_arrangement_is_drawn_and_every_control_can_be_reached() {
+        let skin = Skin::own();
+        let mut q = Queue::default();
+        q.tracks = (0..200).map(|i| Track { id: i.to_string(), title: format!("Song {i} žćč 字"), artist: "Somebody".into(), duration: 200., ..Track::default() }).collect();
+        q.current = Some(3);
+        let state = State { queue: Arc::new(q), playing: true, position: 61., duration: 200., ..State::default() };
+        let settings = Settings { amp_analyzer: true, speed: 2., pitch: 12., reverb: 1., echo: 1., distortion: 1., crossfade: 12., balance: 1., preamp: 12., eq: [12.; 10], volume: 1., ..Settings::default() };
+        let bars = [1.; BARS];
+        for n in 0..32 {
+            let units = Units { eq: n & 1 > 0, list: n & 2 > 0, lab: n & 4 > 0, words: true, shade: n & 8 > 0, pieces: if n & 16 > 0 { 20 } else { 1 } };
+            let mut on = Sheet::new(WIDTH as usize, units.height() as usize, 0xFF00FF);
+            let mut hits = Vec::new();
+            draw(&mut Pen { on: &mut on, skin: &skin, hits: &mut hits }, &view(&state, &settings, units, &bars), true);
+            assert!(!on.px.contains(&0xFF00FF), "a hole in {units:?}");
+            for (r, h) in &hits {
+                assert!(r.x >= 0 && r.y >= 0 && r.x + r.w <= WIDTH && r.y + r.h <= units.height(), "{h:?} {r:?}");
+                let (x, y) = (r.x as f32 + 1., r.y as f32 + 1.);
+                let top = hits.iter().rev().find(|(r, _)| r.contains(x, y)).map(|(_, h)| *h);
+                assert!(top == Some(*h) || *h == Hit::Drag || matches!((top, h), (Some(_), Hit::Row(_))), "{h:?} is under {top:?}");
+            }
         }
-        frame(bare, 0);
+    }
+
+    #[test]
+    fn a_song_longer_than_an_hour_and_no_song_at_all_are_drawn() {
+        let skin = Skin::own();
+        for state in [State::default(), State { position: 9000., duration: 36000., playing: true, ..State::default() }] {
+            let (settings, bars) = (Settings::default(), [0.; BARS]);
+            let units = Units { lab: true, ..Units::default() };
+            let mut on = Sheet::new(WIDTH as usize, units.height() as usize, 0);
+            draw(&mut Pen { on: &mut on, skin: &skin, hits: &mut Vec::new() }, &view(&state, &settings, units, &bars), true);
+        }
     }
 }

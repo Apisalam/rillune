@@ -38,7 +38,7 @@ pub fn is_youtube(source: &str) -> bool {
 }
 /// The source a stored value means now: plain YouTube is YouTube Music.
 pub fn current_source(source: &str) -> &str {
-    if source == LEGACY_YOUTUBE { MUSIC } else { source }
+    if source == LEGACY_YOUTUBE || source == "TIDAL" { MUSIC } else { source }
 }
 /// The Music address for a video id.
 pub fn music_link(video: &str) -> String {
@@ -48,6 +48,12 @@ pub fn music_link(video: &str) -> String {
 /// which keeps its video id. The song's own id stays, so playlists and the history
 /// still find it. Returns whether anything changed.
 pub fn migrate_track(t: &mut Track) -> bool {
+    // A song kept from TIDAL in an earlier version is found by its name.
+    if t.source == "TIDAL" {
+        t.source = "TIDAL import".into();
+        t.location = format!("ytsearch1:{} {}", t.artist, t.title);
+        return true;
+    }
     if t.source != LEGACY_YOUTUBE {
         return false;
     }
@@ -478,17 +484,17 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
     // The Music shelf is read from YouTube Music itself: songs, with their record and
     // length, in a fraction of the time a helper process takes to start. yt-dlp is
     // the fallback when the service cannot be reached that way.
-    if source == crate::source::tidal::SOURCE {
-        return crate::source::tidal::search(&query, ticket).map(|f| f.tracks);
+    if let Some(info) = crate::plugin::manager().named(source) {
+        if info.id == "local" {
+            crate::plugin::manager().select(info.id)?;
+        }
+        return crate::plugin::manager().search(info.id, &query, ticket);
     }
     if source == crate::source::subsonic::SOURCE {
         return crate::source::subsonic::search(&query, ticket);
     }
     if source == crate::source::archive::SOURCE {
         return crate::source::archive::search(&query, ticket);
-    }
-    if source == crate::source::spotify::SOURCE {
-        return crate::source::spotify::search(&query, ticket).map(|f| f.tracks);
     }
     if source == MUSIC {
         match crate::source::ytm::search(&query, crate::source::Filter::Songs, ticket) {
@@ -500,12 +506,20 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
     }
     let (target, shelf) = search_target(source, &query);
     let mut found = search_page(tools, &target, shelf, ticket)?;
+    if shelf == "SoundCloud" {
+        found.retain(|t| !preview(t));
+    }
     // SoundCloud is a second catalogue and can come up empty where YouTube Music
     // is not; a Music search already reads YouTube, so asking it twice adds noise.
     if found.is_empty() && shelf == "SoundCloud" && !ticket.canceled() {
         found = search_page(tools, &format!("ytsearch16:{query}"), MUSIC, ticket)?;
     }
     Ok(found)
+}
+/// SoundCloud lists a song only its subscribers may hear as thirty seconds of it, and
+/// gives exactly that as its length.
+fn preview(t: &Track) -> bool {
+    (29.9..=30.1).contains(&t.duration)
 }
 /// One yt-dlp flat search: the target decides the shelf and `source` labels the
 /// results, so a fallback keeps honest provenance.
@@ -554,20 +568,6 @@ pub fn playlist(tools: &Tools, link: &str, ticket: &Ticket) -> Result<Vec<Track>
     if host == "music.apple.com" {
         return crate::imports::apple(&url, ticket).map(|(_, t)| t);
     }
-    // TIDAL, for a signed-in account: a playlist or an album by its link, or the
-    // account's liked songs from its My Collection link.
-    if host == "tidal.com" || host.ends_with(".tidal.com") {
-        let parts: Vec<&str> = url.path_segments().map(|s| s.collect()).unwrap_or_default();
-        if parts.contains(&"my-collection") {
-            return crate::source::tidal::favorites(ticket);
-        }
-        for (word, kind) in [("playlist", "tidal-playlist"), ("album", "tidal-album")] {
-            if let Some(key) = parts.iter().position(|p| *p == word).and_then(|i| parts.get(i + 1)) {
-                return crate::source::tidal::page(&format!("{kind}:{key}"), ticket).map(|p| p.tracks);
-            }
-        }
-        anyhow::bail!("Use a TIDAL playlist, album or My Collection link.");
-    }
     // A YouTube Music playlist reads best from YouTube Music itself: records,
     // lengths and covers, a hundred songs a page.
     if host == "music.youtube.com"
@@ -582,7 +582,7 @@ pub fn playlist(tools: &Tools, link: &str, ticket: &Ticket) -> Result<Vec<Track>
         "youtube.com" | "www.youtube.com" | "music.youtube.com" => MUSIC,
         "soundcloud.com" | "www.soundcloud.com" => "SoundCloud",
         _ => anyhow::bail!(
-            "Use a public Spotify, Deezer, Apple Music, YouTube, SoundCloud or TIDAL playlist link."
+            "Use a public Spotify, Deezer, Apple Music, YouTube or SoundCloud playlist link."
         ),
     };
     anyhow::ensure!(
@@ -629,6 +629,8 @@ pub struct Ready {
     /// The container and codec, so the decoder does not have to guess from bytes
     /// that have not all arrived.
     pub mime: String,
+    /// Not a file at all: an address FFmpeg plays, and how to ask for a new one.
+    pub stream: Option<(crate::source::RemoteStream, Option<crate::pcm::Renew>)>,
 }
 impl Ready {
     pub fn file(track: Track, path: PathBuf) -> Self {
@@ -637,6 +639,7 @@ impl Ready {
             path,
             progress: None,
             mime: String::new(),
+            stream: None,
         }
     }
     /// Whether the bytes are still arriving.
@@ -680,7 +683,7 @@ pub fn match_score(wanted: &Track, candidate: &Track) -> f64 {
 }
 
 /// A Spotify song. Its own audio is DRM-protected and never touched: the same
-/// recording is found on TIDAL (when signed in, by ISRC first) or on YouTube Music,
+/// recording is found on YouTube Music (by ISRC first),
 /// and played from there. The song keeps its Spotify identity, so likes, playlists
 /// and the history stay with it, and says where it plays from.
 fn spotify(
@@ -693,9 +696,7 @@ fn spotify(
     let ticket = crate::work::Ticket::detached();
     let (found, _) = crate::source::spotify::resolve(t, &ticket)?;
     anyhow::ensure!(!canceled(), "Canceled");
-    let mut ready = if found.source == crate::source::tidal::SOURCE {
-        tidal(&found, file, canceled)?
-    } else {
+    let mut ready = {
         let quality = match quality {
             crate::source::Quality::High | crate::source::Quality::Max if !tools.ffmpeg.is_file() => {
                 crate::source::Quality::Medium
@@ -785,14 +786,14 @@ fn direct(
             track: info,
             path: file.to_owned(),
             progress: None,
-            mime: s.mime,
+            mime: s.mime, stream: None,
         });
     }
     Ok(Ready {
         track: info,
         path: progress.part.clone(),
         progress: Some(progress),
-        mime: s.mime,
+        mime: s.mime, stream: None,
     })
 }
 
@@ -812,63 +813,11 @@ fn plain(t: &Track, s: &crate::source::Stream, file: &Path, canceled: &dyn Fn() 
         return Err(e);
     }
     if !s.native() || progress.done() {
-        return Ok(Ready { track: described(t, file), path: file.to_owned(), progress: None, mime: s.mime.clone() });
+        return Ok(Ready { track: described(t, file), path: file.to_owned(), progress: None, mime: s.mime.clone(), stream: None });
     }
-    Ok(Ready { track: t.clone(), path: progress.part.clone(), progress: Some(progress), mime: s.mime.clone() })
+    Ok(Ready { track: t.clone(), path: progress.part.clone(), progress: Some(progress), mime: s.mime.clone(), stream: None })
 }
 
-/// A TIDAL song: the stream description from the account, then the same shared,
-/// play-while-it-arrives download as any other service. A single FLAC or AAC file
-/// starts after the first quarter megabyte; a segmented Hi-Res stream is joined
-/// into one file as it arrives.
-fn tidal(t: &Track, file: &Path, canceled: &dyn Fn() -> bool) -> Result<Ready> {
-    use crate::source::tidal::{self, Delivery};
-    let ticket = crate::work::Ticket::detached();
-    let (delivery, given) = tidal::stream(&t.id, &tidal::quality(), &ticket)?;
-    anyhow::ensure!(!canceled(), "Canceled");
-    let mut info = t.clone();
-    info.quality = given.clone();
-    let (progress, mime) = match delivery {
-        Delivery::File(s) => {
-            info.codec = s.codec();
-            info.sample_rate = s.sample_rate;
-            info.bit_depth = if info.codec == "FLAC" { 16 } else { 0 };
-            info.bitrate = if info.codec == "AAC" { 320 } else { 0 };
-            (crate::stream::fetch(&s, file), s.mime)
-        }
-        Delivery::Segments {
-            urls,
-            mime,
-            sample_rate,
-            bit_depth,
-        } => {
-            info.codec = if mime.contains("flac") { "FLAC".into() } else { "AAC".into() };
-            info.sample_rate = sample_rate;
-            info.bit_depth = if info.codec == "FLAC" { bit_depth } else { 0 };
-            (crate::stream::fetch_segments(&urls, file), mime)
-        }
-    };
-    if let Err(e) = progress.wait_for(crate::stream::START_BYTES, Duration::from_secs(30), canceled) {
-        if canceled() {
-            progress.abandon();
-        }
-        return Err(e);
-    }
-    if progress.done() {
-        return Ok(Ready {
-            track: info,
-            path: file.to_owned(),
-            progress: None,
-            mime,
-        });
-    }
-    Ok(Ready {
-        track: info,
-        path: progress.part.clone(),
-        progress: Some(progress),
-        mime,
-    })
-}
 
 /// A cached recording's codec, bitrate and rate, read from the file's own header
 /// when the song arrived without them (it was saved by an earlier session).
@@ -944,6 +893,29 @@ pub fn prepare(
     if t.is_local() {
         return Ok(Ready::file(t.clone(), PathBuf::from(&t.location)));
     }
+    // A song from an attached source: an address FFmpeg plays, or a file. Nothing of it
+    // is copied into the cache.
+    let sources = crate::plugin::manager();
+    if let Some(info) = sources.named(&t.source) {
+        anyhow::ensure!(!offline, "{} needs the internet, and Rillune is offline.", info.name);
+        let (found, stream) = sources.stream(info.id, &t.source_id, &crate::work::Ticket::detached())?;
+        anyhow::ensure!(!canceled(), "Canceled");
+        let mut track = t.clone();
+        if found.duration > 0. {
+            track.duration = found.duration;
+        }
+        if let Some((s, _)) = &stream && s.sample_rate > 0 {
+            track.sample_rate = s.sample_rate;
+        }
+        return match stream {
+            Some((s, renew)) => Ok(Ready { stream: Some((s, Some(renew))), ..Ready::file(track, PathBuf::new()) }),
+            None => {
+                let path = PathBuf::from(&found.location);
+                anyhow::ensure!(path.is_file(), "{} has no audio for that song.", info.name);
+                Ok(Ready::file(track, path))
+            }
+        };
+    }
     std::fs::create_dir_all(cache)?;
     // The best copy of the song first; if that one fails, the one that was asked for.
     if let Some(better) = crate::better::find(t, offline) {
@@ -966,9 +938,6 @@ pub fn prepare(
         return Ok(Ready::file(described(t, &file), file));
     }
     anyhow::ensure!(!offline, "This recording has no offline copy");
-    if t.source == crate::source::tidal::SOURCE {
-        return tidal(t, &file, canceled);
-    }
     if t.source == crate::source::subsonic::SOURCE {
         return plain(t, &crate::source::subsonic::stream(t)?, &file, canceled);
     }
@@ -1373,6 +1342,50 @@ mod tests {
         let dash = credit("Life Story \u{2013} live", "Erased Tapes");
         assert_eq!(dash, ("Life Story".into(), "live".into()));
         assert_eq!(credit("A - ", "U"), ("U".into(), "A - ".into()), "an empty half is not a credit");
+    }
+    #[test]
+    fn a_soundcloud_preview_is_not_a_song() {
+        let of = |duration| preview(&Track { duration, ..Track::default() });
+        assert!(of(30.) && of(29.99));
+        assert!(!of(0.) && !of(28.) && !of(31.) && !of(205.2));
+    }
+    #[test]
+    #[ignore = "reaches soundcloud.com"]
+    fn live_soundcloud_songs_are_found_and_play_whole() {
+        use rodio::Source;
+        let tools = Tools::discover("", "");
+        let dir = std::env::temp_dir().join(format!("rillune-sc-{}", std::process::id()));
+        let mut wrong = Vec::new();
+        for query in ["Kevin MacLeod Carefree", "Flume Never Be Like You", "Skrillex Bangarang", "Olafur Arnalds Near Light"] {
+            let began = std::time::Instant::now();
+            let found = search(&tools, query, "SoundCloud", &crate::work::Ticket::detached()).unwrap();
+            println!("{query}: {} found in {:.1} s", found.len(), began.elapsed().as_secs_f32());
+            for t in found.iter().take(3) {
+                let began = std::time::Instant::now();
+                let ready = match prepare(&tools, t, &dir, false, crate::source::Quality::Max, &|| false) {
+                    Ok(r) => r,
+                    Err(e) => {
+                        wrong.push(format!("{} - {}: {e:#}", t.artist, t.title));
+                        continue;
+                    }
+                };
+                let took = began.elapsed().as_secs_f32();
+                match rodio::Decoder::try_from(std::fs::File::open(&ready.path).unwrap()) {
+                    Ok(song) => {
+                        let (rate, channels) = (song.sample_rate().get() as f64, song.channels().get() as f64);
+                        let seconds = song.count() as f64 / rate / channels;
+                        println!("  {} - {} [{}]: {} {} kbps, {seconds:.0} of {:.0} s, ready after {took:.1} s", t.artist, t.title, t.source, ready.track.codec, ready.track.bitrate, t.duration);
+                        if (seconds - t.duration).abs() > 3. || seconds < 45. {
+                            wrong.push(format!("{} - {}: {seconds:.0} s of {:.0}", t.artist, t.title, t.duration));
+                        }
+                    }
+                    Err(e) => println!("  {} - {} [{}]: {} not for the built-in decoder ({e}), {:.0} s, ready after {took:.1} s", t.artist, t.title, t.source, ready.track.codec, t.duration),
+                }
+            }
+        }
+        std::fs::remove_dir_all(&dir).ok();
+        assert!(wrong.is_empty(), "{}", wrong.join("
+"));
     }
     #[test]
     fn a_link_from_elsewhere_is_not_mistaken_for_a_song() {

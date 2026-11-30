@@ -1,0 +1,486 @@
+// Downloads, after their boards: the pop-up beside the heart, the sheet with everything
+// that can be chosen, and the page.
+
+import { ListView, TextEdit } from "std-widgets.slint";
+import { Theme, Type } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Saving, SaveFormat, SaveItem, Choice, Player, Lists } from "state.slint";
+import { Button, Chip, Cover, Field, IconButton, Segment, Sheet, Scrim, Switch, Empty } from "widgets.slint";
+
+component Head inherits HorizontalLayout {
+    in property <image> icon;
+    in property <string> text;
+    height: 28px;
+    spacing: 10px;
+    Image { y: (parent.height - self.height) / 2; source: root.icon; width: 18px; height: 18px; colorize: Theme.lit; }
+    Text { text: root.text; font-size: 15px; font-weight: 700; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+    @children
+}
+
+component FormatTile inherits Rectangle {
+    in property <SaveFormat> f;
+    callback clicked;
+    height: 62px;
+    border-radius: 14px * Theme.corner;
+    background: f.on ? Theme.accent-container : ta.has-hover ? Theme.highest : Theme.raised;
+    animate background { duration: Theme.t-hover; }
+    accessible-role: radio-button;
+    accessible-label: f.name + ", " + f.size;
+    accessible-checked: f.on;
+    accessible-action-default => { root.clicked(); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { root.clicked(); }
+    }
+    VerticalLayout {
+        padding-left: 14px;
+        padding-right: 14px;
+        alignment: center;
+        spacing: 2px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: root.f.name; font-size: 14px; font-weight: 700; color: root.f.on ? Theme.on-accent-container : Theme.foreground; horizontal-stretch: 1; overflow: elide; }
+            Text { text: root.f.size; font-size: 12.5px; font-weight: 600; color: root.f.on ? Theme.on-accent-container : Theme.foreground; }
+        }
+        Text { text: root.f.note; font-size: 12px; color: root.f.on ? Theme.on-accent-container : Theme.muted; overflow: elide; }
+    }
+}
+
+// What a song of the bar is saved as, in one press.
+export component QuickSave inherits Rectangle {
+    in property <length> bar-height: 96px;
+    TouchArea { clicked => { Saving.closed(); } }
+    Sheet {
+        x: 228px;
+        y: root.height - self.height - root.bar-height;
+        width: 330px;
+        height: body.preferred-height;
+        TouchArea { }
+        body := VerticalLayout {
+            padding: 12px;
+            spacing: 4px;
+            HorizontalLayout {
+                padding: 6px;
+                padding-bottom: 8px;
+                spacing: 12px;
+                Rectangle {
+                    width: 44px;
+                    height: 44px;
+                    Cover { width: 44px; height: 44px; border-radius: 9px * Theme.corner; source: Saving.cover; has-cover: Saving.has-cover; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 2px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: "Download " + Saving.title; font-size: 14px; font-weight: 700; color: Theme.foreground; overflow: elide; }
+                    Text { text: Saving.subtitle; font-size: 12.5px; color: Theme.muted; overflow: elide; }
+                }
+            }
+            for f[i] in Saving.formats: Rectangle {
+                height: i < 3 ? 46px : 0px;
+                visible: i < 3;
+                border-radius: 12px * Theme.corner;
+                background: f.on ? Theme.accent-container : fta.has-hover ? Theme.hover : transparent;
+                accessible-role: radio-button;
+                accessible-label: f.name;
+                accessible-checked: f.on;
+                fta := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Saving.set("format", f.key); }
+                }
+                HorizontalLayout {
+                    padding-left: 12px;
+                    padding-right: 12px;
+                    spacing: 10px;
+                    Text { text: f.name; font-size: 14px; font-weight: 600; color: f.on ? Theme.on-accent-container : Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: f.size; font-size: 12.5px; color: f.on ? Theme.on-accent-container : Theme.muted; vertical-alignment: center; }
+                    Image { visible: f.on; y: (parent.height - self.height) / 2; source: Icons.check; width: 17px; height: 17px; colorize: Theme.on-accent-container; }
+                }
+            }
+            Rectangle { height: 9px; Rectangle { x: 10px; y: 4px; width: parent.width - 20px; height: 1px; background: Theme.border.transparentize(0.5); } }
+            HorizontalLayout {
+                height: 44px;
+                padding-left: 12px;
+                padding-right: 8px;
+                spacing: 12px;
+                Image { y: (parent.height - self.height) / 2; source: Icons.effects; width: 18px; height: 18px; colorize: Theme.muted; }
+                Text { text: "With my sound"; font-size: 14px; font-weight: 500; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
+                Switch { y: (parent.height - self.height) / 2; checked: Saving.with-sound; toggled => { Saving.set("sound", Saving.with-sound ? "false" : "true"); } }
+            }
+            if !Saving.may: Text { text: "  " + Saving.estimate; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+            HorizontalLayout {
+                padding-top: 6px;
+                spacing: 8px;
+                Button { text: "More"; clicked => { Saving.more(); } }
+                Button { horizontal-stretch: 1; primary: true; enabled: Saving.may; has-icon: true; icon: Icons.download; text: "Download"; clicked => { Saving.start(); } }
+            }
+        }
+    }
+}
+
+// The outline of the song, with a handle at either end of what is kept.
+component Outline inherits Rectangle {
+    height: 76px;
+    border-radius: 14px * Theme.corner;
+    background: Theme.raised;
+    property <length> inset: 14px;
+    property <length> room: self.width - 2 * self.inset;
+    property <float> count: max(1, Saving.peaks.length);
+    if Saving.peaks.length == 0: Text { text: Saving.may ? "Reading the song" : ""; font-size: 12.5px; color: Theme.muted; }
+    for p[i] in Saving.peaks: Rectangle {
+        x: root.inset + i * root.room / root.count;
+        width: max(1px, root.room / root.count - 2px);
+        height: max(3px, (root.height - 18px) * p);
+        border-radius: self.width / 2;
+        background: (i + 0.5) / root.count >= Saving.from && (i + 0.5) / root.count <= Saving.to ? Theme.lit : Theme.muted.transparentize(0.65);
+    }
+    if Saving.plays && Saving.peaks.length > 0: Rectangle { x: root.inset + Player.progress * root.room; y: 8px; width: 2px; height: parent.height - 16px; background: Theme.foreground.transparentize(0.5); }
+    // Two that stay: rebuilt while they are pulled, they would let go of the pointer.
+    for k in 2: Rectangle {
+        property <float> at: k == 0 ? Saving.from : Saving.to;
+        x: root.inset + self.at * root.room - 12px;
+        width: 24px;
+        visible: Saving.peaks.length > 0;
+        accessible-role: slider;
+        accessible-label: k == 0 ? "Where it begins" : "Where it ends";
+        accessible-value: k == 0 ? Saving.from-text : Saving.to-text;
+        Rectangle { width: 3px; border-radius: 2px; background: Theme.foreground; }
+        Rectangle { width: grip.has-hover || grip.pressed ? 19px : 16px; height: 34px; border-radius: self.width / 2; background: Theme.foreground; animate width { duration: Theme.t-hover; } }
+        grip := TouchArea {
+            mouse-cursor: ew-resize;
+            moved => { if (self.pressed) { Saving.cut-at(k == 0, (parent.x + self.mouse-x - root.inset) / root.room); } }
+        }
+    }
+}
+
+component Labelled inherits VerticalLayout {
+    in property <string> label;
+    in property <string> value;
+    in property <string> key;
+    in property <length> wide: 100px;
+    spacing: 5px;
+    Text { text: root.label; font-size: 12.5px; font-weight: 600; color: Theme.muted; }
+    f := Field {
+        width: root.wide;
+        height: 40px;
+        text: root.value;
+        accepted(t) => { if (t != root.value) { Saving.set(root.key, t); } self.text = root.value; }
+    }
+    changed value => { f.text = root.value; }
+}
+
+component Tick inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> on;
+    callback toggled;
+    height: 38px;
+    spacing: 10px;
+    Text { text: root.text; font-size: 14px; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; overflow: elide; }
+    Switch { y: (parent.height - self.height) / 2; checked: root.on; toggled => { root.toggled(); } }
+}
+
+export component SaveLayer inherits Rectangle {
+    Scrim { }
+    property <length> wide: min(1060px, root.width - 48px);
+    property <length> room-a: min(470px, root.wide * 0.46);
+    property <length> room-b: root.wide - root.room-a - 84px;
+    property <bool> shapes-open;
+    TouchArea { clicked => { Saving.closed(); } }
+    Sheet {
+        width: root.wide;
+        height: min(body.preferred-height, root.height - 32px);
+        radius: 28px * Theme.corner;
+        rise: 18px;
+        TouchArea { }
+        Flickable {
+            content-height: body.preferred-height;
+            content-width: self.width;
+            body := VerticalLayout {
+                width: parent.width;
+                padding: 28px;
+                spacing: 20px;
+                HorizontalLayout {
+                    spacing: 18px;
+                    Rectangle {
+                        width: 72px;
+                        height: 72px;
+                        Cover { width: 72px; height: 72px; border-radius: 14px * Theme.corner; source: Saving.cover; has-cover: Saving.has-cover; }
+                    }
+                    VerticalLayout {
+                        alignment: center;
+                        spacing: 2px;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        Text { text: "Download"; font-size: 12.5px; font-weight: 600; color: Theme.muted; }
+                        Text { text: Saving.title; font-size: 24px; font-weight: 700; color: Theme.foreground; overflow: elide; }
+                        Text { text: Saving.subtitle; font-size: 14px; color: Theme.muted; overflow: elide; }
+                    }
+                    IconButton { icon: Icons.close; size: 36px; glyph: 18px; seat: true; tint: Theme.muted; label: "Close"; clicked => { Saving.closed(); } }
+                }
+                HorizontalLayout {
+                    spacing: 28px;
+                    VerticalLayout {
+                        width: root.room-a;
+                        spacing: 10px;
+                        alignment: start;
+                        Head { icon: Icons.audio; text: "Quality"; }
+                        Rectangle {
+                            height: 3 * 62px + 2 * 8px;
+                            for f[i] in Saving.formats: FormatTile {
+                                x: mod(i, 2) * (root.room-a / 2 + 4px);
+                                y: floor(i / 2) * 70px;
+                                width: root.room-a / 2 - 4px;
+                                f: f;
+                                clicked => { Saving.set("format", f.key); }
+                            }
+                        }
+                        if Saving.bitrates: HorizontalLayout {
+                            alignment: start;
+                            spacing: 6px;
+                            for b in ["320", "256", "192"]: Chip { small: true; text: b + " kbit/s"; selected: Saving.format == "mp3-" + b; clicked => { Saving.set("format", "mp3-" + b); } }
+                        }
+                        Rectangle { height: 4px; }
+                        Head { icon: Icons.effects; text: "Sound"; }
+                        Rectangle {
+                            height: 44px;
+                            border-radius: 14px * Theme.corner;
+                            background: Theme.raised;
+                            HorizontalLayout {
+                                padding: 4px;
+                                spacing: 4px;
+                                Segment { horizontal-stretch: 1; text: "As the song was made"; selected: !Saving.with-sound; clicked => { Saving.set("sound", "false"); } }
+                                Segment { horizontal-stretch: 1; text: "With my sound"; selected: Saving.with-sound; clicked => { Saving.set("sound", "true"); } }
+                            }
+                        }
+                        if Saving.with-sound: Rectangle {
+                            height: shape.preferred-height;
+                            border-radius: 16px * Theme.corner;
+                            background: Theme.raised;
+                            shape := VerticalLayout {
+                                padding: 14px;
+                                spacing: 10px;
+                                Rectangle {
+                                    height: 42px;
+                                    HorizontalLayout {
+                                        spacing: 10px;
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            Text { text: Saving.shapes.length > Saving.shape ? Saving.shapes[Saving.shape].label : ""; font-size: 14px; font-weight: 700; color: Theme.foreground; overflow: elide; }
+                                            Text { text: Saving.shape-words; font-size: 12.5px; color: Theme.muted; overflow: elide; }
+                                        }
+                                        Image { y: (parent.height - self.height) / 2; source: root.shapes-open ? Icons.chevron-up : Icons.chevron-down; width: 18px; height: 18px; colorize: Theme.muted; }
+                                    }
+                                    TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { root.shapes-open = !root.shapes-open; }
+                                    }
+                                }
+                                if root.shapes-open: ListView {
+                                    height: min(164px, Saving.shapes.length * 36px);
+                                    for s[i] in Saving.shapes: Rectangle {
+                                        height: 36px;
+                                        border-radius: 9px * Theme.corner;
+                                        background: i == Saving.shape ? Theme.accent-container : sta.has-hover ? Theme.hover : transparent;
+                                        sta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { Saving.set("shape", s.value); root.shapes-open = false; }
+                                        }
+                                        Text { x: 10px; width: parent.width - 20px; text: s.label; font-size: 13.5px; color: i == Saving.shape ? Theme.on-accent-container : Theme.foreground; overflow: elide; vertical-alignment: center; }
+                                    }
+                                }
+                                HorizontalLayout {
+                                    alignment: start;
+                                    spacing: 10px;
+                                    Button { height: 36px; has-icon: true; icon: Saving.hearing ? Icons.pause : Icons.play-solid; text: Saving.hearing ? "Stop" : "Hear 10 seconds"; enabled: Saving.may; clicked => { Saving.hear(); } }
+                                }
+                            }
+                        }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        spacing: 10px;
+                        alignment: start;
+                        if Saving.one: Head {
+                            icon: Icons.split-right;
+                            text: "Cut";
+                            if Saving.cut: Button { height: 28px; ghost: true; text: "Whole song"; clicked => { Saving.set("whole", ""); } }
+                        }
+                        if Saving.one: Outline { width: root.room-b; }
+                        if Saving.one: HorizontalLayout {
+                            spacing: 8px;
+                            Labelled { wide: (root.room-b - 24px) / 4; label: "From"; key: "from"; value: Saving.from-text; }
+                            Labelled { wide: (root.room-b - 24px) / 4; label: "To"; key: "to"; value: Saving.to-text; }
+                            Labelled { wide: (root.room-b - 24px) / 4; label: "Fade in"; key: "fade-in"; value: Saving.fade-in; }
+                            Labelled { wide: (root.room-b - 24px) / 4; label: "Fade out"; key: "fade-out"; value: Saving.fade-out; }
+                        }
+                        if Saving.one: HorizontalLayout {
+                            spacing: 8px;
+                            if Saving.plays: Button { height: 36px; text: "Start where it plays"; clicked => { Saving.set("here", ""); } }
+                            Button { height: 36px; text: Saving.split > 0 ? Saving.split + " parts" : "Split into parts"; clicked => { Saving.parts-open = !Saving.parts-open; } }
+                            Text { text: Saving.long; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; horizontal-stretch: 1; }
+                        }
+                        if Saving.one && Saving.parts-open: VerticalLayout {
+                            spacing: 6px;
+                            Text { text: "One line for each part: the time it starts at, and its name."; font-size: 12.5px; color: Theme.muted; }
+                            TextEdit { height: 96px; text <=> Saving.parts; placeholder-text: "0:00 Intro"; edited(t) => { Saving.set("parts", t); } }
+                        }
+                        Rectangle { height: 4px; }
+                        Head { icon: Icons.files; text: "File"; }
+                        HorizontalLayout {
+                            spacing: 8px;
+                            if Saving.one: Labelled { wide: root.room-b * 0.56; label: "Name"; key: "name"; value: Saving.name; }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                spacing: 5px;
+                                Text { text: "Folder"; font-size: 12.5px; font-weight: 600; color: Theme.muted; }
+                                Rectangle {
+                                    height: 40px;
+                                    border-radius: Theme.r-sm;
+                                    background: fo.has-hover ? Theme.highest : Theme.raised;
+                                    accessible-role: button;
+                                    accessible-label: "Folder: " + Saving.folder;
+                                    accessible-action-default => { Saving.choose-folder(); }
+                                    fo := TouchArea {
+                                        mouse-cursor: pointer;
+                                        clicked => { Saving.choose-folder(); }
+                                    }
+                                    Text { x: 12px; width: parent.width - 24px; text: Saving.folder; font-size: 13px; color: Theme.foreground; overflow: elide; vertical-alignment: center; }
+                                }
+                            }
+                        }
+                        HorizontalLayout {
+                            spacing: 28px;
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Tick { text: "Cover"; on: Saving.with-cover; toggled => { Saving.set("cover", Saving.with-cover ? "false" : "true"); } }
+                                Tick { text: "Lyrics"; on: Saving.lyrics; toggled => { Saving.set("lyrics", Saving.lyrics ? "false" : "true"); } }
+                            }
+                            VerticalLayout {
+                                horizontal-stretch: 1;
+                                Tick { text: "Tags"; on: Saving.tags; toggled => { Saving.set("tags", Saving.tags ? "false" : "true"); } }
+                                Tick { text: "Keep for next time"; on: Saving.keep; toggled => { Saving.keep = !Saving.keep; } }
+                            }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 12px;
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        min-width: 0px;
+                        Text { text: Saving.estimate; font-size: 14px; font-weight: 700; color: Theme.foreground; overflow: elide; }
+                        Text { text: Saving.hint; font-size: 13px; color: Theme.muted; overflow: elide; }
+                    }
+                    Button { ghost: true; text: "Cancel"; clicked => { Saving.closed(); } }
+                    Button { primary: true; enabled: Saving.may; has-icon: true; icon: Icons.download; text: "Download"; clicked => { Saving.start(); } }
+                }
+            }
+        }
+    }
+}
+
+component SaveRow inherits Rectangle {
+    in property <SaveItem> item;
+    height: 64px;
+    border-radius: 14px * Theme.corner;
+    background: ta.has-hover ? Theme.hover : transparent;
+    accessible-role: list-item;
+    accessible-label: item.title + ", " + item.note;
+    ta := TouchArea { }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 8px;
+        spacing: 14px;
+        Rectangle {
+            width: 44px;
+            Cover { width: 44px; height: 44px; border-radius: 9px * Theme.corner; source: root.item.cover; has-cover: root.item.has-cover; }
+        }
+        VerticalLayout {
+            width: max(160px, root.width * 0.3);
+            alignment: center;
+            spacing: 2px;
+            Text { text: root.item.title; font-size: 14.5px; font-weight: 600; color: Theme.foreground; overflow: elide; }
+            Text { text: root.item.artist; font-size: 13px; color: Theme.muted; overflow: elide; }
+        }
+        VerticalLayout {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            alignment: center;
+            spacing: 7px;
+            if root.item.stage == 0: Rectangle {
+                height: 6px;
+                border-radius: 3px;
+                background: Theme.highest;
+                Rectangle { x: 0; width: parent.width * clamp(root.item.done, 0, 1); border-radius: 3px; background: Theme.lit; animate width { duration: Theme.t-normal; } }
+            }
+            Text { text: root.item.note; font-size: 12.5px; color: root.item.stage == 3 ? Theme.danger : Theme.muted; overflow: elide; }
+        }
+        HorizontalLayout {
+            alignment: end;
+            spacing: 2px;
+            padding-top: 14px;
+            padding-bottom: 14px;
+            if root.item.stage <= 1: IconButton { icon: Icons.pause; size: 36px; glyph: 17px; tint: Theme.muted; label: "Pause"; clicked => { Saving.act(root.item.id, "pause"); } }
+            if root.item.stage == 2: IconButton { icon: Icons.play-solid; size: 36px; glyph: 17px; tint: Theme.muted; label: "Go on"; clicked => { Saving.act(root.item.id, "go"); } }
+            if root.item.stage == 3: Button { height: 34px; text: "Try again"; clicked => { Saving.act(root.item.id, "again"); } }
+            if root.item.stage == 4 && root.item.here: IconButton { icon: Icons.play-solid; size: 36px; glyph: 17px; tint: Theme.muted; label: "Play"; clicked => { Saving.act(root.item.id, "play"); } }
+            if root.item.stage == 4 && root.item.here: IconButton { icon: Icons.files; size: 36px; glyph: 18px; tint: Theme.muted; label: "Show in its folder"; clicked => { Saving.act(root.item.id, "show"); } }
+            IconButton { icon: Icons.close; size: 36px; glyph: 17px; tint: Theme.muted; label: root.item.stage == 4 ? "Take off the list" : "Remove"; clicked => { Saving.act(root.item.id, "remove"); } }
+        }
+    }
+}
+
+export component DownloadsPage inherits Rectangle {
+    VerticalLayout {
+        padding: 28px;
+        padding-bottom: 0px;
+        spacing: 16px;
+        HorizontalLayout {
+            spacing: 10px;
+            VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                spacing: 4px;
+                Text { text: "Downloads"; font-size: 34px; font-weight: 800; color: Theme.foreground; }
+                Text { text: Saving.total; font-size: 13.5px; color: Theme.muted; overflow: elide; }
+            }
+            VerticalLayout {
+                alignment: end;
+                HorizontalLayout {
+                    spacing: 8px;
+                    Button { text: "Show the folder"; clicked => { Saving.all("folder"); } }
+                    if Saving.running > 0: Button { text: "Pause all"; clicked => { Saving.all("pause"); } }
+                    if Saving.running == 0 && Saving.waiting > 0: Button { text: "Go on"; clicked => { Saving.all("go"); } }
+                }
+            }
+        }
+        HorizontalLayout {
+            alignment: start;
+            spacing: 8px;
+            Chip { text: "All"; selected: Saving.filter == 0; clicked => { Saving.set-filter(0); } }
+            Chip { text: "Running " + Saving.running; selected: Saving.filter == 1; clicked => { Saving.set-filter(1); } }
+            Chip { text: "Waiting " + Saving.waiting; selected: Saving.filter == 2; clicked => { Saving.set-filter(2); } }
+            Chip { text: "Failed " + Saving.failed; selected: Saving.filter == 3; clicked => { Saving.set-filter(3); } }
+            Chip { text: "Done " + Saving.finished; selected: Saving.filter == 4; clicked => { Saving.set-filter(4); } }
+        }
+        Rectangle {
+            vertical-stretch: 1;
+            if Saving.items.length > 0: ListView {
+                x: -14px;
+                width: parent.width + 28px;
+                for i in Saving.items: SaveRow { item: i; }
+            }
+            if Saving.items.length == 0: Empty {
+                icon: Icons.download;
+                title: Saving.filter == 0 ? "Nothing downloaded yet" : "Nothing here";
+                note: Saving.filter == 0 ? "The arrow beside the heart saves the song that plays." : "";
+                action: Saving.filter == 0 ? "Find a song" : "";
+                act => { Lists.mend("search"); }
+            }
+        }
+    }
+}

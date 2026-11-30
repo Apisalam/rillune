@@ -24,7 +24,7 @@ $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
 # Never published: test logs and screenshots of a real library, and Riff's own
 # source kept for reference.
-$Private = @('evidence', 'reference/riff-src', 'home_ref.png')
+$Private = @('crates/rillune-plugins/providers/*.rs', 'evidence', 'reference/riff-src', 'home_ref.png')
 
 function Invoke-Git {
     # Git writes progress to stderr; only its exit code says whether it worked.

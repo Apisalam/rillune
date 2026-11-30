@@ -18,7 +18,12 @@ export global Theme {
     in property <color> border: #49454f;
     in property <color> danger: #f2b8b5;
     in property <color> accent: #b69df8;
+    in property <color> lit: #b69df8;   // the accent as words are written in it
     in property <color> on-accent: #1d1b20;
+    // The logo's tile, from the accent.
+    in property <image> window-icon: @image-url("../../../assets/hicolor/64x64/apps/rillune.png");
+    in property <color> brand-top: #7a54e6;
+    in property <color> brand-foot: #34128a;
     in property <color> accent-container: #282366;
     in property <color> on-accent-container: #e0dfff;
     in property <color> secondary-container: #4a4458;
@@ -29,6 +34,15 @@ export global Theme {
     // Compact 0.6, Comfortable 1, Spacious 1.45 on row padding.
     in property <float> density: 1.0;
     in property <bool> reduced-motion: false;
+    // Off in performance mode: the song's colours, the light behind its cover, what moves.
+    in property <bool> rich: true;
+    // The one wash of the accent: behind Home and the heads of lists, the panel and the
+    // bar, from one end to the other.
+    in property <color> wash: #2b2740;
+    in property <color> wash-panel: #1a1b1e;
+    in property <color> wash-foot: #1a1b1e;
+    in property <color> wash-bar: #1e1f22;
+    in property <color> wash-bar-end: #1e1f22;
 
     out property <length> r-xs: 4px * corner;
     out property <length> r-sm: 8px * corner;
@@ -42,9 +56,9 @@ export global Theme {
 
     // Motion: hover in 70 ms / out 100 ms, fast 150, normal 200. Reduced motion
     // switches every transition off.
-    out property <duration> t-hover: reduced-motion ? 0ms : 100ms;
-    out property <duration> t-fast: reduced-motion ? 0ms : 150ms;
-    out property <duration> t-normal: reduced-motion ? 0ms : 200ms;
+    out property <duration> t-hover: reduced-motion || !rich ? 0ms : 100ms;
+    out property <duration> t-fast: reduced-motion || !rich ? 0ms : 150ms;
+    out property <duration> t-normal: reduced-motion || !rich ? 0ms : 200ms;
 }
 
 // Type ramp: Riff's px values times the 1.1875 font scale.
@@ -67,10 +81,9 @@ export global Metrics {
     out property <length> rail: 84px;
     out property <length> drawer: 320px;
     out property <length> player-bar: 98px;
-    out property <length> right-panel: 340px;
     out property <length> gap: 16px;
     out property <length> nav-item: 48px;
-    out property <length> row-thumb: 48px;
+    out property <length> row-thumb: 44px;
     out property <length> tile: 64px;
     out property <length> card: 192px;
     out property <length> playbar-art: 72px;

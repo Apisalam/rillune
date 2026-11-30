@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """Draw Rillune's own mark and write every icon the installers need.
 
-The mark is Rillune's own and is its name: a rill (a small stream) under a lune (a
-crescent moon), the crescent cut from a record with its grooves, on a violet tile lit
-from the upper left. Small sizes drop the grooves, then the stream.
+The mark is Rillune's own and is its name: a lune (a moon, bitten to a crescent) and a
+rill (the stream that cuts off its foot), in one solid shape that holds at 16 pixels.
+Inside the program it wears the listener's accent; these are the violet ones.
 
 Everything downstream is generated from here so the pictures cannot drift from each
 other: assets/rillune.svg for Linux and the web, assets/hicolor/<size>/apps/rillune.png
@@ -51,7 +51,7 @@ def tile(size, top, bottom):
             (0, round(diagonal * step / bands), diagonal, round(diagonal * (step + 1) / bands)),
             fill=color + (255,),
         )
-    ramp = ramp.rotate(-45, resample=Image.BICUBIC)
+    ramp = ramp.rotate(45, resample=Image.BICUBIC)
     left = (ramp.width - size) // 2
     image = ramp.crop((left, (ramp.height - size) // 2, left + size, (ramp.height - size) // 2 + size))
     mask = Image.new("L", (size, size), 0)
@@ -62,70 +62,48 @@ def tile(size, top, bottom):
     return image
 
 
-TILE_TOP = (0x7B, 0x6C, 0xFF)  # a bright violet where the light falls
-TILE_BOTTOM = (0x24, 0x18, 0x6E)  # a deep indigo in the far corner
-MOON = (0.47, 0.41, 0.29)  # the record: centre x, centre y, radius
-BITE = (0.60, 0.30, 0.245)  # the circle that cuts the crescent out of it
+TILE_TOP = (0x7F, 0x5A, 0xE9)  # theme::brand of the violet accent
+TILE_BOTTOM = (0x32, 0x12, 0x87)
+# On the 24 by 24 grid of the icons: the moon, the bite, and the stream's curve.
+MOON = (12, 12, 10.2)
+BITE = (17, 7.6, 7.7)
+STREAM = [
+    ((-2, 17.2), (2, 13.6), (4.8, 13.9), (8.2, 16.2)),
+    ((8.2, 16.2), (11.6, 18.5), (14.4, 18.9), (18, 16.3)),
+    ((18, 16.3), (21.6, 13.7), (22.5, 13.6), (26, 15.4)),
+]
+STREAM_PATH = "M-2 17.2C2 13.6 4.8 13.9 8.2 16.2S14.4 18.9 18 16.3 22.5 13.6 26 15.4"
+STREAM_WIDTH = 2.0
+SHARE = 0.68  # how much of the tile the mark takes
 
 
-def crescent_mask(size, scale=1.0):
-    """The crescent: the record with a circle taken out of its upper right."""
+def mark(size, share=SHARE, color=ON_ACCENT):
+    """The mark on a transparent square, taking `share` of it."""
+    unit = size * share / 24
+    at = size * (1 - share) / 2
     mask = Image.new("L", (size, size), 0)
     d = ImageDraw.Draw(mask)
-    cx, cy, r = (v * size for v in MOON)
-    d.ellipse([cx - r, cy - r, cx + r, cy + r], fill=255)
-    bx, by, br = (v * size for v in BITE)
-    d.ellipse([bx - br, by - br, bx + br, by + br], fill=0)
-    return mask
-
-
-def glyph_layer(size, target):
-    """Rillune's mark, inked on a transparent layer the size of the tile.
-
-    The name is the picture: a rill, a small stream, under a lune, a crescent moon
-    cut from a record with its grooves still on it. At small sizes the grooves and
-    then the stream are left out, so what remains is still clearly a crescent.
-    """
-    layer = Image.new("RGBA", (size, size), (0, 0, 0, 0))
-    moon = crescent_mask(size)
-    white = Image.new("RGBA", (size, size), ON_ACCENT + (255,))
-    layer.paste(white, (0, 0), moon)
-    cx, cy, r = (v * size for v in MOON)
-    if target > 32:
-        # Grooves: thin rings of the tile colour, kept inside the crescent.
-        grooves = Image.new("L", (size, size), 0)
-        gd = ImageDraw.Draw(grooves)
-        for k, width in ((0.78, 0.010), (0.58, 0.009)):
-            rr = r * k
-            gd.ellipse([cx - rr, cy - rr, cx + rr, cy + rr], outline=255, width=max(1, round(width * size)))
-        grooves = Image.composite(grooves, Image.new("L", (size, size), 0), moon)
-        tint = Image.new("RGBA", (size, size), shade(TILE_BOTTOM, 1.6) + (150,))
-        layer.paste(tint, (0, 0), grooves)
-    if target > 24:
-        # The rill: one smooth wave under the moon.
-        import math
-
-        # Drawn into one mask at full strength and laid on once, so the segments of
-        # the curve cannot double up where they meet.
-        stream = Image.new("L", (size, size), 0)
-        wave = ImageDraw.Draw(stream)
-        y0 = 0.835 * size
-        amp = 0.032 * size
-        width = round((0.048 if target > 48 else 0.07) * size)
-        # Round dots stamped close together along the curve: a thick line drawn in
-        # segments leaves notches where the segments meet.
-        for step in range(1601):
-            t = step / 1600
-            x = (0.22 + 0.56 * t) * size
-            y = y0 + amp * math.sin(t * 2 * math.pi * 1.5)
-            wave.ellipse([x - width / 2, y - width / 2, x + width / 2, y + width / 2], fill=255)
-        layer.paste(Image.new("RGBA", (size, size), ON_ACCENT + (255,)), (0, 0), stream)
+    for (cx, cy, r), fill in ((MOON, 255), (BITE, 0)):
+        d.ellipse([at + (cx - r) * unit, at + (cy - r) * unit, at + (cx + r) * unit, at + (cy + r) * unit], fill=fill)
+    w = STREAM_WIDTH * unit / 2
+    for a, b, c, e in STREAM:
+        for step in range(601):
+            t = step / 600
+            x, y = (
+                (1 - t) ** 3 * a[k] + 3 * (1 - t) ** 2 * t * b[k] + 3 * (1 - t) * t * t * c[k] + t**3 * e[k]
+                for k in (0, 1)
+            )
+            x, y = at + x * unit, at + y * unit
+            d.ellipse([x - w, y - w, x + w, y + w], fill=0)
+    layer = Image.new("RGBA", (size, size), color + (0,))
+    layer.putalpha(mask)
     return layer
 
 
 def render(size):
     master = tile(MASTER, TILE_TOP, TILE_BOTTOM)
-    master.alpha_composite(glyph_layer(MASTER, size))
+    # Small sizes get a larger mark: there the tile's air is worth less than the shape.
+    master.alpha_composite(mark(MASTER, 0.8 if size <= 24 else SHARE))
     if size == MASTER:
         return master
     return master.resize((size, size), Image.LANCZOS)
@@ -172,24 +150,11 @@ def write_ico(images, path):
 
 
 def write_svg(path):
-    """The same picture in vector form: the crescent as a masked record, the grooves
-    clipped to it, and the wave as one path."""
-    import math
-
+    """The same picture in vector form."""
     size = 512
     hexes = lambda color: "#%02x%02x%02x" % color
-    cx, cy, r = (v * size for v in MOON)
-    bx, by, br = (v * size for v in BITE)
-    points = []
-    for step in range(61):
-        t = step / 60
-        x = (0.22 + 0.56 * t) * size
-        y = 0.835 * size + 0.032 * size * math.sin(t * 2 * math.pi * 1.5)
-        points.append(f"{x:.1f} {y:.1f}")
-    rings = "".join(
-        f'<circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r * k:.1f}" stroke-width="{w * size:.1f}"/>'
-        for k, w in ((0.78, 0.010), (0.58, 0.009))
-    )
+    at = size * (1 - SHARE) / 2
+    k = size * SHARE / 24
     open(path, "w").write(
         f"""<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 512 512">
   <title>Rillune</title>
@@ -198,20 +163,37 @@ def write_svg(path):
       <stop offset="0" stop-color="{hexes(TILE_TOP)}"/>
       <stop offset="1" stop-color="{hexes(TILE_BOTTOM)}"/>
     </linearGradient>
-    <mask id="crescent">
-      <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="#fff"/>
-      <circle cx="{bx:.1f}" cy="{by:.1f}" r="{br:.1f}" fill="#000"/>
+    <mask id="rill">
+      <rect width="24" height="24" fill="#000"/>
+      <circle cx="{MOON[0]}" cy="{MOON[1]}" r="{MOON[2]}" fill="#fff"/>
+      <circle cx="{BITE[0]}" cy="{BITE[1]}" r="{BITE[2]}" fill="#000"/>
+      <path d="{STREAM_PATH}" fill="none" stroke="#000" stroke-width="{STREAM_WIDTH}"/>
     </mask>
   </defs>
   <rect width="512" height="512" rx="{size * CORNER:.0f}" fill="url(#tile)"/>
-  <g mask="url(#crescent)">
-    <circle cx="{cx:.1f}" cy="{cy:.1f}" r="{r:.1f}" fill="{hexes(ON_ACCENT)}"/>
-    <g fill="none" stroke="{hexes(shade(TILE_BOTTOM, 1.6))}" stroke-opacity="0.6">{rings}</g>
+  <g transform="translate({at:.1f} {at:.1f}) scale({k:.4f})">
+    <rect width="24" height="24" fill="{hexes(ON_ACCENT)}" mask="url(#rill)"/>
   </g>
-  <polyline points="{' '.join(points)}" fill="none" stroke="{hexes(ON_ACCENT)}" stroke-width="{0.048 * size:.1f}" stroke-linecap="round" stroke-linejoin="round"/>
 </svg>
 """
     )
+
+
+def write_phone():
+    """The phone's launcher icon: the tile and the mark on their own layers, and whole
+    ones for systems that know no layers."""
+    res = os.path.join(ROOT, "mobile", "android", "app", "src", "main", "res")
+    # Without the rounded corners: the launcher cuts its own shape.
+    big = tile(MASTER * 2, TILE_TOP, TILE_BOTTOM)
+    inset = MASTER // 2
+    big.crop((inset, inset, inset + MASTER, inset + MASTER)).resize((432, 432), Image.LANCZOS).save(
+        os.path.join(res, "drawable-nodpi", "icon_tile.png"), optimize=True
+    )
+    mark(MASTER, 0.45).resize((432, 432), Image.LANCZOS).save(
+        os.path.join(res, "drawable-nodpi", "icon_moon.png"), optimize=True
+    )
+    for name, size in (("mdpi", 48), ("hdpi", 72), ("xhdpi", 96), ("xxhdpi", 144), ("xxxhdpi", 192)):
+        render(size).save(os.path.join(res, f"mipmap-{name}", "ic_launcher.png"), optimize=True)
 
 
 def main():
@@ -225,6 +207,7 @@ def main():
     os.makedirs(scalable, exist_ok=True)
     write_svg(os.path.join(scalable, "rillune.svg"))
     write_ico(images, os.path.join(ASSETS, "rillune.ico"))
+    write_phone()
     print("sizes:", ", ".join(str(size) for size in SIZES))
 
 

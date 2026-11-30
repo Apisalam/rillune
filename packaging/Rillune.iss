@@ -68,6 +68,8 @@ Name: "desktopicon"; Description: "Put Rillune on the &desktop"
 Source: "..\dist\{#MyAppExeName}"; DestDir: "{app}"; Flags: ignoreversion
 Source: "..\README.md"; DestDir: "{app}"; DestName: "README.txt"; Flags: ignoreversion
 Source: "..\assets\fonts\OFL.txt"; DestDir: "{app}\licences"; DestName: "Inter font (OFL).txt"; Flags: ignoreversion
+Source: "..\LICENSE"; DestDir: "{app}\licences"; DestName: "Rillune (MIT).txt"; Flags: ignoreversion
+Source: "..\packaging\third-party.txt"; DestDir: "{app}\licences"; DestName: "Open-source notices.txt"; Flags: ignoreversion
 
 [Icons]
 Name: "{autoprograms}\{#MyAppName}"; Filename: "{app}\{#MyAppExeName}"; Comment: "Play music, with lyrics and a sound lab"

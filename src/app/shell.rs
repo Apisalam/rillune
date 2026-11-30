@@ -8,6 +8,7 @@ impl PlayerApp {
         // The brand block holds the width of the sidebar below it, which is how
         // Riff's `.titlebar .app-logo` lines up with `.sidebar`.
         // On the right, the sidebar leaves the brand block a width of its own.
+        let brand = crate::theme::brand(u32::from(Rgba::from(self.accent())) >> 8);
         let column = if self.desktop.sidebar_right() {
             crate::theme::DRAWER
         } else {
@@ -56,7 +57,7 @@ impl PlayerApp {
                                 ),
                         )
                     })
-                    // The mark keeps its own violet, whatever the accent is.
+                    // The mark wears the accent, so it belongs to every theme.
                     .child(
                         div()
                             .size(px(40.))
@@ -64,13 +65,13 @@ impl PlayerApp {
                             .rounded(px(12.))
                             .bg(linear_gradient(
                                 135.,
-                                linear_color_stop(rgb(0x7B6CFF), 0.),
-                                linear_color_stop(rgb(0x24186E), 1.),
+                                linear_color_stop(rgb(brand.0), 0.),
+                                linear_color_stop(rgb(brand.1), 1.),
                             ))
                             .flex()
                             .items_center()
                             .justify_center()
-                            .child(icon("brand").size(px(26.)).text_color(white())),
+                            .child(icon("brand").size(px(27.)).text_color(white())),
                     )
                     // The collapsed rail leaves room for the mark alone.
                     .when(column >= 150., |brand| {
@@ -781,3 +782,46 @@ impl Render for RowDrag {
             .child((self.index + 1).to_string())
     }
 }
+
+/// The window's icon in the accent, which the taskbar shows too.
+#[cfg(windows)]
+pub(super) fn window_icon(window: &Window, accent: u32) {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use windows_sys::Win32::UI::WindowsAndMessaging::{
+        CreateIconFromResourceEx, DestroyIcon, ICON_BIG, ICON_SMALL, LR_DEFAULTCOLOR, SendMessageW, WM_SETICON,
+    };
+    let Ok(handle) = HasWindowHandle::window_handle(window) else { return };
+    let RawWindowHandle::Win32(handle) = handle.as_raw() else { return };
+    let hwnd = handle.hwnd.get() as windows_sys::Win32::Foundation::HWND;
+    for (kind, size) in [(ICON_SMALL, 32u32), (ICON_BIG, 64)] {
+        // A bitmap as an icon file holds it: the header, the rows from the bottom up in
+        // BGRA, and an empty mask.
+        let mut bits: Vec<u8> = Vec::new();
+        for v in [40, size, size * 2, 1 | (32 << 16), 0, 0, 0, 0, 0, 0] {
+            bits.extend(v.to_le_bytes());
+        }
+        for row in rillune_core::mark::rgba(accent, size).chunks_exact(size as usize * 4).rev() {
+            for p in row.chunks_exact(4) {
+                bits.extend([p[2], p[1], p[0], p[3]]);
+            }
+        }
+        bits.resize(bits.len() + (size * size / 8) as usize, 0);
+        // SAFETY: the bits live through the call, the window is this thread's own, and an
+        // icon it gives back was set here and is used by nothing else.
+        unsafe {
+            let icon = CreateIconFromResourceEx(bits.as_ptr(), bits.len() as u32, 1, 0x0003_0000, size as i32, size as i32, LR_DEFAULTCOLOR);
+            if !icon.is_null() {
+                let old = SendMessageW(hwnd, WM_SETICON, kind as usize, icon as isize);
+                if old != 0 && ICONS_SET.load(std::sync::atomic::Ordering::Relaxed) {
+                    DestroyIcon(old as _);
+                }
+            }
+        }
+    }
+    ICONS_SET.store(true, std::sync::atomic::Ordering::Relaxed);
+}
+/// Whether the icons on the window are ones made here.
+#[cfg(windows)]
+static ICONS_SET: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[cfg(not(windows))]
+pub(super) fn window_icon(_: &Window, _: u32) {}

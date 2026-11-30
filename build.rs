@@ -21,13 +21,22 @@ fn main() {
         .filter(|p| p.is_file())
         .max()
         .expect("Windows resource compiler");
-    let resource = PathBuf::from(std::env::var_os("OUT_DIR").unwrap()).join("rillune.res");
+    let out = PathBuf::from(std::env::var_os("OUT_DIR").unwrap());
+    let resource = out.join("rillune.res");
+    // The version stands in Cargo.toml and nowhere else.
+    let version = std::env::var("CARGO_PKG_VERSION").expect("a version");
+    let commas = version.split(['.', '-']).take(3).chain(["0"]).collect::<Vec<_>>().join(",");
+    let script = std::fs::read_to_string("windows.rc").expect("windows.rc").replace("@VERSION@", &version).replace("@COMMAS@", &commas);
+    let filled = out.join("rillune.rc");
+    std::fs::write(&filled, script).expect("write the resource script");
     assert!(
         Command::new(rc)
             .arg("/nologo")
             .arg("/fo")
             .arg(&resource)
-            .arg("windows.rc")
+            .arg("/i")
+            .arg(std::env::current_dir().expect("the package folder"))
+            .arg(&filled)
             .status()
             .expect("compile app icon")
             .success()

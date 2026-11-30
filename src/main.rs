@@ -72,10 +72,22 @@ fn run() -> anyhow::Result<()> {
     if args.first().is_some_and(|s| s.starts_with("--verify-")) {
         return verify::run(&args);
     }
+    rillune_plugins::register();
     let resume = args.iter().any(|a| a == "--resume");
     let instance = single_instance(resume);
     // The lean edition (performance mode), drawn with Slint.
-    if args.iter().any(|a| a == "--slim") {
+    let kept = store::Store::open(&store::data_dir().join("library.sqlite"))
+        .and_then(|s| s.state::<model::Settings>("settings"))
+        .unwrap_or_default();
+    // Said in so many words, or the one it was closed in.
+    let asked = ["--slim", "--lite", "--full"].into_iter().find(|e| args.iter().any(|a| a == e));
+    // The window is this one. Classic and Columns are designs of their own, and the old
+    // full window is only there to draw Columns.
+    let skin = theme::skin(&kept.theme);
+    let slim = asked == Some("--slim")
+        || asked != Some("--lite") && skin == theme::Skin::Rillune
+        || asked.is_none() && skin == theme::Skin::Columns && kept.edition == "slim";
+    if slim {
         let result = rillune_slim::run();
         drop(instance);
         if let Err(error) = &result {
@@ -86,9 +98,7 @@ fn run() -> anyhow::Result<()> {
     // The classic skin is the lightweight window: no GPU renderer at all. It is
     // chosen by its saved skin or by `--lite`, before GPUI is ever started.
     let classic = args.iter().any(|a| a == "--lite")
-        || store::Store::open(&store::data_dir().join("library.sqlite"))
-            .and_then(|s| s.state::<model::Settings>("settings"))
-            .is_ok_and(|s| theme::skin(&s.theme) == theme::Skin::Amp);
+        || asked.is_none() && theme::skin(&kept.theme) == theme::Skin::Amp;
     if classic {
         let exit = rillune_lite::run(resume)?;
         if exit == rillune_lite::Exit::FullPlayer {
@@ -99,6 +109,12 @@ fn run() -> anyhow::Result<()> {
     }
     #[cfg(target_os = "linux")]
     open_without_a_driver();
+    // Opened here, it opens here the next time.
+    if kept.edition != "full"
+        && let Ok(store) = store::Store::open(&store::data_dir().join("library.sqlite"))
+    {
+        let _ = store.save_state("settings", &model::Settings { edition: "full".into(), ..kept });
+    }
     let result = app::run();
     // Everything worth keeping is saved by now. Leave at once rather than wait on
     // audio and window threads tearing themselves down: a quit, or a hand-over to

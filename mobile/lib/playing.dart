@@ -337,23 +337,85 @@ class _LinesState extends State<_Lines> {
 
 Future<void> sleepSheet(BuildContext context) => showModalBottomSheet<void>(
       context: context,
+      isScrollControlled: true,
       useRootNavigator: true,
-      builder: (c) => SafeArea(
-        child: Padding(
-          padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 12, children: [
-            Text(App.it.playing.sleep.isEmpty ? 'Sleep timer' : 'Sleep timer: ${App.it.playing.sleep}', style: const TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final (label, to) in const [('15 min', '15'), ('30 min', '30'), ('45 min', '45'), ('1 hour', '60'), ('End of song', 'end'), ('+5 min', 'plus'), ('Off', 'off')])
-                Pill(label, on: false, tap: () {
-                  App.it.act('sleep', {'to': to});
-                  Navigator.pop(c);
+      builder: (c) => const _Sleep(),
+    );
+
+/// The timer as a ring that empties, with the ways to set it under it.
+class _Sleep extends StatefulWidget {
+  const _Sleep();
+  @override
+  State<_Sleep> createState() => _SleepState();
+}
+
+class _SleepState extends State<_Sleep> {
+  final p = App.it.playing;
+  Timer? ticker;
+  DateTime at = DateTime.now();
+
+  @override
+  void initState() {
+    super.initState();
+    p.addListener(told);
+    ticker = Timer.periodic(const Duration(seconds: 1), (_) => setState(() {}));
+  }
+
+  @override
+  void dispose() {
+    ticker?.cancel();
+    p.removeListener(told);
+    super.dispose();
+  }
+
+  void told() => setState(() => at = DateTime.now());
+
+  @override
+  Widget build(BuildContext context) {
+    final whole = p.sleepWhole;
+    final left = p.sleepLeft == null ? null : (p.sleepLeft! - DateTime.now().difference(at).inSeconds).clamp(0, 1 << 30);
+    final share = left != null && whole != null && whole > 0 ? (left / whole).clamp(0.0, 1.0) : (p.sleep.isEmpty ? 0.0 : 1.0);
+    void to(String what) => App.it.act('sleep', {'to': what});
+    final fade = (App.it.settings['sleep_fade'] as num? ?? 10).toDouble();
+    return SafeArea(
+      child: SingleChildScrollView(
+        padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
+        child: Column(spacing: 16, children: [
+          Row(children: [
+            const Expanded(child: Text('Sleep timer', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700))),
+            if (p.sleep.isNotEmpty) TextButton(onPressed: () => to('off'), child: const Text('Turn off')),
+          ]),
+          SizedBox.square(
+            dimension: 180,
+            child: Stack(alignment: Alignment.center, children: [
+              Positioned.fill(child: CircularProgressIndicator(value: share, strokeWidth: 10, strokeCap: StrokeCap.round, backgroundColor: Tone.high, color: Tone.accent)),
+              Column(mainAxisSize: MainAxisSize.min, children: [
+                Text(left != null ? clock(left) : (p.sleep.isEmpty ? 'Off' : p.sleep), textAlign: TextAlign.center, style: TextStyle(fontSize: left != null || p.sleep.isEmpty ? 34 : 18, fontWeight: FontWeight.w700)),
+                Text(left != null ? 'until it stops' : (p.sleep.isEmpty ? 'Choose when to stop' : ''), style: subStyle),
+              ]),
+            ]),
+          ),
+          Wrap(spacing: 8, runSpacing: 8, alignment: WrapAlignment.center, children: [
+            for (final m in const [15, 30, 45, 60, 90]) Pill('$m min', on: whole == m * 60, tap: () => to('$m')),
+            Pill('+5', on: false, tap: () => to('plus')),
+            Pill('End of song', on: p.sleep == 'End of song', tap: () => to('end')),
+            Pill('End of queue', on: p.sleep == 'End of queue', tap: () => to('queue')),
+          ]),
+          Row(mainAxisAlignment: MainAxisAlignment.spaceBetween, children: [
+            const Text('Fade out over', style: subStyle),
+            Row(spacing: 6, children: [
+              for (final (label, s) in const [('10 s', 10.0), ('1 min', 60.0), ('5 min', 300.0)])
+                Pill(label, on: fade == s, tap: () async {
+                  await App.it.set('sleep_fade', s);
+                  if (mounted) setState(() {});
                 }),
             ]),
           ]),
-        ),
+        ]),
       ),
     );
+  }
+}
 
 Future<void> queueSheet(BuildContext context) async {
   var list = tracksOf(await App.it.act('queue'));
@@ -415,7 +477,7 @@ Future<void> queueSheet(BuildContext context) async {
 }
 
 Future<void> soundSheet(BuildContext context) async {
-  final presets = ((await App.it.act('presets')) as List? ?? const []).cast<Map>();
+  var presets = ((await App.it.act('presets')) as List? ?? const []).cast<Map>();
   if (!context.mounted) return;
   final s = App.it.settings;
   await showModalBottomSheet<void>(
@@ -425,30 +487,54 @@ Future<void> soundSheet(BuildContext context) async {
     builder: (c) => StatefulBuilder(builder: (c, set) {
       double of(String k) => (s[k] as num? ?? 0).toDouble();
       final eq = [for (final g in s['eq'] as List) (g as num).toDouble()];
+      final linked = s['linked'] == true;
+      // The core decides what speed and pitch do to each other, here as everywhere.
       Future<void> put(Map<String, dynamic> values) async {
-        set(() => s.addAll(values));
         await App.it.act('set', {'values': values});
+        final now = await App.it.act('settings');
+        presets = ((await App.it.act('presets')) as List? ?? const []).cast<Map>();
+        if (now is Map) s.addAll(now.cast<String, dynamic>());
+        if (c.mounted) set(() {});
       }
 
       Widget knob(String label, String key, double low, double high, String Function(double) shown) => Row(children: [
-            SizedBox(width: 84, child: Text(label)),
+            SizedBox(width: 92, child: Text(label)),
             Expanded(child: Slider(value: of(key).clamp(low, high), min: low, max: high, onChanged: (v) => set(() => s[key] = v), onChangeEnd: (v) => put({key: v}))),
-            SizedBox(width: 56, child: Text(shown(of(key)), textAlign: TextAlign.right, style: subStyle)),
+            SizedBox(width: 60, child: Text(shown(of(key)), textAlign: TextAlign.right, style: subStyle)),
           ]);
       String percent(double v) => v < .005 ? 'Off' : '${(v * 100).round()}%';
+      final speed = of('speed').clamp(.5, 2.0);
+      final semitones = 12 * math.log(speed) / math.ln2;
       return SafeArea(
         child: SingleChildScrollView(
           padding: const EdgeInsets.fromLTRB(16, 0, 16, 16),
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 10, children: [
-            const Text('Sound', style: TextStyle(fontSize: 17, fontWeight: FontWeight.w700)),
-            Wrap(spacing: 8, runSpacing: 8, children: [
-              for (final p in presets)
-                Pill('${p['name']}',
-                    on: ['speed', 'pitch', 'reverb', 'echo', 'distortion'].every((k) => (of(k) - (p[k] as num)).abs() < .001) && '${p['eq']}' == '${s['eq']}',
-                    tap: () => put({for (final k in ['speed', 'pitch', 'reverb', 'echo', 'distortion', 'eq']) k: p[k], 'link_pitch': false})),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 12, children: [
+            Row(children: [
+              const Expanded(child: Text('Sound Lab', style: TextStyle(fontSize: 19, fontWeight: FontWeight.w700))),
+              TextButton(onPressed: presets.isEmpty ? null : () => put({'preset': presets.first['preset'], 'preamp': 0.0, 'crossfade': 0.0}), child: const Text('Reset')),
             ]),
-            SizedBox(
-              height: 150,
+            Wrap(spacing: 8, runSpacing: 8, children: [for (final p in presets) Pill('${p['name']}', on: p['on'] == true, tap: () => put({'preset': p['preset']}))]),
+            Container(
+              padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
+              decoration: BoxDecoration(color: Tone.ground, borderRadius: BorderRadius.circular(14)),
+              child: Column(children: [
+                Row(children: [
+                  Expanded(child: Text(linked ? 'Speed (pitch)' : 'Speed', style: titleStyle)),
+                  Text('${speed.toStringAsFixed(2)}×', style: const TextStyle(fontSize: 22, fontWeight: FontWeight.w700)),
+                ]),
+                Slider(value: speed, min: .5, max: 2, onChanged: (v) => set(() => s['speed'] = (v - 1).abs() < .03 ? 1.0 : v), onChangeEnd: (v) => put({'speed': v})),
+                Row(children: [
+                  Expanded(child: Text(linked ? (semitones.abs() < .05 ? 'Normal' : '${semitones > 0 ? '+' : ''}${semitones.toStringAsFixed(1)} semitones') : 'Pitch kept', style: subStyle)),
+                  const Text('Pitch separately', style: subStyle),
+                  Switch(value: !linked, onChanged: (v) => put({'linked': !v})),
+                ]),
+                if (!linked) knob('Pitch', 'pitch', -12, 12, (v) => '${v > 0 ? '+' : ''}${v.toStringAsFixed(1)} st'),
+              ]),
+            ),
+            Container(
+              height: 190,
+              padding: const EdgeInsets.fromLTRB(8, 8, 8, 8),
+              decoration: BoxDecoration(color: Tone.ground, borderRadius: BorderRadius.circular(14)),
               child: Row(children: [
                 for (final (i, name) in const ['31', '62', '125', '250', '500', '1k', '2k', '4k', '8k', '16k'].indexed)
                   Expanded(
@@ -456,12 +542,15 @@ Future<void> soundSheet(BuildContext context) async {
                       Expanded(
                         child: RotatedBox(
                           quarterTurns: 3,
-                          child: Slider(
-                              value: eq[i].clamp(-12, 12),
-                              min: -12,
-                              max: 12,
-                              onChanged: (v) => set(() => s['eq'] = [for (final (j, g) in eq.indexed) j == i ? v.roundToDouble() : g]),
-                              onChangeEnd: (_) => put({'eq': s['eq']})),
+                          child: SliderTheme(
+                            data: SliderTheme.of(context).copyWith(overlayShape: SliderComponentShape.noOverlay, thumbShape: const RoundSliderThumbShape(enabledThumbRadius: 7)),
+                            child: Slider(
+                                value: eq[i].clamp(-12, 12),
+                                min: -12,
+                                max: 12,
+                                onChanged: (v) => set(() => s['eq'] = [for (final (j, g) in eq.indexed) j == i ? (v.abs() < .6 ? 0.0 : v.roundToDouble()) : g]),
+                                onChangeEnd: (_) => put({'eq': s['eq']})),
+                          ),
                         ),
                       ),
                       Text(name, style: const TextStyle(fontSize: 10, color: Tone.muted)),
@@ -469,12 +558,11 @@ Future<void> soundSheet(BuildContext context) async {
                   ),
               ]),
             ),
-            knob('Speed', 'speed', .5, 1.75, (v) => '${v.toStringAsFixed(2)}×'),
-            knob('Pitch', 'pitch', -12, 12, (v) => '${v.toStringAsFixed(1)} st'),
-            SwitchListTile(contentPadding: EdgeInsets.zero, value: s['link_pitch'] == true, onChanged: (v) => put({'link_pitch': v, if (!v) 'pitch': 0.0}), title: const Text('Keep speed and pitch together', style: TextStyle(fontSize: 14))),
+            knob('Preamp', 'preamp', -12, 12, (v) => v.abs() < .05 ? '0 dB' : '${v > 0 ? '+' : ''}${v.toStringAsFixed(1)} dB'),
             knob('Reverb', 'reverb', 0, 1, percent),
             knob('Echo', 'echo', 0, 1, percent),
-            knob('Crossfade', 'crossfade', 0, 12, (v) => '${v.round()} s'),
+            knob('Drive', 'distortion', 0, 1, percent),
+            knob('Crossfade', 'crossfade', 0, 12, (v) => v < .25 ? 'Off' : '${v.toStringAsFixed(1)} s'),
           ]),
         ),
       );

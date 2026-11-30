@@ -119,6 +119,10 @@ fn active() -> &'static Mutex<HashMap<PathBuf, Arc<Progress>>> {
     ACTIVE.get_or_init(Default::default)
 }
 
+pub(crate) fn kept() -> usize {
+    active().lock().unwrap_or_else(|p| p.into_inner()).len()
+}
+
 /// The download of `stream` into `path`, started if it is not already running.
 pub fn fetch(stream: &Stream, path: &Path) -> Arc<Progress> {
     let mut map = active().lock().unwrap_or_else(|p| p.into_inner());
@@ -462,8 +466,14 @@ pub struct Buffered {
     duration: Option<Duration>,
     silence: usize,
     ended: bool,
+    clock: crate::dsp::Clock,
 }
 impl Buffered {
+    /// The clock that is told about silence which is not part of the song.
+    pub fn with_clock(mut self, clock: crate::dsp::Clock) -> Self {
+        self.clock = clock;
+        self
+    }
     pub fn new<S>(mut decoder: S, fallback_duration: f64) -> Result<Self>
     where
         S: Source<Item = f32> + Send + 'static,
@@ -555,6 +565,7 @@ impl Buffered {
             duration,
             silence: 0,
             ended: false,
+            clock: crate::dsp::Clock::default(),
         })
     }
     pub fn error(&self) -> Arc<Mutex<String>> {
@@ -590,6 +601,7 @@ impl Iterator for Buffered {
                 Ok(_) => continue,
                 Err(flume::TryRecvError::Empty) => {
                     // The decoder fell behind: a frame of silence, not a stall.
+                    self.clock.silent_frame();
                     self.silence = self.channels.get() as usize - 1;
                     return Some(0.);
                 }

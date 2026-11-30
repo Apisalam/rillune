@@ -1,4 +1,5 @@
 use super::*;
+use crate::audio::output_name;
 
 /// Riff's settings nav is a fixed column of categories. These are the ones
 /// Rillune can actually fill, in the order they appear.
@@ -233,7 +234,7 @@ impl PlayerApp {
     }
     /// A group: its name, when it has one, over one card whose rows are parted by a
     /// hairline.
-    fn section(&self, pane: Stateful<Div>, title: &str, rows: Vec<AnyElement>) -> Stateful<Div> {
+    pub(super) fn section(&self, pane: Stateful<Div>, title: &str, rows: Vec<AnyElement>) -> Stateful<Div> {
         let line = self.hairline().opacity(0.5);
         let card = div()
             .w_full()
@@ -278,7 +279,7 @@ impl PlayerApp {
     }
     /// One setting: its name, a line about it when the name is not enough, and the
     /// control at the row's end, under them when the row is too narrow for both.
-    fn item(&self, label: &str, hint: Option<String>, control: AnyElement) -> AnyElement {
+    pub(super) fn item(&self, label: &str, hint: Option<String>, control: AnyElement) -> AnyElement {
         div()
             .w_full()
             .min_h(px(60.))
@@ -362,7 +363,7 @@ impl PlayerApp {
         let chosen = crate::theme::look(&self.settings.theme).name;
         let mut row = div().flex().flex_wrap().gap(px(20.));
         for (i, (name, label, note, art)) in [
-            ("Rillune", "Modern", "The full app", modern),
+            ("Rillune", "Rillune", "The main window", modern),
             ("Columns", "Columns", "Your own layout", columns),
             ("Amp", "Classic", "A small window", classic),
         ]
@@ -488,6 +489,10 @@ impl PlayerApp {
         match group {
             "theme" => {
                 self.settings.theme = value.into();
+                if value == "Rillune" {
+                    // The main window is a program of its own; this one only draws Columns.
+                    self.step_aside("--slim");
+                }
                 // The classic skin is its own lightweight window: save, start it
                 // and step aside. It plays on from here.
                 if crate::theme::skin(value) == crate::theme::Skin::Amp {
@@ -545,11 +550,6 @@ impl PlayerApp {
                     value.into()
                 };
                 self.apply_audio(cx);
-            }
-            "tidalquality" => {
-                self.settings.tidal_quality = value.into();
-                crate::source::tidal::set_quality(value);
-                self.save();
             }
             "quality" => {
                 self.settings.quality = value.into();
@@ -643,7 +643,7 @@ impl PlayerApp {
             "offline" => {
                 self.settings.offline = on;
                 if on {
-                    self.searcher.cancel();
+                    self.seek.cancel();
                     self.home_worker.cancel();
                     self.radio_worker.cancel();
                     self.searching = false;
@@ -1109,123 +1109,98 @@ impl PlayerApp {
         // four sound cards is four rows of noise in the middle of the page. The box says
         // where sound is going and how many outputs there are; the list appears when it is
         // pressed and goes away the same way, or with Escape.
-        let chosen = if self.settings.device.is_empty() {
-            "System default".to_string()
+        let open = self.devices_open;
+        let (title, from) = if self.settings.device.is_empty() {
+            let (title, from) = output_name(&self.state.device);
+            ("System default".to_owned(), if from.is_empty() { title } else { format!("{title}, {from}") })
         } else {
-            self.settings.device.clone()
+            output_name(&self.settings.device)
         };
-        let total = self.devices.len() + 1;
-        let mut control = div().w_full().flex().flex_col().gap(px(6.)).child(
-            div()
-                .w_full()
-                .flex()
-                .items_center()
-                .gap(px(8.))
-                .px(px(12.))
-                .h(px(44.))
-                .rounded(px(crate::theme::RADIUS_MEDIUM))
-                .bg(self.raised())
-                .child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .flex()
-                        .flex_col()
-                        .gap(px(2.))
-                        .child(
-                            div()
-                                .w_full()
-                                .truncate()
-                                .text_size(desktop::fs(crate::theme::TRACK_TITLE))
-                                .font_weight(FontWeight::MEDIUM)
-                                .text_color(self.foreground())
-                                .child(chosen),
-                        )
-                        .child(
-                            div()
-                                .truncate()
-                                .text_size(desktop::fs(crate::theme::META))
-                                .text_color(self.muted())
-                                .child(format!(
-                                    "{} output{} — press {} to change it",
-                                    total,
-                                    if total == 1 { "" } else { "s" },
-                                    if self.devices_open {
-                                        "one below"
-                                    } else {
-                                        "All outputs"
-                                    },
-                                )),
-                        ),
-                )
-                .child(
-                    Button::new("toggle-devices")
-                        .ghost()
-                        .small()
-                        .label(if self.devices_open {
-                            "Fewer outputs"
-                        } else {
-                            "All outputs"
-                        })
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.devices_open = !this.devices_open;
-                            cx.notify();
-                        })),
-                ),
-        );
-        if self.devices_open {
-            let mut list = div().w_full().flex().flex_col().gap(px(2.));
-            list = list.child(
-                Button::new("default-device")
-                    .ghost()
-                    .small()
-                    .label("System default")
-                    .selected(self.settings.device.is_empty())
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.settings.device.clear();
+        let control = div()
+            .id("toggle-devices")
+            .w(px(300.))
+            .max_w_full()
+            .h(px(44.))
+            .px(px(14.))
+            .flex()
+            .items_center()
+            .gap(px(10.))
+            .rounded(px(self.radius(12.)))
+            .bg(self.raised())
+            .cursor_pointer()
+            .hover(|d| d.bg(self.highest()))
+            .child(icon("volume").size(px(18.)).text_color(self.muted()))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .child(div().truncate().text_size(desktop::fs(13.5)).font_weight(FontWeight::MEDIUM).child(title))
+                    .when(!from.is_empty(), |d| {
+                        d.child(div().truncate().text_size(desktop::fs(11.5)).text_color(self.muted()).child(from))
+                    }),
+            )
+            .child(icon(if open { "chevron-up" } else { "chevron-down" }).size(px(16.)).text_color(self.muted()))
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.devices_open = !this.devices_open;
+                if this.devices_open {
+                    this.devices = crate::audio::devices();
+                }
+                cx.notify();
+            }));
+        // Opened, the outputs are rows of their own under the setting: a tick at the one
+        // in use, and those of one interface together.
+        let mut outputs: Vec<(String, String, String)> = vec![(String::new(), "System default".into(), "Follows what the system uses".into())];
+        let mut found: Vec<(String, String, String)> = self
+            .devices
+            .iter()
+            .map(|name| {
+                let (title, from) = output_name(name);
+                (name.clone(), title, from)
+            })
+            .collect();
+        found.sort_by(|a, b| a.2.to_lowercase().cmp(&b.2.to_lowercase()).then_with(|| a.1.cmp(&b.1)));
+        outputs.extend(found);
+        let list = open.then(|| {
+            let rows = outputs.into_iter().enumerate().map(|(i, (name, title, from))| {
+                let on = self.settings.device == name;
+                div()
+                    .id(("output", i))
+                    .w_full()
+                    .h(px(46.))
+                    .px(px(12.))
+                    .flex()
+                    .items_center()
+                    .gap(px(12.))
+                    .rounded(px(self.radius(10.)))
+                    .cursor_pointer()
+                    .bg(if on { self.accent_container() } else { gpui::transparent_black() })
+                    .text_color(if on { self.on_accent_container() } else { self.foreground() })
+                    .when(!on, |d| d.hover(|d| d.bg(self.raised())))
+                    .child(div().w(px(18.)).flex_none().when(on, |d| d.child(icon("check").size(px(18.)))))
+                    .child(div().flex_1().min_w_0().truncate().text_size(desktop::fs(13.5)).font_weight(FontWeight::MEDIUM).child(title))
+                    .child(
+                        div()
+                            .max_w(relative(0.5))
+                            .truncate()
+                            .text_size(desktop::fs(12.5))
+                            .when(!on, |d| d.text_color(self.muted()))
+                            .child(from),
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        this.settings.device = name.clone();
+                        this.devices_open = false;
                         this.apply_audio(cx);
-                    })),
-            );
-            for (index, name) in self.devices.iter().enumerate() {
-                let name = name.clone();
-                list = list.child(
-                    Button::new(("device", index))
-                        .ghost()
-                        .small()
-                        .label(name.clone())
-                        .selected(self.settings.device == name)
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.settings.device = name.clone();
-                            this.devices_open = false;
-                            this.apply_audio(cx);
-                        })),
-                );
-            }
-            list = list.child(
-                Button::new("refresh-devices")
-                    .ghost()
-                    .small()
-                    .label("Refresh devices")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.devices = crate::audio::devices();
-                        cx.notify();
-                    })),
-            );
-            control = control.child(list);
-        }
+                    }))
+            });
+            div().w_full().px(px(12.)).pb(px(12.)).flex().flex_col().gap(px(2.)).children(rows).into_any_element()
+        });
         let pane = self.section(
             pane,
             "Playing",
-            vec![
-                self.item(
-                    "Output device",
-                    Some(if self.state.device.is_empty() {
-                        "Where the sound comes out.".into()
-                    } else {
-                        format!("Where the sound comes out. Now: {}.", self.state.device)
-                    }),
-                    control.into_any_element(),
-                ),
+            {
+                let mut rows = vec![self.item("Output device", Some("Where the sound comes out.".into()), control.into_any_element())];
+                rows.extend(list);
+                rows.extend([
                 self.item(
                     "Exclusive mode",
                     Some(if cfg!(windows) {
@@ -1235,7 +1210,9 @@ impl PlayerApp {
                     }),
                     self.toggle("exclusive", self.settings.exclusive, cx),
                 ),
-            ],
+                ]);
+                rows
+            },
         );
         let pane = self.section(
             pane,
@@ -1335,87 +1312,6 @@ impl PlayerApp {
         )
     }
 
-    /// Spotify in Services: the listener's own client ID and a sign-in, or, signed
-    /// in, their library and a sign-out. Songs play from TIDAL or YouTube Music.
-    fn spotify_item(&self, cx: &mut Context<Self>) -> AnyElement {
-        use crate::source::spotify;
-        match spotify::account() {
-            Some(account) => self.item(
-                "Spotify",
-                Some(format!(
-                    "Signed in{}. Each song plays from {}.",
-                    if account.name.is_empty() { String::new() } else { format!(" as {}", account.name) },
-                    if crate::source::tidal::signed_in() { "TIDAL when it has it, otherwise YouTube Music" } else { "YouTube Music" },
-                )),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(
-                        Button::new("spotify-library")
-                            .ghost()
-                            .small()
-                            .label("Open library")
-                            .on_click(cx.listener(|this, _, _, cx| this.open_remote("spotify-library".into(), cx))),
-                    )
-                    .child(
-                        Button::new("spotify-sign-out")
-                            .ghost()
-                            .small()
-                            .label("Sign out")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                match spotify::sign_out() {
-                                    Ok(()) => this.status = "Signed out of Spotify.".into(),
-                                    Err(e) => this.status = e.to_string(),
-                                }
-                                if this.source == spotify::SOURCE {
-                                    this.source = crate::provider::MUSIC.into();
-                                    this.settings.music_source = this.source.clone();
-                                    this.save();
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            ),
-            None => self.item(
-                "Spotify",
-                Some(format!(
-                    "Your playlists and liked songs. Needs a client ID from developer.spotify.com, with {} as its redirect.",
-                    spotify::REDIRECT
-                )),
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(8.))
-                    .child(div().w(px(220.)).child(Input::new(&self.spotify_input)))
-                    .child(
-                        Button::new("spotify-sign-in")
-                            .ghost()
-                            .small()
-                            .label(if self.spotify_busy { "Waiting for the browser" } else { "Sign in" })
-                            .disabled(self.spotify_busy)
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                let id = this.spotify_input.read(cx).value().trim().to_string();
-                                this.settings.spotify_client = id.clone();
-                                this.save();
-                                match spotify::begin(&id) {
-                                    Ok(login) => {
-                                        cx.open_url(&login.url);
-                                        this.spotify_busy = true;
-                                        this.spotify_version = this.spotify_worker.submit(login);
-                                        this.status = "Finish signing in to Spotify in your browser.".into();
-                                        this.wake(cx);
-                                    }
-                                    Err(e) => this.say(e.to_string(), ToastKind::Error, cx),
-                                }
-                                cx.notify();
-                            })),
-                    )
-                    .into_any_element(),
-            ),
-        }
-    }
     fn connections(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let tools = self.tool_status_text();
         let folder = self.download_folder().display().to_string();
@@ -1424,27 +1320,12 @@ impl PlayerApp {
         } else {
             self.settings.cookies.clone()
         };
-        let tidal = crate::source::tidal::account();
-        let tidal_hint = match &tidal {
-            Some(a) => format!(
-                "Signed in{}{}. Your playlists and favourites can be imported.",
-                if a.name.is_empty() { String::new() } else { format!(" as {}", a.name) },
-                if a.country.is_empty() { String::new() } else { format!(" ({})", a.country) },
-            ),
-            None => "Not signed in. Brings over your playlists and favourites.".into(),
-        };
         const M: (&str, &str) = (crate::provider::MUSIC, crate::provider::MUSIC);
         const S: (&str, &str) = (crate::source::subsonic::SOURCE, crate::source::subsonic::SOURCE);
         const A: (&str, &str) = (crate::source::archive::SOURCE, crate::source::archive::SOURCE);
         const C: (&str, &str) = ("SoundCloud", "SoundCloud");
-        const T: (&str, &str) = (crate::source::tidal::SOURCE, crate::source::tidal::SOURCE);
         let sources: &'static [(&'static str, &'static str)] =
-            match (crate::source::subsonic::signed_in(), tidal.is_some()) {
-                (false, false) => &[M, A, C],
-                (true, false) => &[M, S, A, C],
-                (false, true) => &[M, A, C, T],
-                (true, true) => &[M, S, A, C, T],
-            };
+            if crate::source::subsonic::signed_in() { &[M, S, A, C] } else { &[M, A, C] };
         let field = |input: &Entity<InputState>| {
             div()
                 .w(px(240.))
@@ -1506,12 +1387,12 @@ impl PlayerApp {
                 ),
                 self.item(
                     "Play the best copy",
-                    Some("A song from a service plays from your own files, your server or TIDAL when the same recording is there.".into()),
+                    Some("A song from a service plays from your own files or your server when the same recording is there.".into()),
                     self.toggle("bestcopy", self.settings.best_copy, cx),
                 ),
                 self.item(
                     "Streaming quality",
-                    Some("For YouTube Music. Lossless sources are always played whole.".into()),
+                    Some("For YouTube Music. Higher needs more of your connection.".into()),
                     self.segmented(
                         "quality",
                         &[
@@ -1529,6 +1410,7 @@ impl PlayerApp {
                 ),
             ],
         );
+        let pane = self.sources_section(pane, cx);
         let pane = self.section(
             pane,
             "Bring things over",
@@ -1546,40 +1428,6 @@ impl PlayerApp {
                         }))
                         .into_any_element(),
                 ),
-                self.spotify_item(cx),
-                self.item(
-                    "TIDAL",
-                    Some(tidal_hint),
-                    if tidal.is_some() {
-                        Button::new("tidal-sign-out")
-                            .ghost()
-                            .small()
-                            .label("Sign out")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                match crate::source::tidal::sign_out() {
-                                    Ok(()) => this.status = "Signed out of TIDAL.".into(),
-                                    Err(e) => this.status = e.to_string(),
-                                }
-                                if this.source == crate::source::tidal::SOURCE {
-                                    this.source = crate::provider::MUSIC.into();
-                                    this.settings.music_source = this.source.clone();
-                                    this.save();
-                                }
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    } else {
-                        Button::new("tidal-sign-in-settings")
-                            .ghost()
-                            .small()
-                            .label("Sign in")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.modal = Modal::Tidal;
-                                cx.notify();
-                            }))
-                            .into_any_element()
-                    },
-                ),
             ],
         );
         let pane = self.section(
@@ -1594,6 +1442,7 @@ impl PlayerApp {
                 self.item("Last.fm", Some(self.lastfm_hint()), account.into_any_element()),
             ],
         );
+        let pane = self.storage_section(pane, cx);
         let pane = self.more_button(pane, cx);
         if !self.settings_more {
             return pane;
@@ -1705,7 +1554,7 @@ impl PlayerApp {
                         .into_any_element(),
                 ),
                 self.item(
-                    "Offline cache",
+                    "Keep at most",
                     Some("How much of the music you stream is kept on the disk.".into()),
                     self.segmented(
                         "cache",
@@ -1719,31 +1568,12 @@ impl PlayerApp {
                         cx,
                     ),
                 ),
-                self.item(
-                    "TIDAL quality",
-                    None,
-                    self.segmented(
-                        "tidalquality",
-                        &[
-                            ("High", "HIGH"),
-                            ("Lossless", "LOSSLESS"),
-                            ("Max", "HI_RES_LOSSLESS"),
-                        ],
-                        &crate::source::tidal::quality(),
-                        cx,
-                    ),
-                ),
             ],
         );
         self.section(
             pane,
             "Accounts",
             vec![
-                self.item(
-                    "Discord application ID",
-                    None,
-                    field(&self.system.discord_id),
-                ),
                 self.item(
                     "Show the artist on Discord",
                     None,
@@ -1791,7 +1621,7 @@ impl PlayerApp {
         self.item(
             "Your music server",
             Some(if self.system.server_note.is_empty() {
-                "Lossless from Navidrome, Jellyfin or any Subsonic server.".into()
+                "From Navidrome, Jellyfin or any Subsonic server.".into()
             } else {
                 self.system.server_note.clone()
             }),
@@ -1890,6 +1720,40 @@ impl PlayerApp {
         let pane = self.section(pane, "", vec![self.item("From any app", Some(self.hotkey_hint()), switch)]);
         self.bare_section(pane, "In Rillune", list)
     }
+    /// What is kept on the disk and can go, each with its size and a button.
+    fn storage_section(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        use rillune_core::storage::{self, Kind};
+        let used = {
+            let mut held = self.storage.borrow_mut();
+            if held.as_ref().is_none_or(|(at, _)| at.elapsed() > Duration::from_secs(10)) {
+                *held = Some((Instant::now(), storage::used(&self.data)));
+            }
+            held.as_ref().map(|(_, u)| u.clone()).unwrap_or_default()
+        };
+        let whole: u64 = used.iter().map(|(_, n)| n).sum();
+        let row = |name: &'static str, n: u64, kind: Option<Kind>| {
+            let button = Button::new(name).small().label(if kind.is_some() { "Clear" } else { "Clear all" }).disabled(n == 0);
+            let button = if kind.is_some() { button.ghost() } else { button.primary() };
+            self.item(
+                name,
+                Some(storage::size(n)),
+                button
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        // The song that plays and the two after it stay.
+                        let q = &this.state.queue;
+                        let keep: Vec<String> = q.tracks.iter().skip(q.current.unwrap_or(0)).take(3).map(|t| t.id.clone()).collect();
+                        let freed = storage::clear(&this.data, kind, &keep);
+                        *this.storage.borrow_mut() = None;
+                        this.say(format!("{} cleared.", storage::size(freed)), ToastKind::Success, cx);
+                        cx.notify();
+                    }))
+                    .into_any_element(),
+            )
+        };
+        let mut rows = vec![row("Everything that can be cleared", whole, None)];
+        rows.extend(used.into_iter().map(|(k, n)| row(k.name(), n, Some(k))));
+        self.section(pane, "Storage", rows)
+    }
     /// Save, start one of the lighter windows, and end: it plays on from here.
     fn step_aside(&mut self, edition: &str) {
         let playing = self.state.playing;
@@ -1910,7 +1774,7 @@ impl PlayerApp {
             vec![
                 self.item(
                     &format!("Rillune {}", env!("CARGO_PKG_VERSION")),
-                    Some("By apisalam. Built on Riff by rootscripts.".into()),
+                    Some("A music player by apisalam.".into()),
                     Button::new("about")
                         .ghost()
                         .small()
@@ -1928,13 +1792,16 @@ impl PlayerApp {
                     self.toggle("autoupdate", self.settings.auto_update, cx),
                 ),
                 self.item(
-                    "Performance mode",
-                    Some("The same music in a lighter window: about a third of the memory.".into()),
+                    "Rillune",
+                    Some("The main window. This one only draws Columns.".into()),
                     Button::new("open-slim")
                         .ghost()
                         .small()
                         .label("Switch")
-                        .on_click(cx.listener(|this, _, _, _| this.step_aside("--slim")))
+                        .on_click(cx.listener(|this, _, _, _| {
+                            this.settings.theme = "Rillune".into();
+                            this.step_aside("--slim")
+                        }))
                         .into_any_element(),
                 ),
                 self.item(

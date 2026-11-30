@@ -309,18 +309,10 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
     out
 }
 
-/// The songs a service would play after `seed`. A TIDAL song asks TIDAL; anything
-/// else asks YouTube Music, by its own id or, for a local or imported song, by the id
+/// The songs a service would play after `seed`. YouTube Music is asked, by its own id or, for a local or imported song, by the id
 /// of its closest match there. `Familiar` keeps to the same artist; `Discovery` leaves
 /// that artist out.
 pub fn service_radio(seed: &Track, mode: &str, ticket: &Ticket) -> anyhow::Result<Vec<Track>> {
-    if seed.source == crate::source::tidal::SOURCE
-        && crate::source::tidal::signed_in()
-        && let Ok(list) = crate::source::tidal::radio(&seed.id, ticket)
-        && !list.is_empty()
-    {
-        return Ok(list.into_iter().filter(|t| t.id != seed.id).collect());
-    }
     let artist = source::norm(&seed.artist);
     if mode == "Familiar" && !seed.artist.is_empty() {
         let found = ytm::search(&seed.artist, source::Filter::Songs, ticket)?;
@@ -472,12 +464,25 @@ pub fn gather_local(listening: &Listening, pool: &[Track]) -> Vec<Candidate> {
 
 /// The whole of autoplay in one call: gather, then pick. Online asks the services;
 /// offline (or with nothing from them) the library answers.
+fn seed_of(listening: &Listening) -> u64 {
+    listening.now as u64 ^ listening.queue.len() as u64
+}
 pub fn autoplay(listening: &Listening, pool: &[Track], online: bool, ticket: &Ticket) -> Vec<Track> {
-    let seed = listening.now as u64 ^ listening.queue.len() as u64;
+    let seed = seed_of(listening);
     if online {
         let picks = recommend(gather_online(listening, ticket), listening, BATCH, seed);
         if !picks.is_empty() {
             return picks;
+        }
+        // A song no service has a radio for still says what to look for.
+        if let Some(seed) = listening.seeds().into_iter().find(|t| !t.artist.trim().is_empty())
+            && let Ok(found) = crate::source::ytm::search(&format!("{} music mix", seed.artist), crate::source::Filter::Songs, ticket)
+        {
+            let found = found.tracks.into_iter().enumerate().map(|(rank, track)| Candidate { track, origin: Origin::Related, rank }).collect();
+            let picks = recommend(found, listening, BATCH, seed_of(listening));
+            if !picks.is_empty() {
+                return picks;
+            }
         }
     }
     recommend(gather_local(listening, pool), listening, BATCH, seed)
@@ -706,6 +711,11 @@ pub fn fill_smart(q: &mut crate::model::Queue, store: &crate::store::Store, sett
     q.add_suggestions(picks, &mut fastrand::Rng::new());
 }
 
+/// The first of each id, in the order given.
+pub fn unique_ids(tracks: Vec<Track>) -> Vec<Track> {
+    let mut seen = HashSet::new();
+    tracks.into_iter().filter(|t| seen.insert(t.id.clone())).collect()
+}
 pub fn unique(tracks: Vec<Track>) -> Vec<Track> {
     let mut seen = std::collections::HashSet::new();
     tracks.into_iter().filter(|t| t.is_local() || seen.insert(song_key(t))).collect()

@@ -26,6 +26,20 @@ pub fn palette(settings: &Settings, light: bool) -> theme::Palette {
         settings.theme_brightness,
         settings.tint_background,
     );
+    // On a light page what is raised is lighter than what it stands on, as paper is.
+    let base = if light {
+        let up = |c: u32, by: f32| theme::blend(c, 0xffffff, by);
+        theme::Palette {
+            background: up(base.background, 0.6),
+            low: up(base.low, 0.72),
+            panel: up(base.panel, 0.78),
+            raised: up(base.raised, 0.3),
+            highest: up(base.highest, 0.12),
+            ..base
+        }
+    } else {
+        base
+    };
     theme::customise(base, &settings.custom_background, &settings.custom_surface, &settings.custom_text)
 }
 
@@ -45,49 +59,70 @@ pub fn swatches() -> Vec<(&'static str, u32)> {
     all
 }
 
-/// The wash behind the lyrics page: the cover's colour laid into the panel. On a
-/// light page the colour is lifted 60 % toward white first, so the wash stays pastel.
-pub fn cover_tint(settings: &Settings, system_dark: bool, cover: Option<u32>) -> Color {
-    let light = light(settings, system_dark);
-    let p = palette(settings, light);
-    let Some(rgb) = cover else { return color(p.panel) };
-    let rgb = if light { theme::blend(rgb, 0xffffff, 0.6) } else { rgb };
-    color(theme::blend(p.panel, rgb, if light { 0.55 } else { 0.32 }))
+/// Behind a page, at the panel's two ends, at the bar's two ends.
+fn wash_set(p: &theme::Palette, light: bool, rich: bool) -> [u32; 5] {
+    let washed = |ground: u32, strength: f32| if rich { theme::wash(ground, p.accent_container, strength, p.muted) } else { ground };
+    [
+        theme::wash(p.background, p.accent_container, if light { 0.8 } else { 1. }, p.muted),
+        washed(p.panel, if light { 0.6 } else { 0.75 }),
+        washed(p.panel, 0.06),
+        washed(p.panel, if light { 0.55 } else { 0.7 }),
+        washed(p.panel, 0.06),
+    ]
 }
 
-/// The ground of the full-screen lyrics: the cover's colour (or the accent's) taken
-/// down until white words read on it, as the main design's lyrics board does.
-pub fn deep_tint(settings: &Settings, cover: Option<u32>) -> Color {
-    let mut rgb = cover.unwrap_or_else(|| theme::accent(&settings.accent));
-    for _ in 0..12 {
-        if luminance(rgb) <= 0.09 {
-            break;
-        }
-        rgb = theme::blend(rgb, 0x000000, 0.18);
-    }
-    color(rgb)
-}
-
-/// The wash behind a collection's header: its cover's colour in the dark ladder, a
-/// pastel of it in the light one.
-pub fn header_tint(settings: &Settings, system_dark: bool, cover: Option<u32>) -> Color {
+/// The wash behind Home, the heads of lists, the panel and the bar: one colour, from the
+/// accent, as strong as the words on it allow.
+pub fn washes(ui: &crate::AppWindow, settings: &Settings, system_dark: bool, rich: bool) {
+    use slint::ComponentHandle;
     let light = light(settings, system_dark);
     let p = palette(settings, light);
-    let Some(rgb) = cover else { return color(p.accent_container) };
-    if light {
-        color(theme::blend(rgb, 0xffffff, 0.6))
+    let t = ui.global::<crate::Theme>();
+    let [page, panel, foot, bar, end] = wash_set(&p, light, rich).map(color);
+    t.set_wash(page);
+    t.set_wash_panel(panel);
+    t.set_wash_foot(foot);
+    t.set_wash_bar(bar);
+    t.set_wash_bar_end(end);
+    t.set_rich(rich);
+}
+
+/// What a cover throws on what is behind it: in the dark the light of its own colours,
+/// in the light a soft shadow. Made once for a cover and drawn under it.
+pub fn glow(path: &std::path::Path, side: u32, spread: f32, dark: bool) -> Option<slint::Image> {
+    let soft = if dark {
+        let small = rillune_core::library::small_cover(path);
+        let img = image::open(if small.is_file() { &small } else { path }).ok()?;
+        let cut = img.width().min(img.height()).max(1);
+        let img = img.crop_imm((img.width() - cut) / 2, (img.height() - cut) / 2, cut, cut);
+        img.thumbnail_exact(10, 10).resize_exact(side, side, image::imageops::FilterType::CatmullRom).to_rgba8()
     } else {
-        color(theme::blend(p.background, rgb, 0.55))
+        image::RgbaImage::from_pixel(side, side, image::Rgba([24, 20, 34, 255]))
+    };
+    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(side, side);
+    let reach = side as f32 * spread;
+    let middle = side as f32 / 2. - reach;
+    for (i, (to, from)) in out.make_mut_slice().iter_mut().zip(soft.pixels()).enumerate() {
+        let (x, y) = ((i as u32 % side) as f32 + 0.5, (i as u32 / side) as f32 + 0.5);
+        let (dx, dy) = (((x - side as f32 / 2.).abs() - middle).max(0.), ((y - side as f32 / 2.).abs() - middle).max(0.));
+        let near = (1. - (dx * dx + dy * dy).sqrt() / reach).clamp(0., 1.);
+        let grey = from.0[..3].iter().map(|c| f32::from(*c)).sum::<f32>() / 3.;
+        let lively = |c: u8| (grey + (f32::from(c) - grey) * 1.4).clamp(0., 255.) as u8;
+        let strength = if dark { near * near * (3. - 2. * near) * 120. } else { near * near * near * 70. };
+        *to = slint::Rgba8Pixel { r: lively(from.0[0]), g: lively(from.0[1]), b: lively(from.0[2]), a: strength as u8 };
     }
+    Some(slint::Image::from_rgba8(out))
 }
 
-/// Relative luminance, 0 for black to 1 for white.
-pub fn luminance(rgb: u32) -> f32 {
-    let ch = |shift: u32| {
-        let c = ((rgb >> shift) & 0xff) as f32 / 255.;
-        if c <= 0.03928 { c / 12.92 } else { ((c + 0.055) / 1.055).powf(2.4) }
-    };
-    0.2126 * ch(16) + 0.7152 * ch(8) + 0.0722 * ch(0)
+/// The ground of the full-screen lyrics and the colour written on it, as in the full app:
+/// its own black in dark mode, the page's ground in light mode.
+pub fn deep_tint(settings: &Settings, system_dark: bool) -> (Color, Color) {
+    if light(settings, system_dark) {
+        let p = palette(settings, true);
+        (color(p.background), color(p.foreground))
+    } else {
+        (color(theme::KARAOKE_BASE), color(theme::KARAOKE_FOREGROUND))
+    }
 }
 
 pub fn apply(ui: &crate::AppWindow, settings: &Settings, system_dark: bool) {
@@ -108,11 +143,36 @@ pub fn apply(ui: &crate::AppWindow, settings: &Settings, system_dark: bool) {
     t.set_border(color(p.border));
     t.set_danger(color(p.danger));
     t.set_accent(color(p.accent));
+    t.set_lit(color(theme::lit(p.accent, p.panel)));
     t.set_on_accent(color(p.on_accent));
+    let (top, foot) = theme::brand(p.accent);
+    t.set_brand_top(color(top));
+    t.set_brand_foot(color(foot));
+    t.set_window_icon(slint::Image::from_rgba8(slint::SharedPixelBuffer::clone_from_slice(&rillune_core::mark::rgba(p.accent, 64), 64, 64)));
     t.set_accent_container(color(p.accent_container));
     t.set_on_accent_container(color(p.on_accent_container));
     t.set_secondary_container(color(p.secondary_container));
     t.set_on_secondary_container(color(p.on_secondary_container));
+    // The taskbar has a picture of its own on Windows.
+    #[cfg(windows)]
+    {
+        use slint::winit_030::{
+            WinitWindowAccessor,
+            winit::{platform::windows::WindowExtWindows, window::Icon},
+        };
+        if let Ok(icon) = Icon::from_rgba(rillune_core::mark::rgba(p.accent, 64), 64, 64) {
+            let set = |ui: &crate::AppWindow, icon| ui.window().with_winit_window(|w| w.set_taskbar_icon(Some(icon)));
+            if set(ui, icon.clone()).is_none() {
+                // At the start there is no window yet.
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(std::time::Duration::from_millis(400), move || {
+                    if let Some(ui) = weak.upgrade() {
+                        set(&ui, icon);
+                    }
+                });
+            }
+        }
+    }
     let (corner, density) = theme::shape(&settings.corner_style, &settings.density);
     t.set_corner(corner);
     t.set_density(density);
@@ -122,6 +182,47 @@ pub fn apply(ui: &crate::AppWindow, settings: &Settings, system_dark: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    use theme::contrast;
+
+    #[test]
+    fn every_accent_reads_in_light_and_in_dark() {
+        let mut bad = Vec::new();
+        for mode in ["Light", "Dark"] {
+            for (name, accent) in swatches() {
+                let s = Settings { color_mode: mode.into(), accent: format!("#{accent:06X}"), ..Settings::default() };
+                let p = palette(&s, mode == "Light");
+                for (what, a, b, least) in [
+                    ("words on the page", p.foreground, p.background, 4.5),
+                    ("words on a panel", p.foreground, p.panel, 4.5),
+                    ("words on a raised one", p.foreground, p.raised, 4.5),
+                    ("quiet words on the page", p.muted, p.background, 4.5),
+                    ("quiet words on a panel", p.muted, p.panel, 4.5),
+                    ("a pressed button", p.on_accent, p.accent, 4.5),
+                    ("a chosen one", p.on_accent_container, p.accent_container, 4.5),
+                    ("a lit icon on the page", theme::lit(p.accent, p.panel), p.background, 3.),
+                    ("a lit icon or word on a panel", theme::lit(p.accent, p.panel), p.panel, 4.5),
+                    ("a slider's fill on a panel", p.accent, p.panel, 2.2),
+                ] {
+                    let c = contrast(a, b);
+                    if c < least {
+                        bad.push(format!("{mode} {name}: {what} {a:06x} on {b:06x} = {c:.2}"));
+                    }
+                }
+                let (top, foot) = theme::brand(p.accent);
+                if contrast(top, 0xffffff) < 3. || contrast(foot, 0xffffff) < 4.5 {
+                    bad.push(format!("{mode} {name}: the logo on {top:06x} and {foot:06x}"));
+                }
+                let (ground, ink) = deep_tint(&s, false);
+                let rgb = |c: Color| u32::from(c.red()) << 16 | u32::from(c.green()) << 8 | u32::from(c.blue());
+                if contrast(rgb(ground), rgb(ink)) < 7. {
+                    bad.push(format!("{mode} {name}: the full lyrics"));
+                }
+            }
+        }
+        assert!(bad.is_empty(), "{}", bad.join("
+"));
+    }
 
     #[test]
     fn system_follows_the_desktop_and_the_others_ignore_it() {
@@ -159,26 +260,60 @@ mod tests {
     }
 
     #[test]
-    fn the_cover_tint_stays_near_the_panel_and_pastel_in_light() {
-        let mut s = Settings { color_mode: "Dark".into(), ..Settings::default() };
-        let panel = palette(&s, false).panel;
-        assert_eq!(cover_tint(&s, true, None), color(panel), "no cover, no wash");
-        let red = cover_tint(&s, true, Some(0xff0000));
-        assert!(red.red() > red.green() && red.red() < 0xff);
-        s.color_mode = "Light".into();
-        let pastel = cover_tint(&s, false, Some(0x0000ff));
-        assert!(pastel.red() > 0xb0 && pastel.blue() > pastel.red(), "a light wash is pastel, not muddy");
+    fn the_wash_is_the_accents_and_can_be_read_on() {
+        for accent in ["", "#b69df8", "#f2c94c", "#10b981", "#ef4444"] {
+            let s = Settings { accent: accent.into(), ..Settings::default() };
+            for light in [false, true] {
+                let p = palette(&s, light);
+                for w in wash_set(&p, light, true) {
+                    assert!(theme::contrast(w, p.muted) >= 4.5 && theme::contrast(w, p.foreground) >= 4.5, "{accent} {light} {w:06x}");
+                }
+                // In performance mode the surfaces are the plain ones.
+                assert_eq!(wash_set(&p, light, false)[1..], [p.panel; 4]);
+            }
+        }
     }
 
     #[test]
-    fn white_words_read_on_the_lyrics_ground() {
-        let s = Settings::default();
-        for cover in [0xffffff, 0xf5b83d, 0x6dd58c, 0x101010] {
-            let c = deep_tint(&s, Some(cover));
-            let rgb = (u32::from(c.red()) << 16) | (u32::from(c.green()) << 8) | u32::from(c.blue());
-            assert!(luminance(rgb) <= 0.09, "{cover:06x} gives {rgb:06x}");
-            // White on it holds at least 4.5:1.
-            assert!(1.05 / (luminance(rgb) + 0.05) >= 4.5);
+    fn what_deletes_can_be_read_in_both_modes() {
+        for accent in ["", "#b69df8", "#f2c94c", "#10b981", "#ef4444", "#9aa0a6"] {
+            let settings = Settings { accent: accent.into(), ..Settings::default() };
+            for light in [false, true] {
+                let p = palette(&settings, light);
+                let seen = rillune_core::theme::contrast(p.danger, p.panel);
+                assert!(seen >= 4.5, "{accent} light={light}: {seen}");
+            }
+        }
+    }
+
+    /// One accent: a colour that is written into a page is one nobody can change.
+    #[test]
+    fn no_page_has_a_colour_of_its_own() {
+        // The two reds are the window's close button, as the system has it; the green is the
+        // Classic design's, in its small picture.
+        let allowed = ["#6dd58c", "#a51f1f", "#c42b2b", "#00000085", "#00000000", "#00000080", "#ffffff", "#000000", "#0f0f1185"];
+        for (name, text) in [
+            ("app", include_str!("../ui/app.slint")),
+            ("pages", include_str!("../ui/pages.slint")),
+            ("shell", include_str!("../ui/shell.slint")),
+            ("widgets", include_str!("../ui/widgets.slint")),
+            ("popups", include_str!("../ui/popups.slint")),
+            ("sound", include_str!("../ui/sound.slint")),
+            ("import", include_str!("../ui/import.slint")),
+            ("saving", include_str!("../ui/saving.slint")),
+            ("settings", include_str!("../ui/settings.slint")),
+            ("welcome", include_str!("../ui/welcome.slint")),
+            ("devices", include_str!("../ui/devices.slint")),
+            ("mini", include_str!("../ui/mini.slint")),
+        ] {
+            // The small picture of the Classic design is drawn in that design's colours.
+            for line in text.lines().filter(|l| !l.trim_start().starts_with("//") && !(name == "settings" && l.contains("d4."))) {
+                for word in line.split(|c: char| !(c == '#' || c.is_ascii_hexdigit())).filter(|w| w.starts_with('#') && w.len() >= 7) {
+                    // Black in any strength dims what is behind it.
+                    let dims = word.len() == 9 && word.starts_with("#000000");
+                    assert!(dims || allowed.contains(&word.to_ascii_lowercase().as_str()), "{name}: {line}");
+                }
+            }
         }
     }
 

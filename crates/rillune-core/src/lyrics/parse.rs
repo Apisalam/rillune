@@ -153,6 +153,39 @@ pub fn matches(track: &Track, title: &str, artist: &str, seconds: f64) -> bool {
     known && !asked.is_empty() && asked == found && close(3.)
 }
 
+/// The names a song should be looked up by, best first. An upload often carries its artist
+/// in its title ("The Neighbourhood - Reflections"), by the artist themselves or by
+/// somebody else altogether.
+pub fn names(track: &Track) -> Vec<Track> {
+    let title = track.title.split(" | ").next().unwrap_or_default().trim();
+    let plain = Track { title: title.to_owned(), artist: query_artist(&track.artist), ..track.clone() };
+    let mut out = Vec::new();
+    for dash in [" - ", " \u{2013} ", " \u{2014} "] {
+        let Some((who, what)) = title.split_once(dash) else { continue };
+        let (who, what) = (who.trim(), what.trim());
+        if who.is_empty() || what.is_empty() {
+            continue;
+        }
+        let part = |whole: &str, piece: &str| !piece.is_empty() && whole.contains(piece);
+        let (artist, left, right) = (normalize(&plain.artist), normalize(who), normalize(what));
+        if part(&artist, &left) || part(&left, &artist) {
+            // "Artist - Song", by the artist: the song alone.
+            out.push(Track { title: what.to_owned(), ..plain.clone() });
+        } else if part(&artist, &right) || part(&right, &artist) && !artist.is_empty() {
+            out.push(Track { title: who.to_owned(), ..plain.clone() });
+        } else {
+            // Uploaded by somebody else: as it is, then as it reads.
+            out.push(plain.clone());
+            out.push(Track { title: what.to_owned(), artist: who.to_owned(), ..plain.clone() });
+        }
+        break;
+    }
+    if out.is_empty() {
+        out.push(plain);
+    }
+    out
+}
+
 /// Riff's `sanitizeForLyrics`: the title as a search box should see it, without the
 /// brackets and guests that make a search miss.
 pub fn query_title(title: &str) -> String {
@@ -726,13 +759,6 @@ pub fn musixmatch_lyrics(v: &Value, track: &Track) -> Option<Lyrics> {
     parsed(body, "Musixmatch")
 }
 
-/// TIDAL's lyrics answer: timed subtitles where it has them, plain words otherwise.
-pub fn tidal_lyrics(v: &Value) -> Option<Lyrics> {
-    v["subtitles"]
-        .as_str()
-        .and_then(|text| parsed(text, "TIDAL"))
-        .or_else(|| v["lyrics"].as_str().and_then(|text| parsed(text, "TIDAL")))
-}
 
 /// YouTube Music's lyrics page, already split into its words and its footer ("Source:
 /// Musixmatch"). The words are plain: the web client is never given their timing.
@@ -821,6 +847,23 @@ mod tests {
             ..blinding_lights()
         };
         assert!(lrclib_record(&fixture("lrclib_get.json"), &other).is_none());
+    }
+
+    #[test]
+    fn a_song_is_looked_up_by_its_own_name() {
+        let of = |artist: &str, title: &str| {
+            names(&Track { artist: artist.into(), title: title.into(), ..Track::default() })
+                .into_iter()
+                .map(|t| format!("{}/{}", t.artist, t.title))
+                .collect::<Vec<_>>()
+        };
+        assert_eq!(of("The Neighbourhood", "The Neighbourhood - Reflections"), ["The Neighbourhood/Reflections"]);
+        assert_eq!(of("Lil Peep", "Lil Peep - Star Shopping (Official Audio)"), ["Lil Peep/Star Shopping (Official Audio)"]);
+        assert_eq!(of("Coldplay", "Yellow"), ["Coldplay/Yellow"]);
+        assert_eq!(of("Coldplay", "Yellow - Coldplay"), ["Coldplay/Yellow"]);
+        assert_eq!(of("7clouds", "Hozier - Too Sweet | Lyrics"), ["7clouds/Hozier - Too Sweet", "Hozier/Too Sweet"]);
+        assert_eq!(of("The Bangles - Topic", "Walk Like an Egyptian"), ["The Bangles/Walk Like an Egyptian"]);
+        assert_eq!(of("", "Somebody - Something"), ["/Somebody - Something", "Somebody/Something"]);
     }
 
     #[test]
@@ -926,19 +969,6 @@ mod tests {
         .is_some_and(|l| l.lines.len() == 2 && l.lines[0].0 == 1.5));
         let refused = serde_json::json!({"message": {"header": {"status_code": 401, "hint": "captcha"}}});
         assert!(musixmatch_refused(&refused));
-    }
-
-    #[test]
-    fn tidal_prefers_subtitles() {
-        // Shaped after TIDAL's `tracks/{id}/lyrics` answer. Rillune has no signed-in
-        // session to record one from, and none is kept in the repository.
-        let answer = fixture("tidal_lyrics.json");
-        let lyrics = tidal_lyrics(&answer).unwrap();
-        assert!(lyrics.synchronized);
-        assert_eq!(lyrics.credit, "TIDAL");
-        let mut plain = answer.clone();
-        plain["subtitles"] = "".into();
-        assert!(!tidal_lyrics(&plain).unwrap().synchronized);
     }
 
     #[test]

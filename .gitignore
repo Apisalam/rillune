@@ -1,4 +1,6 @@
 /target/
+# Sources of one's own are nobody else's: see crates/rillune-plugins/README.md.
+/crates/rillune-plugins/providers/*.rs
 /.cargo-home/
 /dist/
 /evidence/*.data/

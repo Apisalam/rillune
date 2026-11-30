@@ -1,11 +1,11 @@
 //! Playing from the best copy there is: a song asked for from a streaming service plays
-//! from the listener's own file, their own music server or their TIDAL when the same
-//! recording is there in full quality.
+//! from the listener's own file or their own music server when the same recording is
+//! there in full quality.
 
 use crate::{
     model::Track,
     provider,
-    source::{subsonic, tidal},
+    source::subsonic,
     work::Ticket,
 };
 use std::{
@@ -31,6 +31,10 @@ pub fn forget() {
     if let Ok(mut found) = FOUND.lock() {
         *found = None;
     }
+}
+
+pub(crate) fn kept() -> usize {
+    FOUND.lock().ok().and_then(|f| f.as_ref().map(HashMap::len)).unwrap_or(0)
 }
 
 /// Whether the two are the same recording, sure enough to swap one for the other
@@ -87,10 +91,6 @@ pub fn find(wanted: &Track, offline: bool) -> Option<Track> {
         .or_else(|| {
             let songs = (!offline && subsonic::signed_in()).then(|| subsonic::search(&words, &ticket).ok())??;
             songs.into_iter().filter(|t| same(wanted, t)).min_by_key(|t| t.bit_depth == 0)
-        })
-        .or_else(|| {
-            let songs = (!offline && tidal::signed_in()).then(|| tidal::search(&words, &ticket).ok())??;
-            songs.tracks.into_iter().find(|t| same(wanted, t))
         });
     if !offline && let Ok(mut found) = FOUND.lock() {
         let found = found.get_or_insert_default();

@@ -557,7 +557,7 @@ impl PlayerApp {
                     .cursor_pointer()
                     .text_size(desktop::fs(12.5))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(on, |pill| pill.bg(self.foreground()).text_color(self.background()))
+                    .when(on, |pill| pill.bg(self.accent_container()).text_color(self.on_accent_container()))
                     .when(!on, |pill| {
                         let wash = self.foreground();
                         pill.bg(wash.opacity(0.08))
@@ -710,7 +710,7 @@ impl PlayerApp {
         } else {
             (
                 "Create your first playlist",
-                "It's easy, we'll help you. Bring one in from Spotify, Deezer, Apple Music, TIDAL or a file too.",
+                "It's easy, we'll help you. Bring one in from Spotify, Deezer, Apple Music or a file too.",
             )
         };
         div()

@@ -277,6 +277,14 @@ impl PlayerApp {
             return div().into_any_element();
         }
         let sound = matches!(self.modal, Modal::Sound);
+        let sleep = matches!(self.modal, Modal::Sleep);
+        if sound {
+            let (eq, ink, line, accent) = (self.settings.eq, self.raised(), self.muted(), self.accent());
+            self.stage.update(cx, |stage, cx| {
+                (stage.eq, stage.ink, stage.line, stage.accent) = (eq, ink, line, accent);
+                stage.start(cx);
+            });
+        }
         let tools = matches!(self.modal, Modal::Tools);
         let keys = matches!(self.modal, Modal::Keys);
         let picking = matches!(self.modal, Modal::AddToPlaylist(_));
@@ -286,7 +294,9 @@ impl PlayerApp {
             .w(px(if keys {
                 crate::theme::DIALOG_KEYS_WIDTH
             } else if sound {
-                420.
+                980f32.min(self.viewport_width - 48.)
+            } else if sleep {
+                344.
             } else if importing {
                 1040f32.min(self.viewport_width - 48.)
             } else if tools {
@@ -299,7 +309,7 @@ impl PlayerApp {
                 480.
             }))
             .when(picking, |card| card.gap(px(crate::theme::PICK_GAP)))
-            .max_h(relative(0.75))
+            .max_h(relative(if sound || sleep { 0.94 } else { 0.75 }))
             .id("dialog-scroll")
             .on_click(|_, _, cx| cx.stop_propagation())
             .overflow_y_scroll()
@@ -325,7 +335,7 @@ impl PlayerApp {
             Modal::Keys => {
                 content = content.child(section(
                     "Keyboard shortcuts",
-                    "Riff's own map, so the player answers without the mouse.",
+                    "The player answers without the mouse.",
                 ));
                 for (keys, what) in keys::SHORTCUTS {
                     content = content.child(
@@ -365,174 +375,10 @@ impl PlayerApp {
                 }
             }
             Modal::Sound => {
-                content = content.gap(px(14.)).child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(12.))
-                        .pr(px(28.))
-                        .child(div().flex_1().text_size(desktop::fs(17.)).font_weight(FontWeight::BOLD).child("Sound"))
-                        .child(Button::new("reset-fx").ghost().small().label("Reset").on_click(cx.listener(|this, _, w, cx| {
-                            this.settings.speed = 1.;
-                            this.settings.pitch = 0.;
-                            this.settings.link_pitch = false;
-                            this.settings.reverb = 0.;
-                            this.settings.echo = 0.;
-                            this.settings.distortion = 0.;
-                            this.settings.crossfade = 0.;
-                            this.settings.eq = [0.; 10];
-                            for (i, slider) in this.effects.iter().enumerate() {
-                                slider.update(cx, |s, cx| s.set_value(if i == 0 { 1. } else { 0. }, w, cx));
-                            }
-                            this.apply_audio(cx);
-                        }))),
-                );
-                let mut presets = div().flex().flex_wrap().gap(px(6.));
-                let builtin = crate::model::built_in_presets();
-                let count = builtin.len();
-                let now = &self.settings;
-                for (i, preset) in builtin.into_iter().chain(now.presets.clone()).enumerate() {
-                    let on = preset.speed == now.speed
-                        && preset.reverb == now.reverb
-                        && preset.echo == now.echo
-                        && preset.distortion == now.distortion
-                        && preset.eq == now.eq
-                        && (preset.pitch == now.pitch || now.link_pitch);
-                    let (chosen, name) = (preset.clone(), preset.name.clone());
-                    presets = presets.child(
-                        div()
-                            .id(("preset", i))
-                            .h(px(32.))
-                            .px(px(14.))
-                            .flex()
-                            .items_center()
-                            .gap(px(6.))
-                            .rounded_full()
-                            .bg(if on { self.accent_container() } else { self.raised() })
-                            .text_color(if on { self.on_accent_container() } else { self.foreground() })
-                            .text_size(desktop::fs(13.))
-                            .font_weight(FontWeight::MEDIUM)
-                            .cursor_pointer()
-                            .when(!on, |p| p.hover(|p| p.bg(self.highest())))
-                            .child(preset.name.clone())
-                            .on_click(cx.listener(move |this, _, window, cx| this.apply_preset(chosen.clone(), window, cx)))
-                            .when(i >= count, |p| {
-                                p.child(
-                                    div()
-                                        .id(("preset-remove", i))
-                                        .text_color(self.muted())
-                                        .child("\u{00D7}")
-                                        .on_click(cx.listener(move |this, _, _, cx| {
-                                            cx.stop_propagation();
-                                            this.settings.presets.retain(|p| p.name != name);
-                                            this.save();
-                                            cx.notify();
-                                        })),
-                                )
-                            }),
-                    );
-                }
-                presets = presets.child(
-                    div()
-                        .id("save-preset")
-                        .size(px(32.))
-                        .flex()
-                        .items_center()
-                        .justify_center()
-                        .rounded_full()
-                        .bg(self.raised())
-                        .cursor_pointer()
-                        .hover(|p| p.bg(self.highest()))
-                        .tooltip(|window, cx| gpui_component::tooltip::Tooltip::new("Save as a preset").build(window, cx))
-                        .child(icon("add").size(px(16.)))
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            let mut n = this.settings.presets.len() + 1;
-                            while this.settings.presets.iter().any(|p| p.name == format!("My preset {n}")) {
-                                n += 1;
-                            }
-                            let preset = crate::model::Preset {
-                                name: format!("My preset {n}"),
-                                speed: this.settings.speed,
-                                pitch: this.settings.pitch,
-                                reverb: this.settings.reverb,
-                                echo: this.settings.echo,
-                                distortion: this.settings.distortion,
-                                eq: this.settings.eq,
-                            };
-                            this.say(format!("Saved {}.", preset.name), ToastKind::Success, cx);
-                            this.settings.presets.push(preset);
-                            this.save();
-                            cx.notify();
-                        })),
-                );
-                content = content.child(presets);
-                let mut eq = div().flex().min_w_0().gap(px(4.)).h(px(crate::theme::EQ_STAGE));
-                for (i, label) in ["31", "62", "125", "250", "500", "1k", "2k", "4k", "8k", "16k"].into_iter().enumerate() {
-                    eq = eq.child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .flex()
-                            .flex_col()
-                            .items_center()
-                            .gap_1()
-                            .child(Slider::new(&self.effects[i + 6]).vertical().flex_1())
-                            .child(div().text_size(desktop::fs(11.)).text_color(self.muted()).child(label)),
-                    );
-                }
-                content = content.child(eq);
-                let percent = |v: f32| if v < 0.005 { "Off".to_owned() } else { format!("{:.0}%", v * 100.) };
-                let mut rows = div().flex().flex_col();
-                for (i, label) in ["Speed", "Pitch", "Reverb", "Echo", "Distortion", "Crossfade"].into_iter().enumerate() {
-                    let value = self.effects[i].read(cx).value().start();
-                    let shown = match i {
-                        0 => format!("{value:.2}\u{00D7}"),
-                        1 => format!("{value:.1} st"),
-                        5 => format!("{value:.0} s"),
-                        _ => percent(value),
-                    };
-                    rows = rows.child(
-                        div()
-                            .h(px(32.))
-                            .flex()
-                            .items_center()
-                            .gap(px(14.))
-                            .text_size(desktop::fs(14.))
-                            .child(div().w(px(76.)).flex_none().child(label))
-                            .child(div().flex_1().min_w_0().child(Slider::new(&self.effects[i]).w_full()))
-                            .child(
-                                div()
-                                    .w(px(56.))
-                                    .flex_none()
-                                    .text_align(TextAlign::Right)
-                                    .text_size(desktop::fs(13.))
-                                    .text_color(self.muted())
-                                    .child(shown),
-                            ),
-                    );
-                    // Riff's own way: speed and pitch as one control, like a turntable's.
-                    if i == 1 {
-                        rows = rows.child(
-                            div()
-                                .h(px(38.))
-                                .flex()
-                                .items_center()
-                                .text_size(desktop::fs(14.))
-                                .text_color(self.muted())
-                                .child(div().flex_1().child("Keep speed and pitch together"))
-                                .child(gpui_component::switch::Switch::new("link-pitch").checked(self.settings.link_pitch).on_click(
-                                    cx.listener(|this, on: &bool, window, cx| {
-                                        this.settings.link_pitch = *on;
-                                        this.settings.pitch = if *on { 12. * this.settings.speed.log2() } else { 0. };
-                                        let pitch = this.settings.pitch;
-                                        this.effects[1].update(cx, |s, cx| s.set_value(pitch, window, cx));
-                                        this.apply_audio(cx);
-                                    }),
-                                )),
-                        );
-                    }
-                }
-                content = content.child(rows);
+                content = content.child(self.sound_sheet(cx));
+            }
+            Modal::Sleep => {
+                content = content.child(self.sleep_card(cx));
             }
             Modal::AddToPlaylist(song) => {
                 let cover = self.cover_at(
@@ -729,85 +575,6 @@ impl PlayerApp {
                         this.settings.first_run=false;this.save();this.modal=Modal::None;this.settings_open=true;cx.notify();
                     })));
             }
-            Modal::Tidal => {
-                let busy = self.tidal_busy;
-                let code = self.tidal_code.clone();
-                content = content
-                    .child(section(
-                        "Sign in to TIDAL",
-                        "Your TIDAL library and lossless streams, with your own subscription.",
-                    ))
-                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(
-                        "TIDAL's device sign-in needs a client ID, and some clients a secret too. Rillune does not ship one: paste the values of a client you are allowed to use.",
-                    ))
-                    .child(Input::new(&self.tidal_id))
-                    .child(Input::new(&self.tidal_secret))
-                    .when_some(code, |content, code| {
-                        let link = code.link.clone();
-                        content.child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .items_center()
-                                .gap_2()
-                                .p_4()
-                                .rounded_lg()
-                                .bg(self.panel())
-                                .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child("Your code"))
-                                .child(
-                                    div()
-                                        .text_size(desktop::fs(30.))
-                                        .font_weight(FontWeight::BOLD)
-                                        .text_color(self.accent())
-                                        .child(code.user_code.clone()),
-                                )
-                                .child(
-                                    Button::new("tidal-open-link")
-                                        .ghost()
-                                        .label("Open link.tidal.com again")
-                                        .on_click(move |_, _, cx| cx.open_url(&link)),
-                                ),
-                        )
-                    })
-                    .when(!self.tidal_message.is_empty(), |content| {
-                        content.child(
-                            div()
-                                .text_size(desktop::fs(14.))
-                                .text_color(self.muted())
-                                .child(self.tidal_message.clone()),
-                        )
-                    })
-                    .child(
-                        div()
-                            .flex()
-                            .gap_3()
-                            .child(
-                                Button::new("tidal-start")
-                                    .primary()
-                                    .label(if busy { "Waiting for TIDAL…" } else { "Get a sign-in code" })
-                                    .disabled(busy)
-                                    .on_click(cx.listener(|this, _, _, cx| {
-                                        let id = this.tidal_id.read(cx).value().trim().to_string();
-                                        let secret = this.tidal_secret.read(cx).value().trim().to_string();
-                                        this.settings.tidal_client = id.clone();
-                                        this.settings.tidal_secret = secret;
-                                        this.save();
-                                        this.tidal_busy = true;
-                                        this.tidal_code = None;
-                                        this.tidal_message = "Asking TIDAL for a code…".into();
-                                        this.tidal_version = this.tidal_worker.submit(TidalJob::Start(id));
-                                        this.wake(cx);
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                Button::new("tidal-cancel")
-                                    .ghost()
-                                    .label("Cancel")
-                                    .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx))),
-                            ),
-                    );
-            }
             Modal::Track(track) => {
                 let format = match (track.codec.as_str(), track.bit_depth, track.sample_rate) {
                     ("", ..) => "Known once it plays".to_owned(),
@@ -966,9 +733,26 @@ impl PlayerApp {
                 }
             }
             Modal::About => {
-                content=content.child(section("Rillune","Native Rust music player by apisalam."))
-                    .child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child("Riff by rootscripts is the feature and layout reference. Its MIT attribution is retained. GPUI is provided by Zed Industries, with GPUI Component by Longbridge."))
-                    .child(Button::new("upstream").ghost().label("Riff source").on_click(|_,_,cx|cx.open_url("https://github.com/rootscripts/riff")));
+                content = content
+                    .child(section("Rillune", "A music player of its own, written in Rust by apisalam."))
+                    .child(
+                        div()
+                            .text_size(desktop::fs(14.))
+                            .text_color(self.muted())
+                            .child("Built with GPUI by Zed Industries, GPUI Component by Longbridge, Slint, rodio and Symphonia. The typeface is Inter."),
+                    )
+                    .child(
+                        div()
+                            .id("licenses")
+                            .max_h(px(260.))
+                            .overflow_y_scroll()
+                            .p(px(14.))
+                            .rounded(px(self.radius(12.)))
+                            .bg(self.raised())
+                            .text_size(desktop::fs(12.))
+                            .text_color(self.muted())
+                            .child(include_str!("../../packaging/third-party.txt")),
+                    );
             }
             Modal::Tools => {
                 let setup = self
@@ -1060,14 +844,14 @@ impl PlayerApp {
             .id("modal-backdrop")
             .absolute()
             .inset_0()
-            .bg(rgba(if sound { 0x00000000 } else { 0x00000088 }))
+            .bg(rgba(if sleep { 0x00000000 } else { 0x00000088 }))
             .flex()
             // The press that closes the dialog stops here, so it does not also land
             // on the button underneath and open the dialog straight back up.
             .occlude()
             .on_click(cx.listener(|this, _, _, cx| this.close_modal(cx)))
-            .when(sound, |d| d.items_end().justify_end().pr_4().pb(px(112.)))
-            .when(!sound, |d| d.items_center().justify_center())
+            .when(sleep, |d| d.items_end().justify_end().pr_4().pb(px(112.)))
+            .when(!sleep, |d| d.items_center().justify_center())
             .child(panel);
         if self.settings.reduced_motion {
             overlay.into_any_element()

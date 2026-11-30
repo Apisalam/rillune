@@ -7,12 +7,13 @@ publish = false
 license = "MIT"
 
 [workspace]
-members = ["crates/rillune-core", "crates/rillune-lite", "crates/rillune-slim", "crates/rillune-mobile"]
+members = ["crates/rillune-core", "crates/rillune-lite", "crates/rillune-slim", "crates/rillune-mobile", "crates/rillune-plugins"]
 
 [dependencies]
 rillune-core = { path = "crates/rillune-core" }
 rillune-lite = { path = "crates/rillune-lite" }
 rillune-slim = { path = "crates/rillune-slim" }
+rillune-plugins = { path = "crates/rillune-plugins" }
 futures = { version = "0.3.34", default-features = false, features = ["std"] }
 gpui = "=0.2.2"
 gpui-component = { version = "=0.5.1", default-features = false }

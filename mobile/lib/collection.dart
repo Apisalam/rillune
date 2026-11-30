@@ -5,7 +5,7 @@ import 'widgets.dart';
 
 /// An album, an artist, a playlist, Liked Songs, the history, or a service's page.
 class CollectionScreen extends StatefulWidget {
-  const CollectionScreen._(this.kind, this.name, {this.id = ''});
+  const CollectionScreen._(this.kind, this.name, {this.id = '', this.songs});
   factory CollectionScreen.group(String kind, String name) => CollectionScreen._(kind, name);
   factory CollectionScreen.playlist(int id, String name) => CollectionScreen._('Playlist', name, id: '$id');
   factory CollectionScreen.remote(String id, String name) => CollectionScreen._('Remote', name, id: id);
@@ -14,7 +14,11 @@ class CollectionScreen extends StatefulWidget {
   factory CollectionScreen.lookup(String kind, String name, String words) => CollectionScreen._('Find $kind', name, id: words);
   factory CollectionScreen.liked() => const CollectionScreen._('Liked', 'Liked Songs');
   factory CollectionScreen.history() => const CollectionScreen._('History', 'Recently played');
+  factory CollectionScreen.mix(String name, String why, List<Track> songs) => CollectionScreen._('Mix', name, id: why, songs: songs);
   final String kind, name, id;
+
+  /// What a mix of the day is made of: it is here already.
+  final List<Track>? songs;
 
   @override
   State<CollectionScreen> createState() => _CollectionState();
@@ -48,6 +52,7 @@ class _CollectionState extends State<CollectionScreen> {
     version = App.it.libraryVersion;
     try {
       final got = await switch (widget.kind) {
+        'Mix' => Future.value({'tracks': widget.songs, 'title': widget.name, 'detail': widget.id, 'thumbnail': '', 'shelves': const []}),
         'Liked' => App.it.ask('library', {'kind': 'Liked'}),
         'History' => App.it.ask('history'),
         'Playlist' => App.it.ask('playlist', {'id': int.parse(widget.id)}),
@@ -145,6 +150,14 @@ class _CollectionState extends State<CollectionScreen> {
                           onPressed: () async {
                             await App.it.play(list.toList()..shuffle());
                           }),
+                      if (widget.kind == 'Mix')
+                        TextButton(
+                            onPressed: () async {
+                              if (await App.it.act('playlist_save', {'name': name, 'tracks': list}) == null) return;
+                              App.it.changed();
+                              App.it.say('Saved as $name.');
+                            },
+                            child: const Text('Save')),
                     ]),
                 ]),
               ),

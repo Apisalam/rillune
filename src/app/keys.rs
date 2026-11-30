@@ -514,3 +514,19 @@ mod tests {
         assert!(SHORTCUTS.iter().all(|(_, what)| !what.is_empty()));
     }
 }
+
+#[cfg(test)]
+mod typing {
+    /// Whatever could be typed into a field is left to the field: letters, digits, space,
+    /// and the arrows and their combinations that move or select in it.
+    #[test]
+    fn no_shortcut_takes_a_key_from_a_text_field() {
+        for binding in super::bindings() {
+            let key = &binding.keystrokes()[0];
+            let name = format!("{key:?}");
+            let everywhere = binding.predicate().is_none();
+            let command = key.key() == "escape" || (key.modifiers().control && matches!(key.key(), "k" | ","));
+            assert!(!everywhere || command, "{name} would be taken from a text field");
+        }
+    }
+}

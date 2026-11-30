@@ -1,24 +1,35 @@
 # Rillune 0.3.0
 
-**Rillune is on Android now**, and on Linux and macOS as downloads. The desktop app has a new design.
+**A new Rillune.** A new window, playlists made for you every day, downloads, your television and speakers, and an app for Android. On Linux and macOS there are downloads now.
 
 ## New
 
-- **Phone app for Android** with the same engine: streaming, your own files, your music server, synced lyrics, equaliser, Smart Shuffle, stats, imports, sleep timer, lock-screen and headset controls.
+- **A new window**, light and quick, with one accent everywhere, shadows and motion. **Performance mode** is a switch in it that turns those off. The first launch is five short screens, each of which can be skipped.
+- **Home**: what you were in, with where you stopped, and **playlists made for you every day**: six mixes, new to you, on repeat, long time no hear, the time of day, just out. Open one, save it, or say it is not for you. They are made on your computer.
+- **Downloads**: a song, an album, a playlist or a mix, as it is or as FLAC, MP3, AAC, Opus or WAV, with your effects, cut and faded where you want, split into parts, with its cover, tags and words.
+- **Play on**: televisions and speakers that know DLNA or Google Cast, with your effects and crossfades, and their own volume. Experimental.
+- **Pages of the service**: artists with their albums, albums, playlists, and a search that finds all of them.
+- **Playlists**: search in them and for them, ten songs that would suit them, order by hand, several songs at once, undo, export. Songs are pulled onto a playlist. The queue can be put in order and saved.
+- **Mini player** that stays over the other windows.
+- **Phone app for Android** with the same engine: streaming, your files, your music server, synced lyrics, equaliser, Smart Shuffle, the day's playlists, stats, imports, lock-screen and headset controls.
 - **Your music server:** Navidrome, Jellyfin and other Subsonic servers, in the files' own quality.
 - **Internet Archive:** concerts and public-domain recordings in FLAC.
-- **Play the best copy:** a streamed song plays from your own file or your server when the same recording is there.
-- **Watched folders:** new songs in folders you added come in by themselves.
+- **Play the best copy:** a streamed song plays from your own file or your server when the same recording is there. New songs in folders you added come in by themselves.
 - **Imports** from Spotify, Deezer, Apple Music, YouTube Music and SoundCloud links, and from M3U, PLS, XSPF, CSV and JSON files.
-- **Columns** has a layout editor. **Classic** was rewritten: player, equaliser, playlist editor and shade mode in a small window.
-- **Performance mode** has a tray icon, media keys, shortcuts, Last.fm, Smart Shuffle and stats.
+- **Columns** has a layout editor. **Classic** was rewritten: player, equaliser, playlist editor and shade mode.
 
 ## Better
 
-- New design for the window, sidebar, shelves, menus, settings, imports and Sound.
-- Sharper covers everywhere.
-- Lyrics that come early or late are moved per song and stay that way.
-- A download that breaks off is no longer played or kept as if it were whole.
+- Memory stays down: every cache has a limit, and what is not needed goes back to the system.
+- Songs follow each other without a gap or fade into each other, and a song that cannot be played is passed over.
+- Lyrics can be scrolled and lead back to the song; those that come early or late are moved per song and stay that way. Their typeface, and the size of everything, can be chosen.
+- Covers are sharp everywhere, and stay.
+- The Sound Lab has ranges for its effects and presets of your own.
+
+## Changed
+
+- The old full window is gone. Whoever used it finds everything in the new one.
+- Spotify is for public playlist links. Signing in to it is gone, and what it had kept on your computer is removed.
 
 ## Downloads
 
@@ -32,6 +43,8 @@
 
 ## Known limits
 
+- Playing on other devices: when one song runs into the next by itself, the device may go on showing the first one's name.
 - The macOS app was built and started on GitHub's machines, and not yet used by hand on a Mac.
-- On Linux the main window needs a working Vulkan driver. Without one, performance mode opens.
-- Spotify and TIDAL songs are found and played from where they can be. Nothing protected is decrypted.
+- Playing on televisions and speakers was tried on emulated ones, and the phone app on an emulator. If something is off on yours, say so in an issue and it goes into 0.3.1.
+- Columns needs a working Vulkan driver on Linux.
+- Songs of Spotify playlists are found on YouTube Music and played from there. Nothing protected is decrypted.

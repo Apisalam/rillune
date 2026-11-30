@@ -1,7 +1,7 @@
 // What the Rust controller shows, and the callbacks it answers. Kept in globals so
 // every page reads them directly instead of threading properties through the tree.
 
-export enum Page { home, search, library, liked, recent, queue, lyrics, settings, collection, stats }
+export enum Page { home, search, library, liked, recent, queue, lyrics, settings, collection, stats, downloads }
 
 export struct Song {
     title: string,
@@ -13,6 +13,9 @@ export struct Song {
     playing: bool,
     liked: bool,
     plays: string,
+    chosen: bool,
+    share: float,   // of the most plays in its list
+    count: string,
 }
 
 // A cover card or quick tile: a song, an album, an artist or a playlist.
@@ -24,18 +27,30 @@ export struct Tile {
     kind: string,   // "song", "album", "artist", "playlist", "liked"
     key: string,
     current: bool,  // holds the song playing now
+    progress: float, // how far the listener got in it
+    round: bool,    // an artist of the service
+}
+
+// A row of cards on Home.
+export struct HomeShelf {
+    key: string,
+    title: string,
+    note: string,
+    tiles: [Tile],
 }
 
 export struct Line {
     text: string,
+    second: string, // its translation, when there is one
     index: int, // the line's place in the song
-    state: int, // 0 ahead, 1 sung, 2 singing
 }
 
-// A row of the sound presets, and the number of its first one.
-export struct ChipRow {
-    first: int,
-    names: [string],
+// A sound preset as a card.
+export struct PresetCard {
+    name: string,
+    curve: image,
+    on: bool,
+    own: bool,
 }
 
 export struct Choice {
@@ -54,15 +69,22 @@ export global Player {
     in property <string> artist;
     in property <string> album;
     in property <string> quality;     // "FLAC 24/96", shown as a badge
-    in property <string> card-now;    // the panel's lyrics card: the line being sung
-    in property <string> card-next;   // and the one after it
+    in property <string> sound;       // "OPUS 160": the same for any song
+    in property <string> from;        // "YouTube Music": where it plays from
     in property <color> tint-deep: #3b2f7a; // the full lyrics view's ground
+    in property <color> ink: #ffffff;       // and what is written on it
     in property <image> cover;
     in property <image> art;          // the large cover for now playing
+    in property <image> art-before;   // the one it fades from
+    in property <bool> art-turn;
+    in property <image> glow;         // the light it throws
+    in property <bool> has-glow;
+    in property <bool> glow-dark;     // made for a dark page
     in property <image> art-full;     // and for the lyrics page
     in property <bool> has-cover;
     in property <bool> has-track;
     in property <bool> playing;
+    in property <bool> loading;       // a song is on its way, and has been for a moment
     in property <bool> liked;
     in property <float> progress;     // 0..1
     in property <string> elapsed: "0:00";
@@ -71,10 +93,11 @@ export global Player {
     in property <int> shuffle;        // 0 off, 1 on, 2 Smart Shuffle
     in property <int> repeat;         // 0 off, 1 all, 2 one
     in property <[Line]> lines;
+    in property <int> line: -1;       // the one being sung
+    in property <bool> timed;         // whether the lines have times
     in property <float> sweep;        // 0..1 through the line being sung
     in property <string> lyrics-note; // shown when there are no timed lines
     in property <string> technical;   // codec, bitrate
-    in property <color> tint: #00000000; // the cover's colour, for the lyrics wash
 
     callback toggle();
     callback next();
@@ -85,8 +108,30 @@ export global Player {
     callback cycle-shuffle();
     callback cycle-repeat();
     callback like-current();
-    callback lyrics-offset(float);
+    // The translation under the lines, and how far the words of this song are moved.
+    in property <bool> translated;
+    in property <bool> translating;
+    in property <float> moved;
+    in property <string> moved-label: "In time";
+    in-out property <bool> sync-open;
+    // How the full page sets the words, and the bars under them.
+    in property <string> words-font: "Inter";
+    in property <float> words-size: 100;
+    in property <int> words-weight: 700;
+    in property <float> words-gap: 16;
+    in property <string> words-align: "Center";
+    in property <string> words-anim: "Slide";
+    in property <float> words-dim: 0.35;
+    in property <bool> viz;
+    in property <bool> viz-words;
+    in property <float> viz-opacity: 85;
+    in property <[float]> bars;
+    callback translate();
+    callback words-set(string, string);
+    callback import-lyrics();
+    callback lyrics-offset(float); // 0 puts them back
     callback seek-line(int);
+    callback nudge(float);
 }
 
 export global Nav {
@@ -101,6 +146,11 @@ export global Nav {
     in property <[Tile]> items;
     in property <[Tile]> recent;
     in property <string> liked-count;
+    in-out property <string> library-find;
+    in-out property <bool> library-finding;
+    in property <string> library-sort: "Recent";
+    callback find-library(string);
+    callback sort-library();
     in property <string> selected-playlist;
 
     callback navigate(Page);
@@ -112,18 +162,35 @@ export global Nav {
     in-out property <length> drawer: 320px;
     // What it gets: never so much that the page beside it has no room.
     in-out property <length> window-width: 1440px;
+    in-out property <length> window-height: 900px;
     out property <length> drawer-shown: clamp(drawer, 240px, max(240px, window-width - 640px));
+    // The panel at the right: as wide as it was pulled, and the page keeps its room.
+    in-out property <length> panel-wide: 340px;
+    out property <length> panel-room: max(260px, min(720px, window-width - (sidebar-expanded ? drawer-shown : 84px) - 460px));
+    out property <length> panel-width: clamp(panel-wide, 260px, panel-room);
     callback pulled();
     callback new-playlist();
     callback set-filter(string);
     callback import();
+    // Settings stand over the page that was open.
+    in property <bool> settings-shown;
+    callback show-settings(bool);
     // The pointer is on the top bar's empty part, which moves the window.
     in-out property <bool> on-bar;
+    // A page has just come: what is on it arrives one after the other.
+    in-out property <bool> arriving;
     callback window(string); // "minimize", "maximize" or "close"
     // A word about what was just done, gone again by itself.
     in-out property <string> toast;
     in-out property <bool> toast-seen: true;
     callback say(string);
+    in-out property <string> toast-action;
+    callback toast-do();
+    // How large a picture is that fills what room there is.
+    callback sized(string, float);
+    // The window as a small card that stays over the others.
+    in property <bool> mini;
+    callback mini-player();
 }
 
 // What the thing under the pointer is called, drawn once over everything.
@@ -134,53 +201,108 @@ export global Tip {
     in-out property <length> tall;
 }
 
-// The menu a right click on a song opens.
-export global SongMenu {
+// A menu: of a song, a playlist, an album or an artist.
+export struct MenuEntry {
+    icon: string,
+    text: string,
+    what: string,
+    line: bool,   // a line before it
+    danger: bool,
+}
+
+export global Menu {
     in-out property <bool> shown;
     in-out property <length> x;
     in-out property <length> y;
-    in-out property <string> list;
-    in-out property <int> index;
     in property <string> title;
-    in property <bool> liked;
-    in property <bool> has-artist;
-    in property <bool> has-album;
-    in property <[Choice]> playlists;
-    in-out property <bool> choosing; // the playlists instead of the entries
-    callback pick(string /* what */, string /* key */);
+    in property <[MenuEntry]> entries;
+    in property <float> tall;   // of the menu, and of all that is in it
+    in property <float> whole;
+    // A playlist's name being written.
+    in-out property <bool> naming;
+    in-out property <string> name;
+    // Text on its way to the clipboard.
+    in-out property <string> copying;
+    in-out property <int> copies;
+    callback pick(string);
+    callback tile(string /* kind */, string /* key */);
+    callback rename(string);
 }
 
-// The sound menu: presets, the equaliser, the effects and the sleep timer.
+// The Sound Lab.
 export global Sound {
     in-out property <bool> shown;
-    in property <[ChipRow]> presets;
-    in property <int> preset: -1;
+    in property <[PresetCard]> cards;
+    in-out property <string> naming;  // the preset whose name is being written
     in property <[float]> eq;         // -12..12 dB
+    in property <image> curve;
+    in property <[float]> bars;       // what plays, 48 of them, 0..1
+    in property <image> dial;
     in property <float> speed: 1;
+    in property <string> speed-note;
     in property <float> pitch;        // semitones
     in property <bool> link;
     in property <float> reverb;
     in property <float> echo;
     in property <float> distortion;
+    in property <float> preamp;       // dB
     in property <float> crossfade;    // seconds
-    in property <bool> sleep-on;
-    in property <string> sleep-label: "Off";
-    in property <string> sleep-choice;
+    in property <bool> even;
+    in property <bool> without;       // the song untouched, to compare
+    in property <[float]> ranges;     // low and high in hertz: echo, reverb, drive
+    // The range under the pointer, shown on the stage.
+    in-out property <int> lit: -1;
+    in-out property <float> lit-low;
+    in-out property <float> lit-high;
     callback set(string, float);
+    callback set-range(int, float, float);
     callback keep();
     callback use-preset(int);
-    callback set-sleep(string);
+    callback remove-preset(int);
+    callback save-preset();
+    callback rename(string);
+    callback compare(bool);
+    callback reset();
+}
+
+// The sleep timer.
+export global Sleep {
+    in-out property <bool> shown;
+    in property <bool> on;
+    in property <string> label: "Off"; // beside the clock in the bar
+    in property <string> choice;
+    in property <string> big: "Off";
+    in property <string> small;
+    in property <image> ring;
+    in property <float> fade: 10;
+    callback set(string);
+    callback set-fade(float);
 }
 
 export global Lists {
     // Home
-    in-out property <int> home-filter; // 0 all, 1 music, 2 lossless
+    in-out property <int> home-filter; // 0 all, 1 music
     in property <string> greeting: "Music for your day";
     in property <string> greeting-note: "Inspired by your listening";
     in property <[Song]> jump-back;
-    in property <[Tile]> made-for-you;
-    in property <[Tile]> artists;
-    in property <[Tile]> albums;
+    in property <[Tile]> jump;
+    in property <[HomeShelf]> shelves;
+    in property <bool> home-empty;
+    in property <bool> home-making;
+    // A page of the service: what stands under its songs, and what it says of itself.
+    in property <[HomeShelf]> page-shelves;
+    in property <string> page-about;
+    // On its way, or why it did not come; and whether the services are left alone.
+    in property <bool> page-loading;
+    in property <string> page-failed;
+    in property <bool> offline;
+    callback mend(string);  // what an empty or failed page offers to do
+    in property <[HomeShelf]> found-cards;
+    callback by();          // to who made the record that is open
+    callback everything();  // all the service has by the artist that is open
+    in property <string> header-note;
+    callback resume(int);
+    callback mix(string);
 
     // The song list of whichever page is open: library songs, liked songs,
     // recently played, or a collection.
@@ -196,7 +318,6 @@ export global Lists {
     in property <string> header-artist;
     in property <string> header-detail;
     in property <string> header-quality;
-    in property <color> header-tint: #3b2f7a;
 
     // Library
     in-out property <int> library-tab;  // 0 songs, 1 albums, 2 artists, 3 playlists
@@ -218,6 +339,34 @@ export global Lists {
     // Queue
     in property <[Song]> up-next;
 
+    // A playlist's page: finding in it and for it, several songs at once, their order.
+    in property <string> page-kind;
+    in property <string> page-key;
+    in-out property <string> find;
+    in property <[Song]> ideas;
+    in property <string> ideas-title: "Recommended";
+    in property <string> ideas-note;
+    in property <bool> ideas-busy;
+    in property <int> chosen;
+    in-out property <int> drag-from: -1;
+    in-out property <int> drag-to: -1;
+    // Songs being pulled: which, where they are over the window, and what they are over.
+    in-out property <bool> dragging;
+    in-out property <string> drag-list;
+    in-out property <string> drag-words;
+    in-out property <length> drag-x;
+    in-out property <length> drag-y;
+    in-out property <string> drag-onto;
+    callback drop-on(string, int, string);
+    callback queue(string); // "clear" or "save"
+    callback choose(string, int, bool, bool);
+    callback choose-all();
+    callback with-chosen(string);
+    callback shift(int, int);
+    callback find-in(string);
+    callback more-ideas();
+    callback add-idea(int);
+
     callback play(string /* list */, int /* index */);
     callback play-all(bool /* shuffled */);
     callback like(string /* list */, int /* index */);
@@ -231,39 +380,235 @@ export global Lists {
 
 // Settings mirror `rillune_core::model::Settings`; every change goes through
 // `set(key, value)` so the controller saves it and applies it in one place.
+// One setting, as the program describes it. Which control it has is its `kind`.
+export struct Pref {
+    kind: string,
+    key: string,
+    label: string,
+    note: string,
+    value: string,
+    placeholder: string,
+    action: string,
+    action2: string,
+    options: [Choice],
+    number: float,
+    low: float,
+    high: float,
+    on: bool,
+    primary: bool,
+    secret: bool,
+}
+
+export struct PrefGroup {
+    title: string,
+    rows: [Pref],
+}
+
+// A theme drawn small.
+export struct ThemeCard {
+    label: string,
+    ground: color,
+    raised: color,
+    accent: color,
+    ink: color,
+    on: bool,
+}
+
 export global Prefs {
-    in property <string> color-mode: "Dark";
-    in property <string> accent: "#5247D1";
+    in property <[PrefGroup]> groups;
+    in property <int> tab;
+    in property <bool> more;
+    in property <bool> can-more;
+    in property <bool> filtered;
+    in-out property <string> filter;
     in property <[Swatch]> accents;
-    in property <string> corner-style: "Soft";
-    in property <string> density: "Comfortable";
-    in property <bool> reduced-motion;
+    in property <[ThemeCard]> themes;
+    in property <[ThemeCard]> own-themes;
     in property <bool> panel;
-    in property <bool> discord;
-    in property <string> discord-app-id;
-    in property <bool> discord-show-artist;
-    in property <string> discord-status;
-    in property <string> music-source;
-    in property <[Choice]> sources;
-    in property <bool> offline;
-    in property <string> lyrics-source;
-    in property <[Choice]> lyrics-sources;
-    in property <bool> autoplay;
-    in property <bool> normalize;
-    in property <string> custom-background;
-    in property <string> custom-surface;
-    in property <string> custom-text;
-    in property <string> tools-note;
-    in property <string> library-note;
     in property <string> version;
-    in property <bool> global-shortcuts;
-    in property <string> shortcuts-note;
-    in property <bool> keep-in-tray;
-    in property <string> lastfm-key;
-    in property <string> lastfm-secret;
-    in property <bool> lastfm-scrobble;
-    in property <bool> lastfm-connected;
-    in property <string> lastfm-note;
+    in property <string> color-mode;
+    in property <bool> quiet;
+    in property <string> accent;
+    in property <string> corners;
+    in property <string> density;
 
     callback set(string /* key */, string /* value */);
+    callback turn(int);
+    callback search(string);
+    callback server(string, string, string);
+}
+
+// The import window.
+export struct ImportSong {
+    title: string,
+    artist: string,
+    source: string,
+}
+
+export global Importing {
+    in-out property <bool> shown;
+    in property <int> way;
+    in property <bool> busy;
+    in property <string> note;
+    in-out property <string> link;
+    in property <[Choice]> lists;
+    in property <bool> found;
+    in-out property <string> name;
+    in property <string> found-note;
+    in property <int> count;
+    in property <[ImportSong]> songs;
+    callback turn(int);
+    callback look(string);
+    callback take(int);
+    callback choose(string);
+    callback back();
+    callback save();
+}
+
+// The Stats page.
+export global Stats {
+    in property <int> range;
+    in property <string> plays;
+    in property <string> listening;
+    in property <string> songs;
+    in property <string> artists;
+    in property <string> note;
+    in property <[Tile]> top;
+    callback pick(int);
+}
+
+// Downloads: what is chosen for one, and the list of all.
+export struct SaveFormat {
+    key: string,
+    name: string,
+    note: string,
+    size: string,
+    on: bool,
+}
+
+export struct SaveItem {
+    id: string,
+    title: string,
+    artist: string,
+    cover: image,
+    has-cover: bool,
+    stage: int,    // running, waiting, paused, failed, done
+    done: float,
+    note: string,
+    here: bool,
+}
+
+export global Saving {
+    in-out property <bool> quick;
+    in-out property <bool> sheet;
+    // The button in the bar: not here, on its way, on this computer.
+    in property <int> state;
+    in property <int> count;
+    in property <image> ring;
+    in property <bool> one;
+    in property <bool> may;
+    in property <bool> plays;
+    in property <string> title;
+    in property <string> subtitle;
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <[SaveFormat]> formats;
+    in property <string> format;
+    in property <bool> bitrates;
+    in property <bool> with-sound;
+    in property <[Choice]> shapes;
+    in property <int> shape;
+    in property <string> shape-words;
+    in property <bool> hearing;
+    in property <[float]> peaks;
+    in property <float> from;
+    in property <float> to: 1;
+    in property <string> from-text;
+    in property <string> to-text;
+    in property <string> fade-in;
+    in property <string> fade-out;
+    in property <string> long;
+    in property <bool> cut;
+    in property <int> split;
+    in-out property <bool> parts-open;
+    in-out property <string> parts;
+    in property <string> name;
+    in property <string> folder;
+    in property <bool> with-cover;
+    in property <bool> tags;
+    in property <bool> lyrics;
+    in-out property <bool> keep;
+    in property <string> estimate;
+    in property <string> hint;
+    // The page.
+    in property <[SaveItem]> items;
+    in property <int> filter;
+    in property <int> running;
+    in property <int> waiting;
+    in property <int> failed;
+    in property <int> finished;
+    in property <string> total;
+    callback open();
+    callback more();
+    callback start();
+    callback set(string, string);
+    callback cut-at(bool /* the left end */, float);
+    callback choose-folder();
+    callback hear();
+    callback closed();
+    callback act(string, string);
+    callback all(string);
+    callback set-filter(int);
+}
+
+// The first launch, and what is new after an update.
+export global Welcome {
+    in-out property <bool> shown;
+    in-out property <bool> news;
+    in property <int> step;
+    in-out property <string> query;
+    in property <[Tile]> artists;
+    in property <int> picked;
+    in property <string> then;
+    callback go(int);
+    callback skip();
+    callback search(string);
+    callback pick(int);
+    callback wants(string);
+}
+
+// Where the music can come out.
+export struct DeviceRow {
+    key: string,
+    section: string,    // what stands over it, if it is the first of its kind
+    name: string,
+    note: string,
+    tag: string,
+    icon: int,          // computer, speaker, headphones, television
+    on: bool,
+    tick: bool,
+    bluetooth: bool,
+    starting: bool,
+    lost: bool,
+    quiet: bool,        // only something to read
+    toggle: bool,       // a switch, on when it is ticked
+}
+export global Devices {
+    in-out property <bool> shown;
+    in property <string> words;
+    in property <[DeviceRow]> rows;
+    in property <bool> looking;
+    // The device that plays instead of this computer, and whether it has gone.
+    in property <string> name;
+    in property <int> icon: 1;
+    in property <bool> away;
+    in-out property <bool> lost;
+    in property <string> why;
+    in property <string> place;
+    callback open();
+    callback look();
+    callback pick(string);
+    callback again();
+    callback here();
+    callback system(string);
 }

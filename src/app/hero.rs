@@ -342,7 +342,7 @@ impl PlayerApp {
                     .cursor_pointer()
                     .text_size(desktop::fs(13.))
                     .font_weight(FontWeight::MEDIUM)
-                    .when(on, |tab| tab.bg(self.foreground()).text_color(self.background()))
+                    .when(on, |tab| tab.bg(self.accent_container()).text_color(self.on_accent_container()))
                     .when(!on, |tab| {
                         tab.text_color(self.muted())
                             .hover(|style| style.text_color(self.foreground()))

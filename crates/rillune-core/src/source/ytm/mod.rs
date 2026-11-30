@@ -140,6 +140,21 @@ pub fn search(query: &str, filter: Filter, ticket: &Ticket) -> Result<Found> {
     Ok(found)
 }
 
+/// The first page of songs alone, and the token of the next.
+pub fn search_first(query: &str, filter: Filter, ticket: &Ticket) -> Result<(Vec<crate::model::Track>, Option<String>)> {
+    let query = clean_query(query);
+    let mut body = json!({"context": remix_context(), "query": query});
+    if let Some(p) = params(filter) {
+        body["params"] = json!(p.replace("%3D", "="));
+    }
+    let answer = post("search", body, ticket)?;
+    Ok((parse::search(&answer).tracks, parse::continuation(&answer)))
+}
+/// The page after it.
+pub fn search_more(token: &str, ticket: &Ticket) -> Result<Vec<crate::model::Track>> {
+    continue_search(token, ticket).map(|f| f.tracks)
+}
+
 fn continue_search(token: &str, ticket: &Ticket) -> Result<Found> {
     anyhow::ensure!(!ticket.canceled(), "Canceled");
     let response = http::client()

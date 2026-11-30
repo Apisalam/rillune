@@ -466,7 +466,7 @@ fn newest(dir: &Path, before: &HashSet<String>, stem: &str, id: &str) -> Option<
 }
 /// Read the finished file the way an imported file is read, keep its play
 /// counts, and put its cover art in the cover cache.
-fn index_track(path: &Path, database: &Path, covers: &Path) -> Result<model::Track> {
+pub(crate) fn index_track(path: &Path, database: &Path, covers: &Path) -> Result<model::Track> {
     let canonical = path.canonicalize()?;
     let mut track = model::Track::local(&canonical)?;
     let store = Store::open(database)?;

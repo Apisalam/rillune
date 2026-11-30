@@ -58,6 +58,8 @@ class Playing extends ChangeNotifier {
   int get index => (_s['index'] as num? ?? -1).toInt();
   double get duration => (_s['duration'] as num? ?? 0).toDouble();
   String get sleep => '${_s['sleep'] ?? ''}';
+  int? get sleepLeft => (_s['sleep_left'] as num?)?.toInt();
+  int? get sleepWhole => (_s['sleep_whole'] as num?)?.toInt();
   String get status => '${_s['status'] ?? ''}';
   double get position {
     final base = (_s['position'] as num? ?? 0).toDouble();
