@@ -187,13 +187,17 @@ class App extends ChangeNotifier {
     });
   }
 
-  /// Android's side, which comes later when a car has started the app without its screen.
+  /// Where downloads go.
+  String folder = '/storage/emulated/0/Music/Rillune';
+
+  /// The system's side, which comes later when a car has started the app without its screen.
   bool _met = false;
   Future<void> _hello() async {
     if (_met) return;
     final phoneSays = await here('start') as Map?;
+    folder = '${phoneSays?['folder'] ?? folder}';
     _met = phoneSays != null;
-    await act('network', {'wifi': phoneSays?['wifi'] == true, 'folder': '${phoneSays?['folder'] ?? '/storage/emulated/0/Music/Rillune'}'});
+    await act('network', {'wifi': phoneSays?['wifi'] == true, 'folder': folder});
     if ('${phoneSays?['open'] ?? ''}'.isNotEmpty) _asked('${phoneSays!['open']}');
     if (_met) {
       _told = '';
@@ -372,7 +376,7 @@ class App extends ChangeNotifier {
 
   static const _phone = MethodChannel('rillune');
 
-  /// Something of Android's.
+  /// Something of the system's.
   Future<dynamic> here(String what, [dynamic more]) async {
     try {
       return await _phone.invokeMethod(what, more);

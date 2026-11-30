@@ -135,8 +135,8 @@ Everything is on the [latest release](https://github.com/Apisalam/rillune/releas
 | **Any other Linux** | `Rillune-<version>-x86_64.AppImage` | Make it executable and run it. |
 | **macOS** | `Rillune-<version>.dmg` | Not signed by Apple: the first time, right-click and choose Open. |
 
-New versions come to you: Rillune looks here twice a day (you can turn it off) and, on Windows and Android, installs one
-in a press after checking its SHA-256.
+New versions come to you: Rillune looks twice a day (you can turn it off), shows what is new, and installs it in one press,
+on every system, after checking its SHA-256. It opens again by itself.
 
 On a computer, Rillune fetches yt-dlp and FFmpeg the first time they are needed and checks their checksums, or uses your
 own copies. The phone app has a small FFmpeg of its own inside, built from the project's signed source by

@@ -3,7 +3,7 @@
 //! to install it, skip it or look again.
 
 use super::*;
-use rillune_core::update::{self, Release};
+use rillune_core::{update::{self, Release}, updater};
 use std::sync::{Arc, Mutex};
 
 /// Where the update stands, for Settings → About to say.
@@ -55,6 +55,12 @@ impl PlayerApp {
             let _ = this.update(cx, |app, cx| {
                 app.settings.update_checked = crate::integrations::unix_now();
                 app.update = match found {
+                    Ok(Some(release)) if !release.here() => {
+                        if asked {
+                            app.say(format!("Rillune {} is out. Its package for this computer is still being made.", release.version), ToastKind::Info, cx);
+                        }
+                        UpdateState::UpToDate
+                    }
                     Ok(Some(release)) if asked || release.version != app.settings.update_skipped => {
                         app.say(
                             format!("Rillune {} is out. Settings → About installs it.", release.version),
@@ -83,15 +89,9 @@ impl PlayerApp {
         .detach();
     }
 
-    /// Download the release, check it, and hand over to its installer, which closes
-    /// Rillune and opens the new version. Where Rillune does not install itself,
-    /// the release page opens instead.
+    /// Download the release, check it, put it in the place of this one and open it.
     pub(super) fn install_update(&mut self, cx: &mut Context<Self>) {
         let UpdateState::Available(release) = self.update.clone() else { return };
-        if !cfg!(windows) || release.installer.is_none() {
-            cx.open_url(&release.page);
-            return;
-        }
         let progress = Arc::new(Mutex::new((0u64, release.installer.as_ref().map_or(0, |i| i.size))));
         self.update = UpdateState::Downloading(progress.clone(), release.version.clone());
         cx.notify();
@@ -121,10 +121,19 @@ impl PlayerApp {
                         if let Ok(mut p) = progress.lock() {
                             *p = (done, total);
                         }
+                        true
                     })
                 })
                 .await;
-            let _ = this.update(cx, |app, cx| match fetched.and_then(|path| update::install(&path)) {
+            let _ = this.update(cx, |app, cx| {
+                app.update = UpdateState::Installing;
+                cx.notify();
+            });
+            let placed = cx.background_executor().spawn(async move { fetched.and_then(|file| updater::install(&file, &updater::way())) }).await;
+            let _ = this.update(cx, |app, cx| match placed.and_then(|restart| {
+                app.save();
+                restart.go()
+            }) {
                 Ok(()) => {
                     app.update = UpdateState::Installing;
                     app.save();
@@ -155,7 +164,7 @@ impl PlayerApp {
     pub(super) fn update_hint(&self) -> String {
         match &self.update {
             UpdateState::Idle if self.settings.auto_update => {
-                "Looks for a new release on GitHub twice a day.".into()
+                "Looks for a new version twice a day.".into()
             }
             UpdateState::Idle => "Automatic checks are off.".into(),
             UpdateState::Checking => "Looking for a new release…".into(),
@@ -197,11 +206,7 @@ impl PlayerApp {
                     Button::new("update-install")
                         .primary()
                         .small()
-                        .label(if cfg!(windows) && release.installer.is_some() {
-                            format!("Install {}", release.version)
-                        } else {
-                            format!("Get {}", release.version)
-                        })
+                        .label(format!("Update to {}", release.version))
                         .on_click(cx.listener(|this, _, _, cx| this.install_update(cx))),
                 )
                 .into_any_element(),

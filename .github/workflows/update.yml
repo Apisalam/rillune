@@ -1,0 +1,108 @@
+# Proves that Rillune updates itself on macOS and Linux: a copy that says it is 0.3.0 is
+# installed, "Update now" is pressed, and the public release has to be there afterwards.
+name: Update
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [update]
+
+permissions:
+  contents: read
+
+jobs:
+  update:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libfreetype-dev libfontconfig-dev libvulkan-dev libdbus-1-dev desktop-file-utils file \
+            xvfb openbox xdotool imagemagick sqlite3 libfuse2t64 polkitd pkexec dbus
+      - if: runner.os == 'macOS'
+        run: brew install cliclick
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: look
+      - name: A copy that says it is 0.3.0
+        run: |
+          python3 .github/look/as-0.3.0.py
+          cargo build --profile dist --locked
+          mkdir -p target/release && cp target/dist/rillune target/release/rillune
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: The tests of the updater here
+        run: cargo test -p rillune-core --profile dist --locked updater
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: macOS, the app
+        if: runner.os == 'macOS'
+        run: |
+          BINARY=target/dist/rillune bash tools/package-macos.sh
+          hdiutil attach dist/*.dmg -mountpoint /tmp/rl -nobrowse && cp -R /tmp/rl/Rillune.app /Applications/ && hdiutil detach /tmp/rl
+          bash .github/look/update.sh bundle "$PWD/look/bundle"
+      - name: Linux, the AppImage
+        if: runner.os == 'Linux'
+        run: |
+          BINARY=target/dist/rillune bash tools/package-appimage.sh
+          mkdir -p "$HOME/Apps" && cp dist/*.AppImage "$HOME/Apps/My Rillune.AppImage" && chmod +x "$HOME/Apps/My Rillune.AppImage"
+          Xvfb :9 -screen 0 1600x1000x24 & sleep 2; export DISPLAY=:9; openbox & sleep 2
+          bash .github/look/update.sh appimage "$PWD/look/appimage"
+      - name: Linux, the package
+        if: runner.os == 'Linux' && !cancelled()
+        run: |
+          CARGO_TARGET_DIR="$PWD/target" SKIP_BUILD=1 bash tools/package-linux.sh
+          sudo apt-get install -y ./dist/rillune_0.3.0_amd64.deb
+          # Nobody is here to type a password: this machine lets it through.
+          echo 'polkit.addRule(function(a, s) { if (a.id == "org.freedesktop.policykit.exec") return polkit.Result.YES; });' | sudo tee /etc/polkit-1/rules.d/10-look.rules
+          sudo systemctl restart polkit
+          pgrep Xvfb || { Xvfb :9 -screen 0 1600x1000x24 & sleep 2; }; export DISPLAY=:9; pgrep openbox || { openbox & sleep 2; }
+          bash .github/look/update.sh deb "$PWD/look/deb"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: update-${{ matrix.os }}
+          path: look
+
+  windows:
+    runs-on: windows-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: update
+      - name: A copy that says it is 0.3.0
+        shell: bash
+        run: |
+          python .github/look/as-0.3.0.py
+          cargo build --profile dist --locked
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: Update it
+        shell: pwsh
+        run: |
+          $env:RILLUNE_MUTE = '1'
+          $p = Start-Process target/dist/rillune.exe '--update' -PassThru -Wait
+          "ended with $($p.ExitCode)"
+          $exe = $null
+          foreach ($i in 1..60) { Start-Sleep 2; $r = Get-Process Rillune -ErrorAction SilentlyContinue; if ($r) { $exe = $r[0].Path; break } }
+          Start-Sleep 5
+          "running: $exe"
+          $v = (Get-Item $exe).VersionInfo.ProductVersion
+          "version: $v"
+          Get-Process Rillune | Stop-Process -Force
+          if ($v -notlike '0.3.1*') { exit 1 }

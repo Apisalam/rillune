@@ -574,7 +574,7 @@ impl Player {
                     s.clone()
                 };
                 hold(&p.store).save_state("settings", &now)?;
-                Ok(json!({"running": update::current(), "found": update::latest()?.map(|r| json!({"version": r.version, "notes": r.notes, "page": r.page, "file": r.installer.is_some() && r.checksum.is_some()}))}))
+                Ok(json!({"running": update::current(), "found": update::latest()?.map(|r| json!({"version": r.version, "notes": r.notes, "page": r.page, "file": r.here()}))}))
             }
             "update_due" => {
                 let s = hold(&p.settings);
@@ -582,7 +582,10 @@ impl Player {
             }
             "update_get" => {
                 let found = update::latest()?.context("Rillune is up to date.")?;
-                let file = update::download(&found, &p.data.join("update"), |so_far, all| *hold(&p.fetched) = (so_far, all))?;
+                let file = update::download(&found, &p.data.join("update"), |so_far, all| {
+                    *hold(&p.fetched) = (so_far, all);
+                    true
+                })?;
                 Ok(json!(file.to_string_lossy()))
             }
             "update_progress" => {

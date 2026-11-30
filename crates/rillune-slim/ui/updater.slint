@@ -1,0 +1,142 @@
+// The update: what it brings, one press, and the new Rillune opens. It never leaves Rillune.
+
+import { Theme } from "theme.slint";
+import { Updater, Prefs } from "state.slint";
+import { Button, Scrim, Sheet } from "widgets.slint";
+import { Mark } from "welcome.slint";
+
+export component UpdateLayer inherits Rectangle {
+    Scrim { }
+    // While it is being put in place there is nothing to go back to.
+    TouchArea { clicked => { if (Updater.stage == 0 || Updater.stage == 4) { Updater.later(); } } }
+    Sheet {
+        width: min(580px, root.width - 48px);
+        height: min(Updater.stage == 0 ? 560px : 372px, root.height - 32px);
+        radius: 28px * Theme.corner;
+        rise: 18px;
+        TouchArea { }
+        VerticalLayout {
+            Rectangle {
+                height: 132px;
+                background: @linear-gradient(150deg, Theme.accent-container 0%, Theme.panel 100%);
+                HorizontalLayout {
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 22px;
+                    Rectangle { width: 72px; Mark { size: 72px; } }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        alignment: center;
+                        spacing: 2px;
+                        Text {
+                            text: Updater.now + "  \u{2192}  " + Updater.version;
+                            font-size: 14px;
+                            color: Theme.muted;
+                        }
+                        Text {
+                            text: Updater.stage == 0 ? "Rillune " + Updater.version + " is here"
+                                : Updater.stage == 1 ? "Getting the update"
+                                : Updater.stage == 2 ? "Putting it in place"
+                                : Updater.stage == 3 ? "Opening the new Rillune"
+                                : "The update did not work";
+                            font-size: 28px;
+                            font-weight: 700;
+                            color: Theme.foreground;
+                            overflow: elide;
+                            accessible-role: text;
+                        }
+                    }
+                }
+            }
+            if Updater.stage == 0: Rectangle {
+                vertical-stretch: 1;
+                clip: true;
+                notes := Flickable {
+                    x: 32px;
+                    width: parent.width - 64px;
+                    height: parent.height;
+                    viewport-width: self.width;
+                    viewport-height: list.preferred-height;
+                    list := VerticalLayout {
+                        width: notes.width;
+                        padding-top: 6px;
+                        padding-bottom: 12px;
+                        spacing: 7px;
+                        for line in Updater.story: HorizontalLayout {
+                            padding-top: line.kind == 1 ? 10px : 0px;
+                            spacing: 12px;
+                            if line.kind == 2: Rectangle {
+                                width: 6px;
+                                Rectangle { y: 8px; width: 6px; height: 6px; border-radius: 3px; background: Theme.lit; }
+                            }
+                            Text {
+                                horizontal-stretch: 1;
+                                text: line.text;
+                                wrap: word-wrap;
+                                font-size: line.kind == 1 ? 16px : 14px;
+                                font-weight: line.kind == 1 ? 700 : 400;
+                                color: line.kind == 2 ? Theme.muted : Theme.foreground;
+                            }
+                        }
+                    }
+                }
+                Rectangle {
+                    y: parent.height - self.height;
+                    height: 28px;
+                    background: @linear-gradient(180deg, Theme.panel.transparentize(1) 0%, Theme.panel 100%);
+                }
+            }
+            if Updater.stage != 0: VerticalLayout {
+                vertical-stretch: 1;
+                padding-left: 32px;
+                padding-right: 32px;
+                alignment: center;
+                spacing: 14px;
+                if Updater.stage != 4: Rectangle {
+                    height: 8px;
+                    border-radius: 4px;
+                    background: Theme.highest;
+                    clip: true;
+                    accessible-role: progress-indicator;
+                    accessible-label: "Update";
+                    accessible-value: round(Updater.part * 100) + "%";
+                    Rectangle {
+                        x: 0;
+                        width: parent.width * max(0.02, Updater.part);
+                        border-radius: 4px;
+                        background: Theme.accent;
+                        animate width { duration: Theme.t-normal; }
+                    }
+                }
+                Text {
+                    text: Updater.words;
+                    wrap: word-wrap;
+                    font-size: 15px;
+                    color: Updater.stage == 4 ? Theme.foreground : Theme.muted;
+                }
+                if Updater.stage < 4: Text {
+                    text: "Your library, playlists and settings stay as they are.";
+                    wrap: word-wrap;
+                    font-size: 14px;
+                    color: Theme.muted;
+                }
+            }
+            HorizontalLayout {
+                padding: 24px;
+                padding-top: 14px;
+                padding-left: 32px;
+                padding-right: 32px;
+                spacing: 8px;
+                if Updater.stage == 0: Button { ghost: true; text: "Skip this version"; clicked => { Updater.skip(); } }
+                Rectangle { horizontal-stretch: 1; }
+                if Updater.stage == 0 || Updater.stage == 4: Button { text: Updater.stage == 0 ? "Later" : "Close"; clicked => { Updater.later(); } }
+                if Updater.stage == 1: Button { text: "Cancel"; clicked => { Updater.cancel(); } }
+                if Updater.stage == 0 || Updater.stage == 4: Button {
+                    primary: true;
+                    text: Updater.stage == 0 ? "Update now" : "Try again";
+                    clicked => { Updater.go(); }
+                }
+            }
+        }
+    }
+}

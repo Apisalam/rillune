@@ -12,7 +12,7 @@ import "../../../assets/fonts/Inter-Bold.ttf";
 import { Palette } from "std-widgets.slint";
 import { Theme, Type, Metrics } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow } from "state.slint";
+import { Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow, Updater, UpdateLine } from "state.slint";
 import { Sidebar, TopBar, NowPlayingPanel, PlayBar } from "shell.slint";
 import { HomePage, SearchPage, LibraryPage, CollectionPage, StatsPage, QueuePage, LyricsPage } from "pages.slint";
 import { SettingsLayer } from "settings.slint";
@@ -22,9 +22,10 @@ import { ImportLayer } from "import.slint";
 import { MiniPlayer } from "mini.slint";
 import { DevicesLayer, LostLayer } from "devices.slint";
 import { WelcomeLayer, NewsLayer } from "welcome.slint";
+import { UpdateLayer } from "updater.slint";
 import { QuickSave, SaveLayer, DownloadsPage } from "saving.slint";
 
-export { Theme, Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow }
+export { Theme, Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow, Updater, UpdateLine }
 
 // The page the main pane shows, faded and lifted in over 150 ms when it changes.
 component PageHost inherits Rectangle {
@@ -135,6 +136,7 @@ export component AppWindow inherits Window {
             if (e.modifiers.control && e.text == Key.DownArrow) { Player.set-volume(max(0, Player.volume - 0.05)); return accept; }
             if (e.text == " ") { Player.toggle(); return accept; }
             if (e.text == Key.Escape && Nav.mini) { Nav.mini-player(); return accept; }
+            if (e.text == Key.Escape && Updater.shown) { if (Updater.stage == 0 || Updater.stage == 4) { Updater.later(); } return accept; }
             if (e.text == Key.Escape && Welcome.news) { Welcome.news = false; return accept; }
             if (e.text == Key.Escape && Welcome.shown) { Welcome.skip(); return accept; }
             if (e.text == Key.Escape && Devices.lost) { Devices.here(); return accept; }
@@ -278,6 +280,7 @@ export component AppWindow inherits Window {
         if Menu.shown: MenuLayer { width: root.width; height: root.height; }
         if Menu.naming: NameLayer { width: root.width; height: root.height; }
         if Welcome.news: NewsLayer { width: root.width; height: root.height; }
+        if Updater.shown: UpdateLayer { width: root.width; height: root.height; }
         if Welcome.shown: WelcomeLayer { width: root.width; height: root.height; }
         Clipboard { }
         if Nav.mini: MiniPlayer { width: root.width; height: root.height; }

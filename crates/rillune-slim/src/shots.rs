@@ -50,6 +50,10 @@ fn steps() -> Vec<Step> {
             }),
         ));
         all.push(("unrail", Box::new(|ui| ui.global::<crate::Welcome>().set_news(false))));
+        for (n, name) in ["update-offered", "update-coming", "update-placed", "update-opening", "update-failed"].into_iter().enumerate() {
+            all.push((name, Box::new(move |ui| ui.global::<Prefs>().invoke_set("update-picture".into(), n.to_string().into()))));
+        }
+        all.push(("unrail", Box::new(|ui| ui.global::<crate::Updater>().set_shown(false))));
         // What is shown while there is nothing to show.
         all.push(("state-liked", go(Page::Liked)));
         all.push((

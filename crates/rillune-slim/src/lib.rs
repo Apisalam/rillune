@@ -26,6 +26,7 @@ mod prefs;
 mod saving;
 mod shots;
 mod songs;
+mod updating;
 mod welcome;
 mod words;
 mod sound;
@@ -73,6 +74,8 @@ struct SlimState {
     back_in: Vec<home::Back>,
     /// The version whose news the listener has been told.
     seen: String,
+    /// The version whose update window has come by itself.
+    update_told: String,
     home_hidden: Vec<String>,
     /// How the sidebar is sorted.
     library_sort: String,
@@ -87,7 +90,7 @@ struct SlimState {
 }
 impl Default for SlimState {
     fn default() -> Self {
-        Self { panel: true, panel_tab: "lyrics".into(), drawer: 320., wide: 340., pinned: Vec::new(), pictures: Default::default(), plain: false, follow_song: false, back_in: Vec::new(), seen: String::new(), home_hidden: Vec::new(), library_sort: "Recent".into(), words_font: "Sans".into(), text_size: 100, save: Default::default(), save_sound: false, stats: "4 weeks".into() }
+        Self { panel: true, panel_tab: "lyrics".into(), drawer: 320., wide: 340., pinned: Vec::new(), pictures: Default::default(), plain: false, follow_song: false, back_in: Vec::new(), seen: String::new(), update_told: String::new(), home_hidden: Vec::new(), library_sort: "Recent".into(), words_font: "Sans".into(), text_size: 100, save: Default::default(), save_sound: false, stats: "4 weeks".into() }
     }
 }
 
@@ -1685,7 +1688,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         }
     });
 
-    prefs::check_soon(&mut app.borrow_mut());
+    updating::check_soon(&mut app.borrow_mut());
 
     let _soak = shots::soak(&ui).or_else(|| shots::monkey(&ui));
     let _tour = std::env::var_os("RILLUNE_SLIM_SHOTS").map(|dir| shots::tour(&ui, PathBuf::from(dir)));
@@ -1965,6 +1968,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     saving::wire(ui, app);
     devices::wire(ui, app);
     home::wire(ui, app);
+    updating::wire(ui, app);
     welcome::wire(ui, app);
     sound::wire(ui, app);
     words::wire(ui, app);

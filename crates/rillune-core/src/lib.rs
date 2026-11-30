@@ -38,4 +38,5 @@ pub mod theme;
 pub mod tools;
 pub mod transfers;
 pub mod update;
+pub mod updater;
 pub mod work;

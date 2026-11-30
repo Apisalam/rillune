@@ -2,15 +2,15 @@
 //! rows it is given, so a setting is written down once, here, and searching them all is
 //! looking through the list.
 
+use crate::updating::{self, Update};
 use crate::{App, AppWindow, Choice, Lists, Nav, Pref, PrefGroup, Prefs, Swatch, ThemeCard, desk, look, shared};
 use rillune_core::{
     audio::{self, Command},
-    integrations::{hotkeys, unix_now},
+    integrations::hotkeys,
     lyrics,
     model::{SavedTheme, Settings, built_in_themes},
     plugin::{self, State},
     provider, source, storage, theme, tools,
-    update::{self, Release},
     work::Ticket,
 };
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
@@ -18,7 +18,7 @@ use std::{
     collections::HashMap,
     rc::Rc,
     sync::{
-        Arc, Mutex,
+        Arc,
         atomic::{AtomicU64, Ordering},
         mpsc,
     },
@@ -57,17 +57,6 @@ fn here(key: &str) -> String {
 /// What a thread did while the window went on: told to it when it next looks.
 pub(crate) type Done = Box<dyn FnOnce(&AppWindow, &mut App) + Send>;
 
-#[derive(Clone, Default)]
-enum Update {
-    #[default]
-    Idle,
-    Checking,
-    Latest,
-    Available(Release),
-    Downloading(Arc<Mutex<(u64, u64)>>, String),
-    Failed(String),
-}
-
 pub(crate) struct Panel {
     pub shown: bool,
     tab: usize,
@@ -77,13 +66,13 @@ pub(crate) struct Panel {
     devices_open: bool,
     server_busy: bool,
     server_note: String,
-    update: Update,
+    pub update: Update,
     said: HashMap<&'static str, String>,
     waits: HashMap<&'static str, Arc<AtomicU64>>,
     used: Option<(Instant, Vec<(storage::Kind, u64)>)>,
     setup: tools::Shared,
     groups: Rc<VecModel<PrefGroup>>,
-    sender: mpsc::Sender<Done>,
+    pub sender: mpsc::Sender<Done>,
     pub done: mpsc::Receiver<Done>,
 }
 impl Default for Panel {
@@ -112,7 +101,7 @@ impl Default for Panel {
 impl Panel {
     /// Whether something in Settings moves by itself just now.
     pub fn moving(&self) -> bool {
-        self.shown && matches!(self.update, Update::Downloading(..) | Update::Checking) || self.server_busy || !self.waits.is_empty()
+        self.update.moving() || self.server_busy || !self.waits.is_empty()
     }
     /// A line for the window, from something that is over.
     pub fn done_say(&self, ui: &AppWindow, text: &str) {
@@ -460,25 +449,13 @@ fn keys_page(app: &App) -> Groups {
 
 fn about_page(app: &App) -> Groups {
     let s = &app.settings;
-    let mb = |b: u64| b as f64 / 1_048_576.;
-    let (note, action, skip) = match &app.prefs.update {
-        Update::Idle if s.auto_update => ("Looks for a new release on GitHub twice a day.".to_owned(), "Check now", ""),
-        Update::Idle => ("Automatic checks are off.".to_owned(), "Check now", ""),
-        Update::Checking => ("Looking for a new release…".to_owned(), "", ""),
-        Update::Latest => (format!("Rillune {} is the latest version.", update::current()), "Check now", ""),
-        Update::Available(r) => (format!("Rillune {} is out.", r.version), if cfg!(windows) && r.installer.is_some() { "Install" } else { "Get it" }, "Skip this version"),
-        Update::Downloading(p, version) => {
-            let (done, total) = p.lock().map(|p| *p).unwrap_or_default();
-            (format!("Downloading Rillune {version}: {:.1} of {:.1} MB", mb(done), mb(total)), "", "")
-        }
-        Update::Failed(why) => (format!("The last look did not work: {why}"), "Check now", ""),
-    };
+    let (note, action) = app.prefs.update.row(s.auto_update);
     vec![
         group(
             "",
             vec![
                 row("note", "", &format!("Rillune {}", env!("CARGO_PKG_VERSION")), "A music player by apisalam. Built with Slint, rodio and Symphonia. The typeface is Inter."),
-                Pref { action: shared(action), action2: shared(skip), primary: skip != "", ..row("button", "update", "Updates", note) },
+                Pref { action: shared(action), primary: action == "Update", ..row("button", "update", "Updates", note) },
                 button("welcome", "The first screens", "Look, feel, music and the artists your mixes begin with.", "Show them", false),
                 switch("auto_update", "Update by itself", "", s.auto_update),
                 switch("keep_in_tray", "Keep playing in the tray", "Closing the window leaves Rillune in the tray. Off, closing ends it.", s.keep_in_tray),
@@ -542,6 +519,7 @@ fn found(app: &App, words: &str) -> Groups {
 /// Put the rows in the window. Those that are there already are changed in place, so a
 /// field keeps what is typed in it and a switch slides rather than jumps.
 pub(crate) fn fill(ui: &AppWindow, app: &mut App) {
+    updating::fill(ui, app);
     if !app.prefs.shown {
         return;
     }
@@ -960,15 +938,13 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
         }
         "keep_in_tray" => s.keep_in_tray = on,
         "auto_update" => s.auto_update = on,
-        "update" => match (app.prefs.update.clone(), value) {
-            (Update::Available(r), "2") => {
-                s.update_skipped = r.version;
-                app.prefs.update = Update::Latest;
-            }
-            (Update::Available(r), _) => install(app, r),
-            (Update::Checking | Update::Downloading(..), _) => {}
-            _ => check(app, true),
+        "update" => match &app.prefs.update {
+            Update::Checking => {}
+            Update::Idle | Update::Latest | Update::Soon(_) | Update::Failed(_, None) => updating::check(app, true),
+            _ => updating::open(ui, app),
         },
+        // For the pictures alone.
+        "update-picture" if std::env::var_os("RILLUNE_SLIM_SHOTS").is_some() => updating::pictured(ui, app, number as i32),
         _ => return,
     }
     app.transfers.configure(crate::saving::place(app));
@@ -1059,73 +1035,6 @@ fn source_job(app: &mut App, id: &'static str, login: bool) {
             app.prefs.said.remove(id);
             if let Some(e) = problem {
                 say(ui, e);
-            }
-        })
-    });
-}
-
-/// Look for a release. `asked` is a press of the button: it says when there is none.
-pub(crate) fn check(app: &mut App, asked: bool) {
-    app.prefs.update = Update::Checking;
-    app.prefs.away(move || {
-        let found = update::latest().map_err(|e| e.to_string());
-        Box::new(move |ui, app| {
-            app.settings.update_checked = unix_now();
-            app.prefs.update = match found {
-                Ok(Some(r)) if asked || r.version != app.settings.update_skipped => {
-                    say(ui, format!("Rillune {} is out. Settings, About installs it.", r.version));
-                    Update::Available(r)
-                }
-                Ok(_) => {
-                    if asked {
-                        say(ui, "Rillune is up to date.");
-                    }
-                    Update::Latest
-                }
-                Err(e) => {
-                    if asked {
-                        say(ui, format!("Could not look for updates: {e}"));
-                    }
-                    Update::Failed(e)
-                }
-            };
-            app.save();
-        })
-    });
-}
-
-/// The look a while after start, when it is on and due.
-pub(crate) fn check_soon(app: &mut App) {
-    let s = &app.settings;
-    if s.auto_update && !s.offline && std::env::var_os("RILLUNE_NO_SYSTEM").is_none() && update::due(s.update_checked, unix_now()) {
-        check(app, false);
-    }
-}
-
-fn install(app: &mut App, release: Release) {
-    if !cfg!(windows) || release.installer.is_none() {
-        crate::outside::open(&release.page);
-        return;
-    }
-    let progress = Arc::new(Mutex::new((0u64, release.installer.as_ref().map_or(0, |i| i.size))));
-    app.prefs.update = Update::Downloading(progress.clone(), release.version.clone());
-    app.prefs.away(move || {
-        let done = update::download(&release, &update::download_dir(), |done, total| {
-            if let Ok(mut p) = progress.lock() {
-                *p = (done, total);
-            }
-        })
-        .and_then(|path| update::install(&path))
-        .map_err(|e| e.to_string());
-        Box::new(move |ui, app| match done {
-            // The installer closes what is left and opens the new version.
-            Ok(()) => {
-                app.save();
-                let _ = slint::quit_event_loop();
-            }
-            Err(e) => {
-                say(ui, format!("The update did not install: {e}"));
-                app.prefs.update = Update::Failed(e);
             }
         })
     });

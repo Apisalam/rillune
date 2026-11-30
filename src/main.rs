@@ -67,6 +67,7 @@ fn run() -> anyhow::Result<()> {
             }
             return Ok(());
         }
+        Some("--update") => return update_here(),
         _ => {}
     }
     if args.first().is_some_and(|s| s.starts_with("--verify-")) {
@@ -124,6 +125,33 @@ fn run() -> anyhow::Result<()> {
         eprintln!("Rillune: {error:#}");
     }
     std::process::exit(if result.is_ok() { 0 } else { 1 })
+}
+
+/// Look for a newer Rillune, put it in the place of this one and start it: what the button
+/// does, said in a terminal.
+fn update_here() -> anyhow::Result<()> {
+    use rillune_core::{update, updater};
+    let way = updater::way();
+    println!("Rillune {}: {way:?}", update::current());
+    let Some(release) = update::latest()? else {
+        println!("Rillune is up to date.");
+        return Ok(());
+    };
+    println!("Rillune {} is out.", release.version);
+    anyhow::ensure!(release.here(), "Its package for this computer is not there yet. Try again in half an hour.");
+    let mut said = 0;
+    let file = update::download(&release, &update::download_dir(), |done, total| {
+        let tenth = done * 10 / total.max(1);
+        if tenth > said {
+            said = tenth;
+            println!("{}0 percent", tenth);
+        }
+        true
+    })?;
+    println!("Checked. {}", way.warns());
+    let restart = updater::install(&file, &way)?;
+    println!("Rillune {} is in place and opens now.", release.version);
+    restart.go()
 }
 
 /// Start the other window and let this process end: the full player hands over to

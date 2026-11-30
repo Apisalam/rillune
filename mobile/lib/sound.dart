@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
@@ -776,8 +777,8 @@ class _PlayOnState extends State<_PlayOn> {
               ),
               Padding(padding: const EdgeInsets.fromLTRB(22, 14, 22, 2), child: Text('This phone', style: t.h3)),
               if (there != null) device('phone', 'This phone', 'Play here again', '', () => App.it.act('play_on', {'id': ''})),
-              device('bluetooth', 'Another output', 'Headphones, speakers and Bluetooth, in Android\'s list', '', () async {
-                if (await App.it.here('outputs') != true) App.it.say('Android has no list of outputs here.');
+              device('bluetooth', 'Another output', Platform.isIOS ? 'AirPlay, headphones and Bluetooth' : 'Headphones, speakers and Bluetooth, in Android\'s list', '', () async {
+                if (await App.it.here('outputs') != true) App.it.say('There is no list of outputs here.');
               }),
               Padding(
                 padding: const EdgeInsets.fromLTRB(22, 12, 22, 2),

@@ -964,10 +964,13 @@ pub fn prepare(
         match direct(t, &file, quality, canceled) {
             Ok(ready) => return Ok(ready),
             Err(e) if canceled() => return Err(e),
+            // A phone has no other route, so what is wrong with this one is what there is to say.
+            Err(e) if cfg!(any(target_os = "android", target_os = "ios")) => return Err(e),
             // The service's own route failed; yt-dlp may still get through.
             Err(_) => {}
         }
     }
+    anyhow::ensure!(!cfg!(any(target_os = "android", target_os = "ios")), "This song can only be played on a computer.");
     // Each attempt writes its own temporary file, so a preload and a play
     // request for the same recording cannot end up fighting over one download.
     let template = cache.join(format!(

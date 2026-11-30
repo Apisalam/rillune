@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io';
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -579,12 +580,12 @@ Future<void> _form(BuildContext context, String title, List<(String, String)> na
 /// Reads the phone's music folders, or one the listener chooses.
 Future<bool> findMusic([String? folder]) async {
   if (!await App.it.mayReadMusic()) {
-    App.it.say('Android has not let Rillune read the music on this phone.');
+    App.it.say('This phone has not let Rillune read the music on it.');
     return false;
   }
   const root = '/storage/emulated/0';
   final got = await App.it.act('scan', {
-    'paths': folder != null ? [folder] : ['$root/Music', '$root/Download', '$root/Audiobooks', '$root/Recordings']
+    'paths': folder != null ? [folder] : Platform.isIOS ? [App.it.folder] : ['$root/Music', '$root/Download', '$root/Audiobooks', '$root/Recordings']
   });
   if (got == null) return false;
   final n = (got['count'] as num).toInt();
@@ -630,7 +631,7 @@ class _FilesState extends State<FilesScreen> {
             Entry('Choose a folder', icon: 'files', note: 'What is in it comes in, and what is added later', onTap: busy
                 ? null
                 : () async {
-                    if (!await App.it.mayReadMusic()) return App.it.say('Android has not let Rillune read the music on this phone.');
+                    if (!await App.it.mayReadMusic()) return App.it.say('This phone has not let Rillune read the music on it.');
                     final folder = await FilePicker.platform.getDirectoryPath();
                     if (folder != null) await find(folder);
                   }),
@@ -738,7 +739,7 @@ class _AboutState extends State<AboutScreen> {
   }
 
   Future<void> fetch() async {
-    if (update!['file'] != true) return App.it.browse('${update!['page']}');
+    if (update!['file'] != true) return App.it.say(Platform.isIOS ? 'The store you have Rillune from brings the new version.' : 'Its package for phones is still being made. Try again in half an hour.');
     setState(() => fetching = 0);
     again = Timer.periodic(const Duration(milliseconds: 400), (_) async {
       final so = await App.it.ask('update_progress');
@@ -759,7 +760,7 @@ class _AboutState extends State<AboutScreen> {
         ]),
         const SizedBox(height: 18),
         Group([
-          Entry(update == null ? 'Updates' : 'Update to ${update!['version']}', icon: 'sync', note: looked, end: fetching != null ? Ring(fetching!, size: 34, width: 4) : update == null ? null : Choice(update!['file'] == true ? 'Install' : 'Open', on: true, onTap: fetch, height: 40), onTap: update == null ? look : null),
+          Entry(update == null ? 'Updates' : 'Update to ${update!['version']}', icon: 'sync', note: looked, end: fetching != null ? Ring(fetching!, size: 34, width: 4) : update == null ? null : Choice('Update', on: true, onTap: fetch, height: 40), onTap: update == null ? look : null),
           flag('auto_update', 'Look for updates', 'Asks GitHub twice a day, and nothing else'),
         ]),
         if (update != null && '${update!['notes']}'.isNotEmpty) ...[

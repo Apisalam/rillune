@@ -157,7 +157,7 @@ impl Pcm {
         anyhow::ensure!(
             ffmpeg.is_file(),
             "{}",
-            if cfg!(target_os = "android") { "This recording cannot be read. It may be damaged." } else { "FFmpeg is required for this audio format. Choose its path in Settings." }
+            if cfg!(any(target_os = "android", target_os = "ios")) { "This recording cannot be read. It may be damaged." } else { "FFmpeg is required for this audio format. Choose its path in Settings." }
         );
         let rate = if RATES.contains(&rate) { rate } else { 48_000 };
         let (send, receiver) = flume::bounded(32);

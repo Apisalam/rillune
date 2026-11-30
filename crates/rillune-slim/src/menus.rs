@@ -562,6 +562,10 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let mut app = a.borrow_mut();
         let nav = ui.global::<Nav>();
         nav.set_toast_seen(true);
+        if nav.get_toast_action() == "Update" {
+            crate::updating::open(&ui, &app);
+            return;
+        }
         if nav.get_toast_action() == "Show" {
             crate::go(&ui, &mut app, crate::View { page: Page::Downloads, collection: None });
             return;

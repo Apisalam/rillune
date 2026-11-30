@@ -5,6 +5,7 @@ library;
 import 'dart:async';
 import 'dart:convert';
 import 'dart:ffi';
+import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
@@ -24,7 +25,8 @@ class CoreError implements Exception {
 }
 
 class _Library {
-  _Library() : _lib = DynamicLibrary.open('librillune_mobile.so');
+  /// On an iPhone the core is part of the program itself.
+  _Library() : _lib = Platform.isIOS ? DynamicLibrary.process() : DynamicLibrary.open('librillune_mobile.so');
   final DynamicLibrary _lib;
   late final _start = _lib.lookupFunction<_TextC, _TextC>('rl_start');
   late final _call = _lib.lookupFunction<_TextC, _TextC>('rl_call');

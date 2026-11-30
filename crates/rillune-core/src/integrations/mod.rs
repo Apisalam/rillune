@@ -9,10 +9,10 @@
 
 pub mod discord;
 // Global hotkeys take keys for the whole desktop; phones have no such thing.
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod hotkeys;
 pub mod lastfm;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod media;
 pub mod sleep;
 pub mod taskbar;

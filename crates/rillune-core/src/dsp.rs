@@ -324,7 +324,7 @@ impl Shifter {
         let (channels, rate) = (self.channels, self.rate);
         let stretch = self.stretch.get_or_insert_with(|| {
             // A phone gets the lighter analysis; the desktop the default one.
-            if cfg!(target_os = "android") {
+            if cfg!(any(target_os = "android", target_os = "ios")) {
                 signalsmith_stretch::Stretch::preset_cheaper(channels as u32, rate)
             } else {
                 signalsmith_stretch::Stretch::preset_default(channels as u32, rate)

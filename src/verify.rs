@@ -1273,7 +1273,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
         let mut downloaded = serde_json::Value::Null;
         if let (Ok(Some(release)), true) = (&found, args.iter().any(|a| a == "download")) {
             let dir = std::env::temp_dir().join("rillune-update-check");
-            downloaded = match rillune_core::update::download(release, &dir, |_, _| {}) {
+            downloaded = match rillune_core::update::download(release, &dir, |_, _| true) {
                 Ok(path) => {
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     let _ = std::fs::remove_dir_all(&dir);

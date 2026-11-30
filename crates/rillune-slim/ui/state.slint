@@ -584,6 +584,25 @@ export global Saving {
     callback set-filter(int);
 }
 
+// The update.
+export struct UpdateLine {
+    kind: int,          // 0 words, 1 heading, 2 entry of a list
+    text: string,
+}
+export global Updater {
+    in-out property <bool> shown;
+    in property <int> stage;    // 0 offered, 1 on its way, 2 put in place, 3 opening, 4 failed
+    in property <string> version;
+    in property <string> now;
+    in property <[UpdateLine]> story;
+    in property <float> part;
+    in property <string> words;
+    callback go();
+    callback later();
+    callback cancel();
+    callback skip();
+}
+
 // The first launch, and what is new after an update.
 export global Welcome {
     in-out property <bool> shown;

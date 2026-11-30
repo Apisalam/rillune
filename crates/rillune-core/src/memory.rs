@@ -34,7 +34,7 @@ pub fn give_back() {
     }
     #[cfg(target_os = "linux")]
     unmap();
-    #[cfg(target_os = "macos")]
+    #[cfg(any(target_os = "macos", target_os = "ios"))]
     {
         unsafe extern "C" {
             fn malloc_zone_pressure_relief(zone: *mut std::ffi::c_void, goal: usize) -> usize;

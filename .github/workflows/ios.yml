@@ -1,0 +1,53 @@
+# Builds the iPhone app, shows it in a simulator and makes an unsigned package. Runs when asked for.
+name: iOS
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [ios]
+
+permissions:
+  contents: read
+
+jobs:
+  ios:
+    strategy:
+      fail-fast: false
+      matrix:
+        kind: [simulator, phone]
+    name: ${{ matrix.kind }}
+    runs-on: macos-latest
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-ios, aarch64-apple-ios-sim
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ios-${{ matrix.kind }}
+      - name: Flutter
+        run: |
+          git clone -q --depth 1 -b 3.50.1 https://github.com/flutter/flutter.git "$HOME/flutter"
+          echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
+      - run: flutter --version && xcodebuild -version && xcrun simctl list runtimes
+      - name: Build
+        run: |
+          if [ "${{ matrix.kind }}" = simulator ]; then
+            bash tools/build-ios.sh simulator tool/look.dart
+          else
+            bash tools/build-ios.sh phone
+          fi
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: Look at it
+        if: matrix.kind == 'simulator'
+        timeout-minutes: 15
+        run: bash .github/look/look-ios.sh mobile/build/ios/iphonesimulator/Runner.app "$PWD/look"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: ios-${{ matrix.kind }}
+          path: |
+            look
+            mobile/build/ios/ipa-unsigned/*.ipa
