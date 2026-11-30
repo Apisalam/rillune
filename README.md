@@ -148,7 +148,7 @@ own copies.
 - **Linux** packages are built and started on GitHub's machines, on Ubuntu.
 - **macOS** has been built and started on GitHub's machines, and not yet tried by hand on a Mac.
 - **Android** has been tested on an emulator with Android 15: phones small and large, sideways, tablets, large text, the widgets and tiles. Not yet on real phones, on older versions, or with a screen reader.
-- **FLAC files saved by the phone app of 0.3.0** have no tags or cover, and some players leave out their first tenth of a second. Files saved as they are, and WAV, are fine. It is mended in the code, for the next package.
+- **The phone package of 0.3.0 was replaced** on 30 November 2026. FLAC files saved with the first one have no tags or cover; install it again from the release and save them again.
 - **Televisions and speakers** are tested against emulated devices only, so they are called experimental.
 
 Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).

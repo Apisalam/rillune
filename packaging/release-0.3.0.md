@@ -44,6 +44,7 @@
 - Playing on other devices: when one song runs into the next by itself, the device may go on showing the first one's name.
 - The macOS app was built and started on GitHub's machines, and not yet used by hand on a Mac.
 - Playing on televisions and speakers was tried on emulated ones, and the phone app on an emulator with Android 15. If something is off on yours, say so in an issue and it goes into 0.3.1.
+- The phone package was replaced on 30 November 2026, at 12:38 UTC: FLAC files saved with the first one have no tags or cover and may miss their first tenth of a second. Whoever has it installs it again from here and saves those songs again; files saved as they are, and WAV, are fine.
 - The phone cannot make MP3, AAC or Opus, and SoundCloud works on a computer only.
 - New songs in watched folders come in by themselves in Columns and on the phone; in the window they do from 0.3.1 on.
 - Columns needs a working Vulkan driver on Linux.
