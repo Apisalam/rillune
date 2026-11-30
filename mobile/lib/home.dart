@@ -132,7 +132,7 @@ class _HomeState extends State<HomeScreen> {
         _ => '${j['song_title']}',
       };
 
-  Future<void> resume(Map j) => App.it.act('resume', {'kind': j['kind'], 'key': j['key']});
+  Future<void> resume(Map j) => App.it.act('come_back', {'kind': j['kind'], 'key': j['key']});
   void openIt(Map j) {
     if (j['kind'] == 'song') {
       resume(j);

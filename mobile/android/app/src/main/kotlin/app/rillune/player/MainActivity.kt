@@ -1,8 +1,10 @@
 package app.rillune.player
 
+import android.app.SearchManager
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.os.Bundle
+import android.provider.MediaStore
 import android.view.View
 import com.ryanheise.audioservice.AudioServiceActivity
 import io.flutter.embedding.engine.FlutterEngine
@@ -43,7 +45,8 @@ class MainActivity : AudioServiceActivity() {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return ""
             return Regex("https://\\S+").find(text)?.value ?: ""
         }
+        if (intent.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return "say " + (intent.getStringExtra(SearchManager.QUERY) ?: "")
         val what = intent.getStringExtra("open") ?: return ""
-        return if (what.startsWith("http")) "" else what
+        return if (what.startsWith("http") || what.startsWith("say ")) "" else what
     }
 }

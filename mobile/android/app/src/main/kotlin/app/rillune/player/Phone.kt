@@ -59,6 +59,8 @@ object Phone {
                 }
             }
         }
+        // Dart may have begun before there was anybody to ask.
+        main.post { channel?.invokeMethod("hello", null) }
         if (!listening) {
             listening = true
             app.getSystemService(ConnectivityManager::class.java)

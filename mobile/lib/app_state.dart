@@ -6,6 +6,7 @@ import 'package:audio_session/audio_session.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
+import 'car.dart';
 import 'core.dart';
 import 'tone.dart';
 
@@ -143,10 +144,9 @@ class App extends ChangeNotifier {
       if (call.method == 'network') await network('${call.arguments}');
       if (call.method == 'open') _asked('${call.arguments}');
       if (call.method == 'do') await _pressed('${call.arguments}');
+      if (call.method == 'hello') await _hello();
     });
-    final phoneSays = await here('start') as Map? ?? const {};
-    await act('network', {'wifi': phoneSays['wifi'] == true, 'folder': '${phoneSays['folder'] ?? '/storage/emulated/0/Music/Rillune'}'});
-    if ('${phoneSays['open'] ?? ''}'.isNotEmpty) _asked('${phoneSays['open']}');
+    await _hello();
     // What was bought or copied since the last time comes in by itself.
     unawaited(ask('scan').then((got) => got['added'] as int > 0 ? changed() : null, onError: (_) {}));
     final session = await AudioSession.instance;
@@ -185,6 +185,20 @@ class App extends ChangeNotifier {
       count = n;
       _tell();
     });
+  }
+
+  /// Android's side, which comes later when a car has started the app without its screen.
+  bool _met = false;
+  Future<void> _hello() async {
+    if (_met) return;
+    final phoneSays = await here('start') as Map?;
+    _met = phoneSays != null;
+    await act('network', {'wifi': phoneSays?['wifi'] == true, 'folder': '${phoneSays?['folder'] ?? '/storage/emulated/0/Music/Rillune'}'});
+    if ('${phoneSays?['open'] ?? ''}'.isNotEmpty) _asked('${phoneSays!['open']}');
+    if (_met) {
+      _told = '';
+      _tell();
+    }
   }
 
   /// What was made is the phone's to know, for its other players.
@@ -427,7 +441,7 @@ class Controls extends BaseAudioHandler with SeekHandler {
         MediaControl.skipToNext,
         MediaControl.custom(androidIcon: 'drawable/ic_download', label: 'Download', name: 'download'),
       ],
-      systemActions: const {MediaAction.seek, MediaAction.setShuffleMode, MediaAction.setRepeatMode},
+      systemActions: const {MediaAction.seek, MediaAction.setShuffleMode, MediaAction.setRepeatMode, MediaAction.playFromMediaId, MediaAction.playFromSearch},
       androidCompactActionIndices: const [1, 2, 3],
       processingState: p.loading ? AudioProcessingState.buffering : AudioProcessingState.ready,
       playing: p.playing,
@@ -451,6 +465,25 @@ class Controls extends BaseAudioHandler with SeekHandler {
   Future<void> setShuffleMode(AudioServiceShuffleMode shuffleMode) => App.it.act('shuffle');
   @override
   Future<void> setRepeatMode(AudioServiceRepeatMode repeatMode) => App.it.act('repeat');
+  @override
+  Future<List<MediaItem>> getChildren(String parentMediaId, [Map<String, dynamic>? options]) => Car.it.children(parentMediaId);
+  @override
+  Future<List<MediaItem>> search(String query, [Map<String, dynamic>? extras]) => Car.it.search(query);
+  @override
+  Future<void> playFromMediaId(String mediaId, [Map<String, dynamic>? extras]) => _try(() => Car.it.play(mediaId));
+  @override
+  Future<void> playFromSearch(String query, [Map<String, dynamic>? extras]) => _try(() => Car.it.say(query));
+
+  /// Nobody reads the app's own messages at the wheel.
+  Future<void> _try(Future<void> Function() work) async {
+    try {
+      await work();
+    } catch (e) {
+      _state = '';
+      playbackState.add(playbackState.value.copyWith(processingState: AudioProcessingState.error, errorMessage: '$e', errorCode: 1));
+    }
+  }
+
   @override
   Future<dynamic> customAction(String name, [Map<String, dynamic>? extras]) async {
     final t = App.it.playing.track;

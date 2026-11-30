@@ -92,6 +92,7 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 - **Space.** Reverb and echo on one pad, beside a speed dial with ticks.
 - **Downloads without extras.** As it is, FLAC or WAV, into `Music/Rillune`, going on in the background.
 - **Outside the app.** Lock screen, notifications, five widgets, two quick tiles, and any playlist link shared to it.
+- **In the car.** Android Auto: where you stopped, your mixes, your playlists, and "play ..." by voice. Headsets and car radios over Bluetooth.
 - **Phones, large text, sideways, tablets.** All of them.
 
 </td>
@@ -148,7 +149,8 @@ own copies.
 - **Linux** packages are built and started on GitHub's machines, on Ubuntu.
 - **macOS** has been built and started on GitHub's machines, and not yet tried by hand on a Mac.
 - **Android** has been tested on an emulator with Android 15: phones small and large, sideways, tablets, large text, the widgets and tiles. Not yet on real phones, on older versions, or with a screen reader.
-- **The phone package of 0.3.0 was replaced** on 30 November 2026. FLAC files saved with the first one have no tags or cover; install it again from the release and save them again.
+- **Android Auto** has been tried with a program that asks what a car asks, and not yet in a car. Android Auto hides apps that do not come from Google Play until you turn on *Unknown sources* in its developer settings.
+- **The phone package of 0.3.0 was replaced** on 30 November 2026, twice. If you have an earlier one, install it again from the release: FLAC files saved with the first one have no tags or cover, and play under *Where you stopped* did not go back to what you pressed.
 - **Televisions and speakers** are tested against emulated devices only, so they are called experimental.
 
 Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).

@@ -6,6 +6,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_state.dart';
+import 'car.dart';
 import 'find.dart';
 import 'home.dart';
 import 'imports.dart';
@@ -34,7 +35,7 @@ Future<void> main() async {
     version = '${((await App.it.here('version')) ?? '')}';
     await AudioService.init(
       builder: Controls.new,
-      config: const AudioServiceConfig(androidNotificationChannelId: 'app.rillune.player.playing', androidNotificationChannelName: 'Playing', androidNotificationIcon: 'drawable/ic_rillune', androidStopForegroundOnPause: true),
+      config: const AudioServiceConfig(androidNotificationChannelId: 'app.rillune.player.playing', androidNotificationChannelName: 'Playing', androidNotificationIcon: 'drawable/ic_rillune', androidStopForegroundOnPause: true, androidBrowsableRootExtras: {AndroidContentStyle.supportedKey: true, AndroidContentStyle.browsableHintKey: AndroidContentStyle.listItemHintValue, AndroidContentStyle.playableHintKey: AndroidContentStyle.listItemHintValue, 'android.media.browse.SEARCH_SUPPORTED': true}),
     );
     Now.it;
   } catch (e) {
@@ -162,6 +163,14 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Future<void> asked(String what) async {
     if (!mounted) return;
     if (what.startsWith('http')) return App.it.open(ImportScreen(link: what));
+    if (what.startsWith('say ')) {
+      try {
+        await Car.it.say(what.substring(4));
+      } catch (e) {
+        App.it.say('$e');
+      }
+      return;
+    }
     switch (what) {
       case 'search':
         go(1);

@@ -434,7 +434,7 @@ impl Inner {
                     let out = hold(&self.mixes).out.clone();
                     Ok(json!({"jump": jump, "artists": artists, "out": out}))
                 }
-                "resume" => {
+                "come_back" => {
                     let (kind, key) = (text(v, "kind"), text(v, "key"));
                     let back = hold(&self.more.phone).back_in.iter().find(|b| b.kind == kind && b.key == key).cloned().unwrap_or_else(|| Back { kind: kind.into(), key: key.into(), song: key.into(), ..Back::default() });
                     let mut list = self.songs_of(kind, key);
@@ -965,6 +965,10 @@ mod tests {
         assert_eq!(outline.as_array().map(Vec::len), Some(OUTLINE), "{outline}");
         assert_eq!(call(&p, json!({"do": "outline", "track": own})), outline, "kept for the next time");
         assert!(call(&p, json!({"do": "outline", "track": song("a", "Zebra", "Ada", 1.)})).is_null());
+
+        // Coming back to something plays that, whatever is on.
+        assert_eq!(call(&p, json!({"do": "come_back", "kind": "playlist", "key": "nothing"}))["error"], "There is nothing to play.");
+        assert!(p.call(&json!({"do": "resume"})).is_ok());
 
         let stats = call(&p, json!({"do": "stats", "range": "4 weeks", "offset": 3600}));
         assert_eq!((stats["hours"].as_array().unwrap().len(), stats["streak"].as_u64()), (24, Some(0)));
