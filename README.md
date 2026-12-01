@@ -6,7 +6,7 @@
 
 ### Music, the way you like it.
 
-A free, native music player for **Windows, Linux, macOS and Android**.<br>
+A free, native music player for **Windows, Linux, macOS, Android and iPhone**.<br>
 YouTube Music, your own server, concerts in FLAC and your own files, in one calm window.
 
 [![Release](https://img.shields.io/github/v/release/Apisalam/rillune?style=flat-square&label=release&color=a49fe0&labelColor=16151c)](https://github.com/Apisalam/rillune/releases/latest)
@@ -17,6 +17,7 @@ YouTube Music, your own server, concerts in FLAC and your own files, in one calm
 
 <a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/Windows-Download-7a76c9?style=for-the-badge&labelColor=16151c" alt="Download for Windows" height="38"></a>
 <a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/Android-Download-7a76c9?style=for-the-badge&labelColor=16151c&logo=android&logoColor=white" alt="Download for Android" height="38"></a>
+<a href="#on-your-iphone"><img src="https://img.shields.io/badge/iPhone-Get%20it-7a76c9?style=for-the-badge&labelColor=16151c&logo=ios&logoColor=white" alt="Get it for the iPhone and iPad" height="38"></a>
 <a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/Linux-Download-7a76c9?style=for-the-badge&labelColor=16151c&logo=linux&logoColor=white" alt="Download for Linux" height="38"></a>
 <a href="https://github.com/Apisalam/rillune/releases/latest"><img src="https://img.shields.io/badge/macOS-Download-7a76c9?style=for-the-badge&labelColor=16151c&logo=apple&logoColor=white" alt="Download for macOS" height="38"></a>
 
@@ -65,7 +66,8 @@ YouTube Music, your own server, concerts in FLAC and your own files, in one calm
 </table>
 
 And besides: playlists with undo and suggestions, a queue you can edit, imports from Spotify, Deezer, Apple Music,
-SoundCloud and YouTube Music links, a mini player, exclusive mode on Windows, Discord Rich Presence, Last.fm, media keys
+SoundCloud and YouTube Music links, one button between YouTube Music and SoundCloud, a mini player, exclusive mode on
+Windows, songs that are blocked where you are passed over, missing titles and covers from MusicBrainz, Discord Rich Presence, Last.fm, media keys
 and global shortcuts, a sleep timer, and playing on televisions and speakers (DLNA and Google Cast, experimental).
 
 <br>
@@ -107,6 +109,33 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 
 <br>
 
+## On your iPhone
+
+<div align="center">
+<img src="docs/iphone.webp" alt="Five screens of the iPhone app: Home, a mix, the player with the song's own waveform, the words, and light mode" width="100%">
+</div>
+
+**New in 0.4.0: the whole app, on iPhone and iPad with iOS 15 and later.** The same engine, the same moon, the same one accent.
+
+- **All of it.** Home and the daily mixes, search with SoundCloud in it, the words as they are sung, the Sound Lab, the queue, stats, your own files.
+- **Where iOS wants it.** Lock screen, Control Centre and headphones. It goes on in the background, and after a call where it was.
+- **Your music through Files.** Put songs into *On My iPhone, Rillune*; downloads go there too, as they are, or as FLAC or WAV.
+- **CarPlay.** Home, mixes, library and your files, drawn by the car. iOS shows these lists only when Apple has granted CarPlay to whoever signs the app; without that a car still shows what plays, with its buttons.
+
+<div align="center">
+<img src="docs/carplay.webp" alt="Rillune on a car's screen: its lists and what plays, in CarPlay" width="100%">
+</div>
+
+**How to get it.** Apple lets nobody hand out signed apps outside its store, so you sign it with your own Apple ID, a free one is enough:
+
+1. Install [AltStore](https://altstore.io) (or SideStore).
+2. Add this source: `https://raw.githubusercontent.com/Apisalam/rillune/main/packaging/altstore.json`
+3. Install Rillune from it. AltStore renews it by itself.
+
+Every step, Xcode and CarPlay: [packaging/iphone.md](packaging/iphone.md).
+
+<br>
+
 ## Where the music comes from
 
 | Source | What you get | Sign-in |
@@ -114,8 +143,9 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 | **YouTube Music** | Search, Home, artists, albums, playlists, radio and lyrics | None |
 | **Your music server** | Navidrome, Jellyfin and other Subsonic servers, in the files' own quality | Your own server's |
 | **Internet Archive** | Concerts and public-domain recordings in FLAC | None |
-| **SoundCloud** | Search, songs and playlists that are there for everybody, on the computer and the phone | None |
+| **SoundCloud** | Songs and playlists that are there for everybody, in every search beside YouTube Music | None |
 | **Your own files** | MP3, FLAC, WAV, M4A, OGG and Opus. New songs in folders you add come in by themselves | None |
+| **MusicBrainz** | Artist, album, title and cover for your own files that leave them out. Nothing is written into the files | None |
 | **Playlist links** | Spotify, Deezer, Apple Music, YouTube Music and SoundCloud; M3U, PLS, XSPF, CSV and JSON files | None, for public ones |
 
 **The best copy plays.** When a song is also in your files or on your server, that is what you hear.
@@ -131,14 +161,14 @@ Everything is on the [latest release](https://github.com/Apisalam/rillune/releas
 |---|---|---|
 | **Windows** 10 and 11 | `Rillune-Setup-<version>.exe` | Installs for you alone, no administrator needed, in a few seconds. About 17 MB. |
 | **Android** 8 and later, 64-bit | `Rillune-<version>.apk` | Open it on the phone; Android asks once to allow it. About 18 MB. |
-| **iPhone and iPad**, iOS 15 and later | `Rillune-<version>.ipa` | Unsigned: add [this source](https://raw.githubusercontent.com/Apisalam/rillune/main/packaging/altstore.json) to AltStore or SideStore, or sign it with Xcode ([how](packaging/iphone.md), also CarPlay). First version. |
+| **iPhone and iPad**, iOS 15 and later | `Rillune-<version>.ipa` | Unsigned: [three steps](#on-your-iphone). Add [this source](https://raw.githubusercontent.com/Apisalam/rillune/main/packaging/altstore.json) to AltStore or SideStore, or sign it with Xcode ([how](packaging/iphone.md), also CarPlay). About 17 MB, first version. |
 | **Debian, Ubuntu, Mint** | `rillune_<version>_amd64.deb` | `sudo apt install ./rillune_*_amd64.deb` |
 | **Any other Linux** | `Rillune-<version>-x86_64.AppImage` | Make it executable and run it. |
 | **Every Linux with Flatpak** | `Rillune-<version>-x86_64.flatpak` | `flatpak install --user Rillune-*.flatpak` |
 | **macOS** | `Rillune-<version>.dmg` | Not signed by Apple: the first time, right-click and choose Open. |
 
 New versions come to you: Rillune looks twice a day (you can turn it off), shows what is new, and installs it in one press,
-on every system, after checking its SHA-256. It opens again by itself.
+on every system but the iPhone, after checking its SHA-256. It opens again by itself. On the iPhone AltStore does it.
 
 Rillune brings what it needs: on macOS, Linux and Android a small FFmpeg is inside, built from the project's signed source by
 [`packaging/ffmpeg-desktop.sh`](packaging/ffmpeg-desktop.sh) and
@@ -154,7 +184,7 @@ time they are needed, and checks their checksums; or it uses your own copies.
 - **macOS** is built and started on GitHub's machines, and has been used by hand on one Mac.
 - **Android** has been tested on emulators with Android 8 and Android 15: phones small and large, sideways, tablets, large text, the widgets and tiles, and what a screen reader is told. Not yet on many real phones.
 - **Android Auto** has been tried with a program that asks what a car asks, and not yet in a car. Android Auto hides apps that do not come from Google Play until you turn on *Unknown sources* in its developer settings.
-- **The phone app 0.3.0** ends on Android 8 to 12 as soon as a song plays. 0.3.1 does not.
+- **The iPhone** app and CarPlay have been tried in Apple's simulators, not on a real iPhone or in a car yet. Opus and WMA files are not played on it yet.
 - **Televisions and speakers** are tested against emulated devices only, so they are called experimental.
 
 Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).
@@ -166,7 +196,8 @@ Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).
 ## Your data stays yours
 
 The library, likes, playlists, history, settings and cache live in a database on your device:
-`%LOCALAPPDATA%\Rillune-GPUI` on Windows, `~/.local/share` on Linux, and the app's own storage on Android.
+`%LOCALAPPDATA%\Rillune-GPUI` on Windows, `~/.local/share` on Linux, and the app's own storage on phones.
+What Rillune keeps to be quick clears itself, the oldest first: streamed songs at the size you set, covers at about 128 MB.
 
 Rillune talks to the music services you use, the lyrics services, and GitHub for updates. Nothing else: no account, no
 telemetry, no analytics. While music plays on a television or speaker, that device alone fetches it from a small server on
@@ -202,6 +233,19 @@ You need [Flutter](https://flutter.dev), the Android SDK, NDK 27 and `cargo inst
 
 ```powershell
 .\tools\build-mobile.ps1     # mobile\build\app\outputs\flutter-apk\app-release.apk
+```
+
+</details>
+
+<details>
+<summary><b>iPhone and iPad</b></summary>
+<br>
+
+You need a Mac with Xcode and [Flutter](https://flutter.dev):
+
+```sh
+tools/build-ios.sh phone       # mobile/build/ios/ipa-unsigned/Rillune-<version>.ipa
+tools/build-ios.sh simulator   # for the simulator
 ```
 
 </details>
