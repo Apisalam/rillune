@@ -759,6 +759,8 @@ impl Inner {
                         let state = self.engine.state();
                         if state.queue.current().is_some_and(|c| c.id == t.id) {
                             t.duration = f64::from(state.duration);
+                        } else {
+                            t.duration = hold(&self.store).get(&t.id).ok().flatten().map_or(0., |k| k.duration);
                         }
                     }
                     let s = hold(&self.settings).clone();
@@ -835,7 +837,7 @@ impl Inner {
         }
         let wants = |f: &str| filter.is_empty() || filter == "All" || filter == f;
         let ask = |f: Filter, on: bool| if on { ytm::search(query, f, ticket) } else { Ok(Default::default()) };
-        let (songs, albums, artists, playlists, server, archive) = std::thread::scope(|s| {
+        let (songs, albums, artists, playlists, server, archive, cloud) = std::thread::scope(|s| {
             let songs = s.spawn(|| ask(Filter::Songs, wants("Songs")));
             let albums = s.spawn(|| ask(Filter::Albums, wants("Albums")));
             let artists = s.spawn(|| ask(Filter::Artists, wants("Artists")));
@@ -845,12 +847,13 @@ impl Inner {
                 "Archive" => archive::search(query, ticket).unwrap_or_default(),
                 _ => Vec::new(),
             });
+            let cloud = s.spawn(|| if filter.is_empty() || filter == "All" { soundcloud::search(query, ticket).unwrap_or_default() } else { Vec::new() });
             let none = || Err(anyhow::anyhow!("The search broke off."));
-            (songs.join().unwrap_or_else(|_| none()), albums.join().unwrap_or_else(|_| none()), artists.join().unwrap_or_else(|_| none()), playlists.join().unwrap_or_else(|_| none()), server.join().unwrap_or_default(), old.join().unwrap_or_default())
+            (songs.join().unwrap_or_else(|_| none()), albums.join().unwrap_or_else(|_| none()), artists.join().unwrap_or_else(|_| none()), playlists.join().unwrap_or_else(|_| none()), server.join().unwrap_or_default(), old.join().unwrap_or_default(), cloud.join().unwrap_or_default())
         });
         // What is here is an answer even when the service gives none.
         let all = [&songs, &albums, &artists, &playlists];
-        if all.iter().all(|r| r.is_err()) && mine.is_empty() && server.is_empty() && listed.is_empty() && archive.is_empty() {
+        if all.iter().all(|r| r.is_err()) && mine.is_empty() && server.is_empty() && listed.is_empty() && archive.is_empty() && cloud.is_empty() {
             return songs.map(|_| Value::Null);
         }
         let (mut list, cards) = (songs.unwrap_or_default().tracks, |r: Result<rillune_core::source::Found>, n: usize| r.unwrap_or_default().cards.into_iter().take(n).collect::<Vec<Card>>());
@@ -858,7 +861,9 @@ impl Inner {
         let (albums, artists, playlists) = (cards(albums, if many { 40 } else { 10 }), cards(artists, if many { 40 } else { 8 }), cards(playlists, if many { 40 } else { 8 }));
         list.splice(0..0, server.into_iter().take(5));
         list.extend(archive);
+        let cloud: Vec<Track> = cloud.into_iter().take(6).collect();
         let _ = hold(&self.store).ingest_all(&list);
+        let _ = hold(&self.store).ingest_all(&cloud);
         let plain = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
         let words = plain(query);
         let best = if many {
@@ -868,7 +873,7 @@ impl Inner {
         } else {
             list.first().map_or(Value::Null, |t| json!({"track": t}))
         };
-        Ok(json!({"best": best, "tracks": self.known(list), "mine": if many { Vec::new() } else { mine.into_iter().take(4).collect::<Vec<_>>() }, "lists": listed, "albums": albums, "artists": artists, "playlists": playlists}))
+        Ok(json!({"best": best, "tracks": self.known(list), "cloud": self.known(cloud), "mine": if many { Vec::new() } else { mine.into_iter().take(4).collect::<Vec<_>>() }, "lists": listed, "albums": albums, "artists": artists, "playlists": playlists}))
     }
 }
 

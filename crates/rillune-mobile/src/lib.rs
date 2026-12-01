@@ -59,6 +59,32 @@ pub fn wait(since: u64) -> Value {
     PLAYER.get().map_or(Value::Null, |p| p.wait(since))
 }
 
+/// What the lock screen, a headset, a watch or a car asks for, past the app: it may be asleep,
+/// or busy. Done on a thread of its own, in the order it was asked. False while there is no
+/// player yet.
+pub fn control(what: &str, at: i64) -> bool {
+    static TO: OnceLock<std::sync::mpsc::Sender<Value>> = OnceLock::new();
+    let request = match what {
+        "play" => json!({"do": "resume"}),
+        "pause" | "toggle" | "next" | "previous" => json!({"do": what}),
+        "seek" => json!({"do": "seek", "to": at.max(0) as f64 / 1000.}),
+        _ => return false,
+    };
+    if PLAYER.get().is_none() {
+        return false;
+    }
+    let to = TO.get_or_init(|| {
+        let (to, asked) = std::sync::mpsc::channel::<Value>();
+        let _ = std::thread::Builder::new().name("rillune-control".into()).spawn(move || {
+            for request in asked {
+                let _ = catch_unwind(AssertUnwindSafe(|| PLAYER.get().map(|p| p.call(&request))));
+            }
+        });
+        to
+    });
+    to.send(request).is_ok()
+}
+
 fn out(work: impl FnOnce() -> Value) -> *mut c_char {
     let value = catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| json!({ "error": "Something went wrong in the player." }));
     CString::new(value.to_string().replace('\0', "")).map_or(std::ptr::null_mut(), CString::into_raw)
@@ -80,6 +106,7 @@ unsafe fn input(text: *const c_char) -> String {
 pub unsafe extern "C" fn rl_start(dir: *const c_char) -> *mut c_char {
     // SAFETY: the caller's promise.
     let dir = unsafe { input(dir) };
+    rillune_core::musicbrainz::allow();
     out(|| start(&dir))
 }
 
@@ -120,4 +147,11 @@ pub extern "system" fn Java_app_rillune_player_Native_init(env: jni::JNIEnv, _: 
             std::mem::forget(context);
         }
     });
+}
+
+#[cfg(target_os = "android")]
+#[unsafe(no_mangle)]
+pub extern "system" fn Java_app_rillune_player_Native_control(mut env: jni::JNIEnv, _: jni::objects::JClass, what: jni::objects::JString, at: jni::sys::jlong) -> jni::sys::jboolean {
+    let what: String = env.get_string(&what).map(Into::into).unwrap_or_default();
+    control(&what, at).into()
 }

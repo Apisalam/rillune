@@ -19,6 +19,7 @@ pub mod memory;
 pub mod mixes;
 pub mod model;
 pub mod pack;
+pub mod musicbrainz;
 pub mod palette;
 pub mod pcm;
 pub mod playlist;

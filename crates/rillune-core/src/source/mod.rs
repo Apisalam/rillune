@@ -84,6 +84,8 @@ pub struct Page {
     pub thumbnail: String,
     pub tracks: Vec<Track>,
     pub shelves: Vec<Shelf>,
+    /// How many of its songs were left out, because the service does not play them here.
+    pub gone: usize,
 }
 
 /// What a search found: songs to list, and the artists, records and playlists it

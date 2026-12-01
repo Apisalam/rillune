@@ -24,6 +24,17 @@ fn merge(old: Option<Track>, mut t: Track) -> Track {
     if t.cover.is_none() {
         t.cover = old.cover;
     }
+    // A copy from before its file's gaps were looked up does not open them again.
+    if t.is_local() && t.modified == old.modified && t.artist.trim().is_empty() && !old.artist.is_empty() {
+        t.title.clone_from(&old.title);
+        t.artist.clone_from(&old.artist);
+    }
+    if t.is_local() && t.modified == old.modified && t.album.trim().is_empty() {
+        t.album.clone_from(&old.album);
+        if t.thumbnail.is_empty() {
+            t.thumbnail.clone_from(&old.thumbnail);
+        }
+    }
     if t.codec.is_empty() {
         t.codec = old.codec;
         t.bitrate = old.bitrate;
@@ -190,6 +201,16 @@ impl Store {
     pub fn ingest(&self, t: &Track) -> Result<()> {
         let merged = merge(self.get(&t.id)?, t.clone());
         self.upsert(&merged)
+    }
+    /// A song that came without its length has it once it plays.
+    pub fn learn_length(&self, id: &str, seconds: f64) {
+        if seconds > 0.
+            && let Ok(Some(mut t)) = self.get(id)
+            && t.duration <= 0.
+        {
+            t.duration = seconds;
+            let _ = self.upsert(&t);
+        }
     }
     /// Bring a batch of records in at once. Written one at a time, SQLite commits
     /// each record on its own and a two-thousand-song import spends its time

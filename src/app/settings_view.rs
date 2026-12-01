@@ -1408,7 +1408,12 @@ impl PlayerApp {
                         cx,
                     ),
                 ),
-            ],
+            ]
+            .into_iter()
+            .chain(cfg!(windows).then(|| {
+                self.item("Exclusive mode", Some("Bit-perfect. Other apps go quiet meanwhile.".into()), self.toggle("exclusive", self.settings.exclusive, cx))
+            }))
+            .collect(),
         );
         let pane = self.sources_section(pane, cx);
         let pane = self.section(
@@ -1736,7 +1741,7 @@ impl PlayerApp {
             let button = if kind.is_some() { button.ghost() } else { button.primary() };
             self.item(
                 name,
-                Some(storage::size(n)),
+                Some(if kind.is_some() { storage::size(n) } else { format!("{}. {}", storage::size(n), storage::limits(self.settings.cache_mib)) }),
                 button
                     .on_click(cx.listener(move |this, _, _, cx| {
                         // The song that plays and the two after it stay.

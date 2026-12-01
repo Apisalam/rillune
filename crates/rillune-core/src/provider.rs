@@ -86,10 +86,56 @@ pub fn search_target(source: &str, query: &str) -> (String, &'static str) {
     }
 }
 
+const GONE: &str = "This song is not available where you are.";
+/// Whether a recording is the trouble, and not the way to it: taken down, private, or kept
+/// from this country. Asking again does not help, another song or another upload does.
+pub fn gone(error: &str) -> bool {
+    let e = error.to_lowercase();
+    ["video unavailable", "not available where you are", "no longer available", "video has been removed", "private video", "video is private", "not available in your country", "video is not available", "video isn't available", "has blocked it"].iter().any(|w| e.contains(w))
+}
+
+/// Another upload of the same song, for one that is kept from the listener: the same
+/// title, the same artist and as good as the same length, in the open catalogue.
+fn elsewhere(t: &Track, file: &Path, quality: crate::source::Quality, canceled: &dyn Fn() -> bool) -> Option<Ready> {
+    use crate::source::{ytm, Filter};
+    let query = format!("{} {}", t.artist, t.title);
+    for filter in [Filter::Songs, Filter::Videos] {
+        let Ok(found) = ytm::search(&query, filter, &crate::work::Ticket::detached()) else { continue };
+        for other in found.tracks.iter().filter(|c| same_song(t, c)).take(2) {
+            if canceled() {
+                return None;
+            }
+            if let Ok(ready) = ytm::stream(&other.source_id, quality, canceled).and_then(|s| take(t.clone(), s, file, canceled)) {
+                return Some(ready);
+            }
+        }
+    }
+    None
+}
+/// Opus has to arrive whole before any of it is heard. For a song that is a moment, for an
+/// hour's mix it is minutes over a phone's connection: that comes as AAC, which is heard
+/// as it arrives and is as good as the same.
+fn prompt(quality: crate::source::Quality, seconds: f64) -> crate::source::Quality {
+    match quality {
+        crate::source::Quality::High | crate::source::Quality::Max if seconds > 15. * 60. => crate::source::Quality::Medium,
+        q => q,
+    }
+}
+/// Whether another recording may stand in for a song without anybody being told.
+fn same_song(wanted: &Track, c: &Track) -> bool {
+    let own = crate::source::ytm::parse_video(&wanted.id).or_else(|| crate::source::ytm::parse_video(&wanted.location));
+    let length = wanted.duration <= 0. || c.duration <= 0. || (c.duration - wanted.duration).abs() <= 4.;
+    own.as_deref() != Some(c.source_id.as_str()) && length && match_score(wanted, c) >= 0.75
+}
+
 /// What a tool failure means to someone who only wants the song to play. The
 /// line yt-dlp printed is kept at the end, because that is what a bug report
 /// needs, but it should not be the first thing a listener reads.
 pub fn explain(raw: &str) -> String {
+    // What was said in plain words before is not said twice.
+    if gone(raw) {
+        return GONE.into();
+    }
     let lower = raw.to_ascii_lowercase();
     let friendly = if lower.contains("sign in to confirm") || lower.contains("not a bot") {
         "The service wants proof you are not a bot. Signing in with a browser under Settings can clear this."
@@ -101,11 +147,6 @@ pub fn explain(raw: &str) -> String {
         && (lower.contains("could not") || lower.contains("not found"))
     {
         "The saved sign-in could not be read from that browser."
-    } else if lower.contains("video unavailable")
-        || lower.contains("has been removed")
-        || lower.contains("private video")
-    {
-        "That recording is no longer available where you are."
     } else if lower.contains("network is unreachable")
         || lower.contains("unable to download api page")
         || lower.contains("timed out")
@@ -119,7 +160,7 @@ pub fn explain(raw: &str) -> String {
     } else {
         return raw.to_owned();
     };
-    format!("{friendly} ({raw})")
+    if raw.starts_with(friendly) { raw.to_owned() } else { format!("{friendly} ({raw})") }
 }
 
 /// Riff gives a metadata lookup or a stream request a minute, with a little
@@ -587,7 +628,7 @@ pub fn playlist(tools: &Tools, link: &str, ticket: &Ticket) -> Result<Vec<Track>
     // lengths and covers, a hundred songs a page.
     if host == "music.youtube.com"
         && let Some(list) = url.query_pairs().find(|(k, _)| k == "list").map(|(_, v)| v.into_owned())
-        && let Ok(page) = crate::source::ytm::page(&list, ticket)
+        && let Ok(page) = crate::source::ytm::whole(&list, ticket)
         && !page.tracks.is_empty()
     {
         return Ok(page.tracks);
@@ -723,7 +764,7 @@ fn spotify(
             crate::source::Quality::High | crate::source::Quality::Max if !tools.ffmpeg.is_file() => {
                 crate::source::Quality::Medium
             }
-            q => q,
+            q => prompt(q, found.duration),
         };
         direct(&found, file, quality, canceled)?
     };
@@ -785,6 +826,10 @@ fn direct(
         }
     };
     let s = ytm::stream(&video, quality, canceled)?;
+    take(info, s, file, canceled)
+}
+/// The song under a stream that answered.
+fn take(mut info: Track, s: crate::source::Stream, file: &Path, canceled: &dyn Fn() -> bool) -> Result<Ready> {
     let progress = crate::stream::fetch(&s, file);
     info.codec = s.codec();
     info.bitrate = (s.bitrate + 500) / 1000;
@@ -996,13 +1041,18 @@ pub fn prepare(
             crate::source::Quality::High | crate::source::Quality::Max if !tools.ffmpeg.is_file() => {
                 crate::source::Quality::Medium
             }
-            q => q,
+            q => prompt(q, t.duration),
         };
         match direct(t, &file, quality, canceled) {
             Ok(ready) => return Ok(ready),
             Err(e) if canceled() => return Err(e),
             // A phone has no other route, so what is wrong with this one is what there is to say.
-            Err(e) if PHONE => return Err(e),
+            Err(e) if PHONE => {
+                if gone(&e.to_string()) {
+                    return elsewhere(t, &file, quality, canceled).context(GONE);
+                }
+                return Err(e);
+            }
             // The service's own route failed; yt-dlp may still get through.
             Err(_) => {}
         }
@@ -1060,7 +1110,11 @@ pub fn prepare(
         Ok(b) => b,
         Err(e) => {
             let _ = std::fs::remove_file(&template);
-            return Err(anyhow::anyhow!(explain(&e.to_string())));
+            let said = explain(&e.to_string());
+            if said == GONE && !canceled() && is_youtube(&t.source) && let Some(ready) = elsewhere(t, &file, quality, canceled) {
+                return Ok(ready);
+            }
+            return Err(anyhow::anyhow!(said));
         }
     };
     anyhow::ensure!(!canceled(), "Canceled");
@@ -1394,6 +1448,41 @@ mod tests {
         let dash = credit("Life Story \u{2013} live", "Erased Tapes");
         assert_eq!(dash, ("Life Story".into(), "live".into()));
         assert_eq!(credit("A - ", "U"), ("U".into(), "A - ".into()), "an empty half is not a credit");
+    }
+    #[test]
+    fn a_long_mix_does_not_wait_for_its_end() {
+        use crate::source::Quality::*;
+        assert_eq!([Max, High, Medium, Low].map(|q| prompt(q, 3600.)), [Medium, Medium, Medium, Low]);
+        assert_eq!([Max, High].map(|q| prompt(q, 240.)), [Max, High]);
+    }
+    #[test]
+    fn only_the_same_song_stands_in() {
+        let of = |id: &str, title: &str, artist: &str, duration| Track { id: format!("ytmusic:{id}"), source_id: id.into(), title: title.into(), artist: artist.into(), duration, ..Track::default() };
+        let wanted = of("aaaaaaaaaaa", "Low Tide", "Marlow Vane", 200.);
+        assert!(same_song(&wanted, &of("bbbbbbbbbbb", "Low Tide", "Marlow Vane", 202.)));
+        assert!(same_song(&wanted, &of("bbbbbbbbbbb", "Marlow Vane - Low Tide (Official Audio)", "Vane Records", 201.)));
+        assert!(!same_song(&wanted, &of("aaaaaaaaaaa", "Low Tide", "Marlow Vane", 200.)), "itself");
+        assert!(!same_song(&wanted, &of("bbbbbbbbbbb", "Low Tide", "Marlow Vane", 260.)), "another length");
+        assert!(!same_song(&wanted, &of("bbbbbbbbbbb", "Low Tide (Live) (Cover)", "Marlow Vane", 200.)), "another performance");
+        assert!(!same_song(&wanted, &of("bbbbbbbbbbb", "Low Tide", "Somebody Else", 200.)));
+    }
+    /// Against the live service: a video that is blocked in a country is called so.
+    #[test]
+    #[ignore]
+    fn live_a_blocked_song() {
+        let blocked = std::env::var("RILLUNE_BLOCKED").unwrap();
+        let e = crate::source::ytm::stream(&blocked, crate::source::Quality::Medium, &|| false).err().unwrap().to_string();
+        println!("{e}");
+        assert!(gone(&e), "{e}");
+    }
+    #[test]
+    fn a_recording_that_is_kept_from_the_listener_is_said_once() {
+        let raw = "ERROR: [youtube] EDD-MnHrBAI: Video unavailable. This video is not available";
+        assert!(gone(raw) && gone(GONE) && !gone("The service took too long to answer."));
+        assert_eq!(explain(raw), GONE);
+        assert_eq!(explain(&explain(raw)), GONE);
+        let busy = explain("timed out");
+        assert_eq!(explain(&busy), busy);
     }
     #[test]
     fn a_soundcloud_preview_is_not_a_song() {

@@ -40,6 +40,8 @@ jobs:
           fi
         env:
           CARGO_PROFILE_DIST_LTO: thin
+      - if: matrix.kind == 'simulator'
+        run: brew install cliclick
       - name: Look at it
         if: matrix.kind == 'simulator'
         timeout-minutes: 15
@@ -50,4 +52,4 @@ jobs:
           name: ios-${{ matrix.kind }}
           path: |
             look
-            mobile/build/ios/ipa-unsigned/*.ipa
+            mobile/build/ios/ipa-unsigned/*.ipa*

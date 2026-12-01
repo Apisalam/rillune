@@ -252,14 +252,7 @@ fn sound_page(app: &App) -> Groups {
             ..row("device", "device", &title, &from)
         }));
     }
-    if cfg!(windows) {
-        let note = match app.engine.state().exclusive {
-            Some(Ok(how)) if s.exclusive => format!("Held for Rillune alone, at {how}. Other programs are quiet."),
-            Some(Err(why)) if s.exclusive => why,
-            _ => "Rillune holds the device at each song's own rate. Other programs go quiet meanwhile.".into(),
-        };
-        playing.push(switch("exclusive", "Exclusive mode", note, s.exclusive));
-    }
+    playing.extend(exclusive(app));
     let source = lyrics::Provider::from_key(&s.lyrics_source).map_or(lyrics::AUTO, lyrics::Provider::key);
     vec![
         group("Playing", playing),
@@ -336,6 +329,7 @@ fn music_page(app: &App, more: bool) -> Groups {
     sources.extend(attached.iter().filter(|i| i.id != "local").map(|i| (i.name, i.name)));
     place.push(pick("music_source", "Search first on", "", &sources, &s.music_source));
     place.push(switch("best_copy", "Play the best copy", "A song from a service plays from your own files or your server when the same recording is there.", s.best_copy));
+    place.push(switch("look_up", "Fill in what files leave out", "Artist, album and cover of your own files that have none, from MusicBrainz. Nothing is written into the files.", s.look_up));
     place.push(pick(
         "quality",
         "Streaming quality",
@@ -346,6 +340,8 @@ fn music_page(app: &App, more: bool) -> Groups {
             _ => "Medium",
         },
     ));
+    // Whoever sets how good the sound that comes in is, looks for how it goes out there too.
+    place.extend(exclusive(app));
     let mut out = vec![group("Where your music is", place)];
     let rows: Vec<Pref> = attached
         .iter()
@@ -381,7 +377,7 @@ fn music_page(app: &App, more: bool) -> Groups {
     ));
     let used = p.used.as_ref().map(|(_, u)| u.clone()).unwrap_or_default();
     let whole: u64 = used.iter().map(|(_, n)| n).sum();
-    let mut kept = vec![button("clear", "Everything that can be cleared", storage::size(whole), "Clear all", true)];
+    let mut kept = vec![button("clear", "Everything that can be cleared", format!("{}. {}", storage::size(whole), storage::limits(s.cache_mib)), "Clear all", true)];
     kept.extend(used.iter().map(|(k, n)| Pref { value: shared(k.name()), ..button("clear", k.name(), storage::size(*n), "Clear", false) }));
     out.push(group("Storage", kept));
     if more {
@@ -508,6 +504,19 @@ fn page(app: &App, tab: usize, more: bool) -> Groups {
 }
 
 /// The rows of every page that hold all the words looked for.
+/// Only Windows has it: macOS and Linux give no program an output to itself this way.
+fn exclusive(app: &App) -> Option<Pref> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let on = app.settings.exclusive;
+    let note = match app.engine.state().exclusive {
+        Some(Ok(how)) if on => format!("Held for Rillune alone, at {how}. Other programs are quiet."),
+        Some(Err(why)) if on => why,
+        _ => "Rillune holds the device at each song's own rate. Other programs go quiet meanwhile.".into(),
+    };
+    Some(switch("exclusive", "Exclusive mode", note, on))
+}
 fn found(app: &App, words: &str) -> Groups {
     let words: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_owned).collect();
     let mut out = Groups::new();
@@ -516,7 +525,8 @@ fn found(app: &App, words: &str) -> Groups {
         for (title, group) in page(app, tab, true) {
             for r in group {
                 let text = format!("{title} {} {} {name}", r.label, if r.kind == "text" { "" } else { r.note.as_str() }).to_lowercase();
-                if !matches!(r.kind.as_str(), "device" | "own-themes") && words.iter().all(|w| text.contains(w)) {
+                let twice = r.key == "exclusive" && tab > 0 && out.iter().any(|(_, g)| g.iter().any(|o| o.key == r.key));
+                if !twice && !matches!(r.kind.as_str(), "device" | "own-themes") && words.iter().all(|w| text.contains(w)) {
                     rows.push(r);
                 }
             }
@@ -620,7 +630,14 @@ pub(crate) fn basics(ui: &AppWindow, app: &App) {
     g.set_accent(shared(&look::accent_key(theme::accent(&s.accent))));
     g.set_corners(shared(if matches!(s.corner_style.as_str(), "Sharp" | "Round") { s.corner_style.as_str() } else { "Soft" }));
     g.set_density(shared(if matches!(s.density.as_str(), "Compact" | "Spacious") { s.density.as_str() } else { "Comfortable" }));
-    ui.global::<Lists>().set_source(shared(&s.music_source));
+    sources(ui, app);
+}
+/// What is searched, beside the search field and over what it finds.
+pub(crate) fn sources(ui: &AppWindow, app: &App) {
+    let lists = ui.global::<Lists>();
+    lists.set_primary(shared(&app.settings.music_source));
+    lists.set_source(shared(&app.searched()));
+    lists.set_other(shared(if app.swapped { &app.settings.music_source } else { app.other() }));
 }
 
 pub(crate) fn open(ui: &AppWindow, app: &mut App, shown: bool) {
@@ -864,6 +881,7 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
         }
         "music_source" => {
             s.music_source = value.into();
+            app.swapped = false;
             // Picking a source starts it.
             if let Some(info) = plugin::manager().named(value) {
                 source_job(app, info.id, false);
@@ -886,6 +904,9 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
                     State::SignedOut | State::Failed(_) => source_job(app, info.id, true),
                 }
             }
+        }
+        "look_up" => {
+            s.look_up = on;
         }
         "best_copy" => {
             s.best_copy = on;

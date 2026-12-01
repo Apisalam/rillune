@@ -47,6 +47,16 @@ run window-mini --slim '"color_mode":"Dark"'; click $((X + W / 2)) $((Y + H - 12
 run welcome --slim '"first_run":true'; over
 run classic --lite '"theme":"Classic"'; click $((X + 100)) $((Y + 100)); shot classic-touched; over
 run columns --full '"theme":"Columns","edition":"full"'; sleep 12; shot columns-later; click $((X + W / 2)) $((Y + H / 2)); shot columns-touched; click $((X + W - 60)) $((Y + 20)); shot columns-max; over
+run columns-memory --full '"theme":"Columns","edition":"full"'; sleep 20
+if mac; then footprint -p "$pid" | sed -n 1,18p | tee -a "$out/said.txt"; else grep -E "^(Rss|Pss|Private_Dirty)" "/proc/$pid/smaps_rollup" | tee -a "$out/said.txt"; fi; over
 run columns-mini --full '"theme":"Columns","edition":"full"'; click $((X + W / 2)) $((Y + H / 2)); key p; shot columns-mini; key p; click $((X + W / 2)) $((Y + H / 2)); key f; sleep 2; shot columns-full; key Escape; over
+run columns-edit --full '"theme":"Columns","edition":"full"'; click $((X + W / 2)) $((Y + H / 2)); click $((X + W - 230)) $((Y + 20)); shot columns-edit
+a=$((X + 60)); b=$((Y + 260)); c=$((X + W / 2)); d=$((Y + 200))
+if mac; then cliclick "m:$a,$b" w:200 "dd:$a,$b" w:200 "dm:$((a + 20)),$b" w:80 "dm:$((a + 80)),$((b - 20))" w:80 "dm:$((c - 40)),$d" w:80 "dm:$c,$d" w:200; shot columns-dragging; cliclick "du:$c,$d"; else xdotool mousemove $a $b mousedown 1 sleep 0.2 mousemove $((a + 20)) $b sleep 0.1 mousemove $((a + 80)) $((b - 20)) sleep 0.1 mousemove $c $d sleep 0.3; shot columns-dragging; xdotool mouseup 1; fi
+shot columns-dragged
+# A card of the box into a panel, and the box by its title.
+pull() { if mac; then cliclick "m:$1,$2" w:200 "dd:$1,$2" w:200 "dm:$(($1 - 20)),$2" w:80 "dm:$((($1 + $3) / 2)),$((($2 + $4) / 2))" w:80 "dm:$3,$4" w:200 "du:$3,$4"; else xdotool mousemove $1 $2 mousedown 1 sleep 0.2 mousemove $(($1 - 20)) $2 sleep 0.1 mousemove $((($1 + $3) / 2)) $((($2 + $4) / 2)) sleep 0.1 mousemove $3 $4 sleep 0.3 mouseup 1; fi; sleep 2; }
+pull $((X + W - 100)) $((Y + H - 318)) $((X + 60)) $((Y + 260)); shot columns-card
+pull $((X + W - 330)) $((Y + H - 400)) $((X + W / 2)) $((Y + 150)); shot columns-box; over
 if mac; then run columns-light --full '"theme":"Columns","edition":"full"'; over; fi
 cat "$out/said.txt"

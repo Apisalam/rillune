@@ -42,6 +42,25 @@ pub struct Track {
     /// the address may carry a sign-in.
     #[serde(skip)]
     pub stream: Option<crate::source::RemoteStream>,
+    /// The service lists it and says in the same breath that it cannot be played here.
+    #[serde(skip)]
+    pub grey: bool,
+}
+/// Letters that only dress up as others, as uploaders like them ("mathematical" ones, wide
+/// ones), as the letters they are: few typefaces have them, and no search finds them.
+pub fn plain(text: &str) -> String {
+    text.chars()
+        .map(|c| {
+            let n = c as u32;
+            let as_is = match n {
+                0x1D400..=0x1D6A3 => Some(b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz"[((n - 0x1D400) % 52) as usize] as char),
+                0x1D7CE..=0x1D7FF => char::from_digit((n - 0x1D7CE) % 10, 10),
+                0xFF01..=0xFF5E => char::from_u32(n - 0xFEE0),
+                _ => None,
+            };
+            as_is.unwrap_or(c)
+        })
+        .collect()
 }
 impl Track {
     pub fn local(path: &Path) -> anyhow::Result<Self> {
@@ -442,6 +461,8 @@ pub struct Settings {
     /// Play a streamed song from the best copy there is: the listener's own file,
     /// their music server.
     pub best_copy: bool,
+    /// Looks up on MusicBrainz what the listener's own files do not say about themselves.
+    pub look_up: bool,
     pub lyrics_offset: f64,
     /// The words of these songs arrive early or late at the source: seconds to add, per song.
     pub lyrics_offsets: std::collections::BTreeMap<String, f64>,
@@ -567,6 +588,7 @@ impl Default for Settings {
             soundcloud_client: String::new(),
             first_run: true,
             best_copy: true,
+            look_up: true,
             lyrics_offset: 0.,
             lyrics_offsets: Default::default(),
             lyrics_source: crate::lyrics::AUTO.into(),
@@ -1314,6 +1336,12 @@ pub fn sound_badge(t: &Track) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn dressed_up_letters_are_the_letters_they_are() {
+        assert_eq!(plain("\u{1D65B}\u{1D661}\u{1D66A}\u{1D662}\u{1D65A} - \u{1D400}\u{1D7D8}\u{1D7FF}"), "flume - A09");
+        assert_eq!(plain("\u{FF32}\u{FF49}\u{FF4C}\u{FF4C}"), "Rill");
+        assert_eq!(plain("Žena, 夜に駆ける"), "Žena, 夜に駆ける");
+    }
     #[test]
     fn what_autoplay_played_goes_and_the_listeners_own_list_stays() {
         let song = |n: usize| Track { id: format!("s{n}"), ..Track::default() };

@@ -208,7 +208,7 @@ class _SearchState extends State<SearchScreen> {
             right: 130,
             child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Best match', style: t.h3.copyWith(color: t.onBox.withValues(alpha: .86))),
-              Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.big(title.length > 12 ? 25 : 37).copyWith(color: t.onBox)),
+              Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.big(title.length > 12 || title.split(' ').any((w) => w.length > 8) ? 25 : 37).copyWith(color: t.onBox)),
               Text(card != null ? '${card['kind']}' : track!.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(color: t.onBox.withValues(alpha: .86))),
               const Spacer(),
               Row(spacing: 8, children: [
@@ -224,7 +224,7 @@ class _SearchState extends State<SearchScreen> {
 
   List<Widget> _results(Tone t) {
     final f = found!;
-    final songs = tracksOf(f['tracks']), mine = tracksOf(f['mine']), lists = mapsOf(f['lists']), albums = mapsOf(f['albums']), artists = mapsOf(f['artists']), playlists = mapsOf(f['playlists']);
+    final songs = tracksOf(f['tracks']), mine = tracksOf(f['mine']), cloud = tracksOf(f['cloud']), lists = mapsOf(f['lists']), albums = mapsOf(f['albums']), artists = mapsOf(f['artists']), playlists = mapsOf(f['playlists']);
     final all = filter == 'All', some = all ? songs.take(5).toList() : songs;
     Widget head(String text, [String? to]) => Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 6, 0),
@@ -251,7 +251,7 @@ class _SearchState extends State<SearchScreen> {
             ]),
           ),
         );
-    final nothing = songs.isEmpty && mine.isEmpty && lists.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty;
+    final nothing = songs.isEmpty && cloud.isEmpty && mine.isEmpty && lists.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty;
     if (nothing) {
       return [one(Nothing('Nothing found', 'Other words, or another filter, may find it.', icon: 'search', small: true, action: all ? null : 'Look in everything', onTap: () => setState(() {
           filter = 'All';
@@ -268,6 +268,10 @@ class _SearchState extends State<SearchScreen> {
       if (some.isNotEmpty) ...[
         if (all) one(head('Songs', songs.length > 5 ? 'Songs' : null)),
         SliverList.builder(itemCount: some.length, itemBuilder: (_, i) => SongRow(some[i], onTap: () => playHere(songs, i))),
+      ],
+      if (all && cloud.isNotEmpty) ...[
+        one(head('SoundCloud', 'SoundCloud')),
+        SliverList.list(children: [for (final (i, s) in cloud.take(4).indexed) SongRow(s, onTap: () => playHere(cloud, i))]),
       ],
       if (all) ...[
         if (artists.isNotEmpty)
@@ -336,7 +340,7 @@ class _SearchState extends State<SearchScreen> {
               ),
             ]),
           ),
-          if (field.text.trim().isNotEmpty) choices(const ['All', 'Songs', 'Albums', 'Artists', 'Playlists', 'SoundCloud', 'Yours', 'Archive'], filter, (f) => setState(() {
+          if (field.text.trim().isNotEmpty) choices(const ['All', 'Songs', 'SoundCloud', 'Albums', 'Artists', 'Playlists', 'Yours', 'Archive'], filter, (f) => setState(() {
                 filter = f;
                 run();
               })),

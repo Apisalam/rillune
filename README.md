@@ -131,8 +131,10 @@ Everything is on the [latest release](https://github.com/Apisalam/rillune/releas
 |---|---|---|
 | **Windows** 10 and 11 | `Rillune-Setup-<version>.exe` | Installs for you alone, no administrator needed, in a few seconds. About 17 MB. |
 | **Android** 8 and later, 64-bit | `Rillune-<version>.apk` | Open it on the phone; Android asks once to allow it. About 18 MB. |
+| **iPhone and iPad**, iOS 15 and later | `Rillune-<version>.ipa` | Unsigned: add [this source](https://raw.githubusercontent.com/Apisalam/rillune/main/packaging/altstore.json) to AltStore or SideStore, or sign it with Xcode ([how](packaging/iphone.md), also CarPlay). First version. |
 | **Debian, Ubuntu, Mint** | `rillune_<version>_amd64.deb` | `sudo apt install ./rillune_*_amd64.deb` |
 | **Any other Linux** | `Rillune-<version>-x86_64.AppImage` | Make it executable and run it. |
+| **Every Linux with Flatpak** | `Rillune-<version>-x86_64.flatpak` | `flatpak install --user Rillune-*.flatpak` |
 | **macOS** | `Rillune-<version>.dmg` | Not signed by Apple: the first time, right-click and choose Open. |
 
 New versions come to you: Rillune looks twice a day (you can turn it off), shows what is new, and installs it in one press,

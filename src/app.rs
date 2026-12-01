@@ -577,6 +577,8 @@ impl PlayerApp {
             queue.current = Some(0);
             queue.position = 0.;
         }
+        rillune_core::musicbrainz::allow();
+        rillune_core::musicbrainz::start(data.join("library.sqlite"));
         let engine = Engine::new(settings.clone(), queue, data.join("audio-cache"));
         if !settings.offline {
             crate::source::ytm::warm();

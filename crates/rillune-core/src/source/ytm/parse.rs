@@ -211,8 +211,8 @@ pub fn song(
 ) -> Track {
     Track {
         id: format!("ytmusic:{video}"),
-        title: title.chars().take(300).collect(),
-        artist: artists.join(", ").chars().take(180).collect(),
+        title: crate::model::plain(title).chars().take(300).collect(),
+        artist: crate::model::plain(&artists.join(", ")).chars().take(180).collect(),
         album: album.chars().take(300).collect(),
         source: MUSIC.into(),
         location: format!("https://music.youtube.com/watch?v={video}"),
@@ -298,7 +298,7 @@ pub fn list_item(r: &Value) -> Option<Card> {
         } else {
             b.artists.clone()
         };
-        let track = song(
+        let mut track = song(
             video,
             &title,
             &artists,
@@ -309,6 +309,7 @@ pub fn list_item(r: &Value) -> Option<Card> {
             thumb.clone(),
             kind == Kind::Video,
         );
+        track.grey = r["musicItemRendererDisplayPolicy"].as_str().is_some_and(|p| p.ends_with("GREY_OUT"));
         return Some(Card {
             kind,
             id: video.into(),
@@ -692,7 +693,8 @@ fn panel_video(r: &Value) -> Option<Track> {
         .or_else(|| r["navigationEndpoint"]["watchEndpoint"]["videoId"].as_str())
         .filter(|v| valid_id(v))?;
     let title = runs(&r["title"]);
-    if title.is_empty() {
+    // In a radio there is always another one.
+    if title.is_empty() || r["unplayableText"].is_object() {
         return None;
     }
     let b = byline(&[&r["longBylineText"]]);
@@ -1078,6 +1080,23 @@ mod tests {
         assert!(page.tracks.iter().all(|t| t.album == page.title));
         assert!(page.tracks.iter().all(|t| !t.thumbnail.is_empty()));
         assert!(page.tracks.iter().all(|t| t.duration > 0.), "{:?}", page.tracks);
+    }
+
+    /// What the service greys out is known as that, and left out of what is listed.
+    #[test]
+    fn a_song_that_is_greyed_out_is_not_offered() {
+        let row = |id: &str, grey: bool| {
+            let mut r = serde_json::json!({"flexColumns": [{"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Low Tide", "navigationEndpoint": {"watchEndpoint": {"videoId": id}}}]}}}], "playlistItemData": {"videoId": id}});
+            if grey {
+                r["musicItemRendererDisplayPolicy"] = "MUSIC_ITEM_RENDERER_DISPLAY_POLICY_GREY_OUT".into();
+            }
+            serde_json::json!({"musicResponsiveListItemRenderer": r})
+        };
+        let v = serde_json::json!({"contents": [{"musicPlaylistShelfRenderer": {"contents": [row("aaaaaaaaaaa", true), row("bbbbbbbbbbb", false), row("ccccccccccc", true)]}}]});
+        let all = page(&v, "VLPL1");
+        assert_eq!(all.tracks.iter().map(|t| t.grey).collect::<Vec<_>>(), [true, false, true]);
+        let some = super::super::playable(all);
+        assert_eq!((some.tracks.len(), some.gone, some.tracks[0].source_id.as_str()), (1, 2, "bbbbbbbbbbb"));
     }
 
     #[test]

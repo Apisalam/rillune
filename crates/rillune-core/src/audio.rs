@@ -61,6 +61,8 @@ pub enum Command {
     Continue(Vec<Track>),
     /// Smart Shuffle's picks, mixed into whatever songs are still to come now.
     Suggest(Vec<Track>),
+    /// The output is opened anew, where it was: the system had taken it away.
+    Renew,
     Snapshot(mpsc::SyncSender<State>),
     Shutdown,
 }
@@ -98,6 +100,13 @@ impl Engine {
         let thread = std::thread::Builder::new()
             .name("rillune-audio-owner".into())
             .spawn(move || {
+                // Beside the library, where a window keeps one.
+                let log = cache.ends_with("audio-cache").then(|| cache.parent().map(crate::stats::log_path)).flatten();
+                let mut listening = crate::stats::Listening::new(log);
+                if let Some(data) = cache.parent().filter(|_| cache.ends_with("audio-cache")).map(Path::to_path_buf) {
+                    let songs = settings.cache_mib;
+                    let _ = std::thread::Builder::new().name("rillune-tidy".into()).spawn(move || crate::storage::tidy(&data, songs));
+                }
                 let mut owner = Owner::new(settings, queue, cache, levels);
                 loop {
                     let message = if owner.busy() {
@@ -115,6 +124,9 @@ impl Engine {
                         Err(mpsc::RecvTimeoutError::Timeout) => {}
                     }
                     owner.poll();
+                    let waits = owner.waiting.as_ref().is_some_and(|w| w.load(std::sync::atomic::Ordering::Acquire));
+                    let sounds = owner.state.playing && !owner.state.loading && !waits;
+                    listening.look(Instant::now(), owner.state.queue.current().map(|t| t.id.as_str()), sounds);
                     let mut view = shared
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -132,6 +144,7 @@ impl Engine {
                         let _ = updated.try_send(());
                     }
                 }
+                listening.keep(true);
                 owner.stop();
                 if let Some(remote) = owner.remote.take() {
                     remote.finish();
@@ -841,18 +854,23 @@ impl Owner {
     }
     /// The song that should have followed cannot be played: the one after it can. A few
     /// times; then something else is wrong, and the last reason is shown.
-    fn skip_failed(&mut self) -> bool {
+    fn skip_failed(&mut self, gone: bool) -> bool {
         let next = self.state.queue.next(true).filter(|n| Some(*n) != self.state.queue.current);
-        if !self.by_itself || self.failed >= 4 {
+        // One that is kept from the listener is skipped also where they chose it: pressing
+        // again would not help, and the rest of the list can be played.
+        if !(self.by_itself && self.failed < 4 || gone && self.failed < 40) {
             return false;
         }
         let Some(next) = next else { return false };
-        let title = self.state.queue.current().map(|t| t.title.clone()).unwrap_or_default();
+        let mut title = self.state.queue.current().map(|t| t.title.clone()).unwrap_or_default();
+        if title.chars().count() > 42 {
+            title = format!("{}…", title.chars().take(40).collect::<String>().trim_end());
+        }
         let failed = self.failed + 1;
         self.follow(next);
         self.failed = failed;
         if self.state.status.is_empty() {
-            self.state.status = format!("{title} could not be played and was skipped.");
+            self.state.status = if gone { format!("{title} is not available where you are, so the next song plays.") } else { format!("{title} could not be played and was skipped.") };
         }
         true
     }
@@ -866,7 +884,7 @@ impl Owner {
     }
     fn fail(&mut self, error: String) {
         self.state.loading = false;
-        if self.skip_failed() {
+        if self.skip_failed(provider::gone(&error)) {
             return;
         }
         self.by_itself = false;
@@ -981,6 +999,11 @@ impl Owner {
                     p.pause()
                 }
                 self.state.playing = false;
+            }
+            Command::Renew => {
+                self.gone.store(true, std::sync::atomic::Ordering::Release);
+                self.mended = None;
+                self.mend();
             }
             Command::Toggle => self.command(if self.state.playing {
                 Command::Pause
@@ -1507,6 +1530,70 @@ mod tests {
         let _ = engine.levels();
     }
 
+    /// The song that was pressed is kept from the listener: the list goes on with the next.
+    /// Any other fault of a pressed song is said, and nothing is skipped.
+    #[test]
+    fn a_pressed_song_that_is_not_there_is_passed_over() {
+        let of = |n: usize| Track { id: format!("ytmusic:{n}"), title: format!("Song {n}"), source: provider::MUSIC.into(), ..Track::default() };
+        let queue = Queue { tracks: (0..3).map(of).collect(), current: Some(0), ..Queue::default() };
+        let mut owner = Owner::new(Settings::default(), Arc::new(queue), std::env::temp_dir().join("rillune-gone-cache"), Arc::new(Mutex::new(Levels::default())));
+        let gone = "YouTube will not play this here: This video is not available";
+        owner.fail("Nothing answered on the internet.".into());
+        assert_eq!((owner.state.queue.current, owner.state.status.as_str()), (Some(0), "Nothing answered on the internet."));
+        owner.state.status.clear();
+        owner.fail(gone.into());
+        assert_eq!(owner.state.queue.current, Some(1));
+        owner.fail(gone.into());
+        assert_eq!(owner.state.queue.current, Some(2));
+        // The last one: nothing follows, so the reason is what there is to say.
+        owner.fail(gone.into());
+        assert!(!owner.state.playing && !owner.state.loading);
+        assert_eq!((owner.state.queue.current, owner.state.status.as_str()), (Some(2), gone));
+    }
+    #[test]
+    #[ignore = "reaches youtube.com; RILLUNE_LONG names an hour-long video"]
+    fn live_a_long_mix_begins_soon() {
+        let id = std::env::var("RILLUNE_LONG").unwrap();
+        for quality in [crate::source::Quality::Low, crate::source::Quality::Medium, crate::source::Quality::High, crate::source::Quality::Max] {
+            let dir = std::env::temp_dir().join(format!("rillune-long-{}", std::process::id()));
+            std::fs::create_dir_all(&dir).unwrap();
+            let t = Track { id: format!("ytmusic:{id}"), source_id: id.clone(), title: "Long".into(), duration: 3600., source: provider::MUSIC.into(), location: provider::music_link(&id), ..Track::default() };
+            let began = Instant::now();
+            match provider::prepare(&Tools::discover("", ""), &t, &dir, false, quality, &|| false) {
+                Ok(r) => println!("{quality:?}: {:?}, growing {}, {} {} kbit/s, {}", began.elapsed(), r.progress.is_some(), r.track.codec, r.track.bitrate, r.mime),
+                Err(e) => println!("{quality:?}: {:?}: {e}", began.elapsed()),
+            }
+            std::fs::remove_dir_all(&dir).ok();
+        }
+    }
+    #[test]
+    #[ignore = "reaches youtube.com and needs a sound device; RILLUNE_BLOCKED names a video that is blocked here"]
+    fn live_a_blocked_song_is_passed_over() {
+        let found = crate::source::ytm::search("Kevin MacLeod", crate::source::Filter::Songs, &crate::work::Ticket::detached()).unwrap();
+        let id = std::env::var("RILLUNE_BLOCKED").unwrap();
+        let blocked = Track { id: format!("ytmusic:{id}"), source_id: id.clone(), title: "Not to be had anywhere at all".into(), artist: "Nobody".into(), source: provider::MUSIC.into(), location: provider::music_link(&id), ..Track::default() };
+        let dir = std::env::temp_dir().join(format!("rillune-blocked-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let engine = Engine::new(Settings { volume: 0., ..Settings::default() }, Queue::default(), dir.join("cache"));
+        engine.send(Command::Choose(vec![blocked, found.tracks[0].clone()], 0)).unwrap();
+        let began = Instant::now();
+        let mut said = String::new();
+        while began.elapsed().as_secs() < 60 {
+            std::thread::sleep(Duration::from_millis(50));
+            let s = engine.state();
+            if s.status != said {
+                said = s.status.clone();
+                println!("{:?}: {said}", began.elapsed());
+            }
+            if s.queue.current == Some(1) && s.playing && s.position > 1. {
+                println!("plays after {:?}", began.elapsed());
+                drop(engine);
+                std::fs::remove_dir_all(&dir).ok();
+                return;
+            }
+        }
+        panic!("it never went on: {:?}", engine.state().status);
+    }
     #[test]
     fn pause_on_an_empty_source_keeps_the_queue_position() {
         let queue = Queue {

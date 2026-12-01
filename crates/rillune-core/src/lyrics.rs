@@ -1,6 +1,9 @@
 pub mod parse;
 pub mod translate;
 
+/// How much of the lyrics that were found is kept.
+pub const BUDGET: u64 = 16 * 1024 * 1024;
+
 use crate::{model::Track, work::Ticket};
 use anyhow::Result;
 use std::{io::Read, path::Path, time::Duration};
@@ -689,7 +692,7 @@ pub fn fetch(track: &Track, cache: &Path, source: &str, ticket: &Ticket) -> Resu
     if !lyrics.lines.is_empty() || lyrics.instrumental {
         std::fs::write(&file, serde_json::to_vec(&lyrics)?)?
     }
-    crate::library::trim_artifacts(cache, &["json"], 16 * 1024 * 1024, &[]);
+    crate::library::trim_artifacts(cache, &["json"], BUDGET, &[]);
     Ok(lyrics)
 }
 

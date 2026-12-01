@@ -277,7 +277,7 @@ export component SearchPage inherits ScrollView {
     in property <bool> narrow;
     property <length> pad: narrow ? 16px : 28px;
     property <bool> wide: self.visible-width > 820px;
-    // All, the library, songs, artists, albums, playlists.
+    // All, the library, songs, SoundCloud, artists, albums, playlists.
     property <int> part;
     // How many songs stand over the artists and albums, once there are any.
     property <int> first: Lists.found-cards.length > 0 ? 6 : 1000;
@@ -335,16 +335,16 @@ export component SearchPage inherits ScrollView {
         if Lists.query != "": HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            for t[i] in ["All", "Your library", "Songs", "Artists", "Albums", "Playlists"]: Chip {
-                visible: i < 3 || Lists.found-cards.length > 0;
+            for t[i] in ["All", "Your library", "Songs", "SoundCloud", "Artists", "Albums", "Playlists"]: Chip {
+                visible: i < 4 || Lists.found-cards.length > 0;
                 text: t;
                 selected: root.part == i;
                 clicked => { root.part = i; }
             }
         }
-        if Lists.query != "" && root.part >= 3: VerticalLayout {
+        if Lists.query != "" && root.part >= 4: VerticalLayout {
             for s in Lists.found-cards: Rectangle {
-                property <bool> on: s.title == ["", "", "", "Artists", "Albums", "Playlists"][root.part];
+                property <bool> on: s.title == ["", "", "", "", "Artists", "Albums", "Playlists"][root.part];
                 property <int> columns: max(1, floor((root.visible-width - 2 * root.pad + 8px) / 216px));
                 visible: self.on;
                 height: self.on ? ceil(s.tiles.length / self.columns) * 280px : 0px;
@@ -357,7 +357,7 @@ export component SearchPage inherits ScrollView {
                 }
             }
         }
-        if Lists.query != "" && root.part < 3: VerticalLayout {
+        if Lists.query != "" && root.part < 4: VerticalLayout {
             spacing: 24px;
             if Lists.found-artists.length > 0 && root.part < 2: VerticalLayout {
                 spacing: 8px;
@@ -396,7 +396,7 @@ export component SearchPage inherits ScrollView {
                     color: Theme.muted;
                 }
             }
-            if root.part != 1: VerticalLayout {
+            if root.part != 1 && root.part != 3: VerticalLayout {
                 spacing: 0px;
                 HorizontalLayout {
                     spacing: 10px;
@@ -423,6 +423,35 @@ export component SearchPage inherits ScrollView {
                 }
                 if Lists.search-note != "": Text {
                     text: Lists.search-note;
+                    font-size: Type.small;
+                    color: Theme.muted;
+                    wrap: word-wrap;
+                }
+            }
+            if root.part == 3 || (root.part == 0 && Lists.source != "SoundCloud" && Lists.found-cloud.length > 0): VerticalLayout {
+                spacing: 0px;
+                Text {
+                    text: "From SoundCloud";
+                    font-size: Type.section;
+                    font-weight: 700;
+                    color: Theme.foreground;
+                    height: 40px;
+                    vertical-alignment: center;
+                }
+                if root.part == 3 && Lists.searching && Lists.found-cloud.length == 0: GhostRows { rows: 5; }
+                for song[i] in Lists.found-cloud: SongRow {
+                    visible: root.part == 3 || i < 4;
+                    height: self.visible ? max(52px, 64px * (0.8 + 0.2 * Theme.density)) : 0px;
+                    song: song;
+                    index: i;
+                    list: "found-cloud";
+                    wide: root.wide;
+                    play => { Lists.play("found-cloud", i); }
+                    like => { Lists.like("found-cloud", i); }
+                    more => { Lists.menu("found-cloud", i); }
+                }
+                if root.part == 3 && Lists.found-cloud.length == 0 && Lists.cloud-note != "": Text {
+                    text: Lists.cloud-note;
                     font-size: Type.small;
                     color: Theme.muted;
                     wrap: word-wrap;
@@ -839,7 +868,7 @@ export component CollectionPage inherits Rectangle {
                 Button { y: (parent.height - self.height) / 2; ghost: true; text: "Download"; clicked => { Lists.mix("download"); } }
                 if Lists.page-kind == "mix" && root.width > 820px: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Not for me"; clicked => { Lists.mix("refuse"); } }
             }
-            if Lists.page-kind == "artist" && Nav.page == Page.collection && Lists.chosen <= 1 && Lists.source == "YouTube Music": Button {
+            if Lists.page-kind == "artist" && Nav.page == Page.collection && Lists.chosen <= 1 && Lists.primary == "YouTube Music": Button {
                 y: (parent.height - self.height) / 2;
                 text: "Albums and everything else";
                 clicked => { Lists.everything(); }

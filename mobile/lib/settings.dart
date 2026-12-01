@@ -530,6 +530,7 @@ class _ServicesState extends State<ServicesScreen> {
             const Entry('Internet Archive', icon: 'audio', note: 'Concerts in FLAC: Search, Archive', end: SizedBox()),
             const Entry('On this phone', icon: 'phone', note: 'Your files, and what you downloaded', end: SizedBox()),
             flag('best_copy', 'Play the best copy', 'Your own file first, then your server, then the stream'),
+            flag('look_up', 'Fill in what files leave out', 'Artist, album and cover, from MusicBrainz'),
           ]),
           gap,
           Group([
@@ -691,7 +692,7 @@ class _StorageState extends State<StorageScreen> {
             const SizedBox(height: 8),
             Segments(shown.values.toList(), shown[format] ?? 'As it is', (v) => App.it.keep('download', {...o, 'format': shown.entries.firstWhere((e) => e.value == v).key})),
           ]),
-          small(context, 'What Rillune keeps to be quick'),
+          small(context, 'What Rillune keeps to be quick. It clears itself, the oldest first: songs at ${App.it.settings['cache_mib'] ?? 512} MB, covers at about 128 MB.'),
           Group([
             for (final u in used) Entry('${u['name']}', note: '${u['size']}', end: Choice('Clear', onTap: (u['bytes'] as num) == 0 ? null : () => clear('${u['name']}'), height: 38)),
             if (all > 0) Entry('Everything that can be cleared', note: 'Downloads and your library stay', end: Choice('Clear', onTap: () => clear(''), height: 38)),
@@ -741,7 +742,7 @@ class _AboutState extends State<AboutScreen> {
   }
 
   Future<void> fetch() async {
-    if (update!['file'] != true) return App.it.say(Platform.isIOS ? 'The store you have Rillune from brings the new version.' : 'Its package for phones is still being made. Try again in half an hour.');
+    if (update!['file'] != true) return App.it.say(Platform.isIOS ? 'AltStore brings the new version, or the latest release on GitHub.' : 'Its package for phones is still being made. Try again in half an hour.');
     setState(() => fetching = 0);
     again = Timer.periodic(const Duration(milliseconds: 400), (_) async {
       final so = await App.it.ask('update_progress');

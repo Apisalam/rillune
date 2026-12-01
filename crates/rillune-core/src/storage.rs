@@ -127,10 +127,81 @@ pub fn clear(data: &Path, kind: Option<Kind>, keep: &[String]) -> u64 {
     freed
 }
 
+/// Keep the limits, once at each start: while songs play they are kept anyway, but what a
+/// crash or an older version left behind has nobody to look after it.
+pub fn tidy(data: &Path, songs_mib: u64) {
+    let age = |p: &Path| std::fs::symlink_metadata(p).and_then(|m| m.modified()).ok().and_then(|t| t.elapsed().ok()).unwrap_or_default();
+    // A song that broke off on its way.
+    for (path, _) in files(data, Kind::Songs) {
+        if path.extension().is_none_or(|x| x != "audio") && age(&path) > Duration::from_secs(3600) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    // An update that was installed, or that nobody wanted for a week.
+    for (path, _) in files(data, Kind::Updates) {
+        if age(&path) > Duration::from_secs(7 * 24 * 3600) {
+            let _ = std::fs::remove_file(path);
+        }
+    }
+    crate::provider::trim_cache(&data.join("audio-cache"), songs_mib, &[]);
+    let own: Vec<PathBuf> = own_covers(data).into_iter().collect();
+    crate::library::trim_artifacts(&data.join("covers"), &["jpg", "png"], crate::library::COVER_BUDGET, &own);
+    crate::library::trim_artifacts(&data.join("covers-square"), &["jpg"], crate::library::COVER_BUDGET / 4, &[]);
+    crate::library::trim_artifacts(&data.join("lyrics"), &["json"], crate::lyrics::BUDGET, &[]);
+}
+
+/// What tells the listener that none of it grows for ever.
+pub fn limits(songs_mib: u64) -> String {
+    let mib = |b: u64| size(b);
+    format!(
+        "It clears itself, the oldest first: songs at {}, covers at about {}, lyrics at {}.",
+        mib(songs_mib.clamp(128, 4096) << 20),
+        mib(crate::library::COVER_BUDGET),
+        mib(crate::lyrics::BUDGET)
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::model::Track;
+
+    #[test]
+    fn what_is_kept_does_not_grow_for_ever() {
+        let data = std::env::temp_dir().join(format!("rillune-tidy-{}", std::process::id()));
+        for d in ["audio-cache", "covers", "covers-square", "update"] {
+            std::fs::create_dir_all(data.join(d)).unwrap();
+        }
+        let old = std::time::SystemTime::now() - Duration::from_secs(30 * 24 * 3600);
+        let put = |name: String, mib: u64, aged: bool| {
+            let p = data.join(name);
+            let f = std::fs::File::create(&p).unwrap();
+            f.set_len(mib << 20).unwrap();
+            if aged {
+                f.set_modified(old).unwrap();
+            }
+            p
+        };
+        let id = |n: &str| digest(n.as_bytes());
+        let first = put(format!("audio-cache/{}.audio", id("1")), 100, true);
+        let second = put(format!("audio-cache/{}.audio", id("2")), 100, false);
+        let broken = put(format!("audio-cache/{}.download.3", id("3")), 1, true);
+        let coming = put(format!("audio-cache/{}.download.4", id("4")), 1, false);
+        let cover = put(format!("covers/{}.jpg", id("5")), 100, true);
+        let newer = put(format!("covers/{}.jpg", id("6")), 100, false);
+        let square = put(format!("covers-square/{}.jpg", id("7")), 40, true);
+        let (done, fresh) = (put("update/Rillune-Setup-0.1.0.exe".into(), 1, true), put("update/Rillune-Setup-9.0.0.exe".into(), 1, false));
+        let mine = put("covers/mine.txt".into(), 200, true);
+        tidy(&data, 128);
+        for gone in [&first, &broken, &cover, &square, &done] {
+            assert!(!gone.exists(), "{gone:?}");
+        }
+        for kept in [&second, &coming, &newer, &fresh, &mine] {
+            assert!(kept.exists(), "{kept:?}");
+        }
+        std::fs::remove_dir_all(&data).unwrap();
+        assert!(limits(512).contains("songs at 512 MB"));
+    }
 
     #[test]
     fn only_what_can_be_had_again_is_cleared() {

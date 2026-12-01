@@ -1,0 +1,41 @@
+{
+  "name": "Rillune",
+  "identifier": "app.rillune.source",
+  "iconURL": "https://raw.githubusercontent.com/Apisalam/rillune/main/assets/hicolor/256x256/apps/rillune.png",
+  "website": "https://github.com/Apisalam/rillune",
+  "tintColor": "#5247d1",
+  "apps": [
+    {
+      "name": "Rillune",
+      "bundleIdentifier": "app.rillune.player",
+      "developerName": "Rillune",
+      "subtitle": "All your music in one place",
+      "localizedDescription": "A light music player. YouTube Music, SoundCloud, your own files, your music server and the Internet Archive in one place, with lyrics, mixes made every day and a sound lab. Free, open source, no account, no advertising.",
+      "iconURL": "https://raw.githubusercontent.com/Apisalam/rillune/main/assets/hicolor/256x256/apps/rillune.png",
+      "tintColor": "#5247d1",
+      "category": "entertainment",
+      "version": "0.4.0",
+      "versionDate": "2026-12-01",
+      "downloadURL": "https://github.com/Apisalam/rillune/releases/download/v0.4.0/Rillune-0.4.0.ipa",
+      "size": 17277475,
+      "minOSVersion": "15.0",
+      "versions": [
+        {
+          "version": "0.4.0",
+          "date": "2026-12-01",
+          "localizedDescription": "See the notes of 0.4.0.",
+          "downloadURL": "https://github.com/Apisalam/rillune/releases/download/v0.4.0/Rillune-0.4.0.ipa",
+          "size": 17277475,
+          "minOSVersion": "15.0"
+        }
+      ],
+      "appPermissions": {
+        "entitlements": [],
+        "privacy": {
+          "NSLocalNetworkUsageDescription": "Rillune looks for your televisions, speakers and music server."
+        }
+      }
+    }
+  ],
+  "news": []
+}

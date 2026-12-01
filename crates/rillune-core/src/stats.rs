@@ -58,7 +58,9 @@ fn open_log(path: &Path) -> rusqlite::Result<rusqlite::Connection> {
     connection.execute_batch(
         "PRAGMA journal_mode=WAL;
          CREATE TABLE IF NOT EXISTS plays(id TEXT NOT NULL, at INTEGER NOT NULL);
-         CREATE INDEX IF NOT EXISTS plays_at ON plays(at);",
+         CREATE INDEX IF NOT EXISTS plays_at ON plays(at);
+         CREATE TABLE IF NOT EXISTS listened(id TEXT NOT NULL, at INTEGER NOT NULL, seconds REAL NOT NULL);
+         CREATE INDEX IF NOT EXISTS listened_at ON listened(at);",
     )?;
     Ok(connection)
 }
@@ -74,6 +76,89 @@ pub fn log_play(path: &Path, id: &str, at: i64) {
             }
         }
         Err(error) => eprintln!("Rillune play log: {error}"),
+    }
+}
+
+/// How long a song was really heard, up to now.
+pub fn log_listened(path: &Path, id: &str, at: i64, seconds: f64) {
+    let written = open_log(path).and_then(|c| c.execute("INSERT INTO listened(id, at, seconds) VALUES(?1, ?2, ?3)", rusqlite::params![id, at, seconds]));
+    if let Err(error) = written {
+        eprintln!("Rillune play log: {error}");
+    }
+}
+
+/// Since when it is known how long songs were heard, and how long that was since `since`.
+pub fn listened(path: &Path, since: i64) -> (Option<i64>, f64) {
+    if !path.is_file() {
+        return (None, 0.);
+    }
+    let Ok(connection) = open_log(path) else { return (None, 0.) };
+    let start = connection.query_row("SELECT min(at - CAST(seconds AS INTEGER)) FROM listened", [], |r| r.get(0)).unwrap_or_default();
+    let seconds = connection.query_row("SELECT total(seconds) FROM listened WHERE at >= ?1", [since], |r| r.get(0)).unwrap_or_default();
+    (start, seconds)
+}
+
+/// Adds up how long each song is heard: by the clock, only while something sounds.
+pub struct Listening {
+    log: Option<PathBuf>,
+    id: String,
+    seconds: f64,
+    last: std::time::Instant,
+    sounded: bool,
+    writer: Option<Writer>,
+}
+type Writer = (std::sync::mpsc::Sender<(String, i64, f64)>, Option<std::thread::JoinHandle<()>>);
+impl Listening {
+    /// How much is kept in memory at most before it is written down.
+    const KEEP: f64 = 30.;
+
+    pub fn new(log: Option<PathBuf>) -> Self {
+        Self { log, id: String::new(), seconds: 0., last: std::time::Instant::now(), sounded: false, writer: None }
+    }
+    /// What plays at `now`, and whether it sounds.
+    pub fn look(&mut self, now: std::time::Instant, id: Option<&str>, sounds: bool) {
+        let passed = now.saturating_duration_since(self.last).as_secs_f64();
+        self.last = now;
+        // A computer that slept in between heard nothing.
+        if self.sounded && passed < 5. {
+            self.seconds += passed;
+        }
+        self.sounded = sounds;
+        let other = id.is_some_and(|id| id != self.id);
+        if other || !sounds || self.seconds >= Self::KEEP {
+            self.keep(false);
+        }
+        if other {
+            self.id = id.unwrap_or_default().to_owned();
+        }
+    }
+    /// Writes down what was heard. On a thread of its own, so that no disk holds up the
+    /// sound; the last time it is waited for.
+    pub fn keep(&mut self, last: bool) {
+        if let Some(log) = &self.log
+            && self.seconds > 0.
+            && !self.id.is_empty()
+        {
+            let log = log.clone();
+            let (to, _) = self.writer.get_or_insert_with(|| {
+                let (to, what) = std::sync::mpsc::channel::<(String, i64, f64)>();
+                let work = std::thread::Builder::new().name("rillune-listened".into()).spawn(move || {
+                    for (id, at, seconds) in what {
+                        log_listened(&log, &id, at, seconds);
+                    }
+                });
+                (to, work.ok())
+            });
+            let _ = to.send((self.id.clone(), crate::integrations::unix_now(), std::mem::take(&mut self.seconds)));
+        }
+        if last
+            && let Some((to, work)) = self.writer.take()
+        {
+            drop(to);
+            if let Some(work) = work {
+                let _ = work.join();
+            }
+        }
     }
 }
 
@@ -255,10 +340,15 @@ pub fn report(data: &Path, range: &str, now: i64) -> Report {
     Report {
         range: range.to_string(),
         plays: counts.values().sum(),
-        seconds: counts
-            .iter()
-            .map(|(id, n)| songs.get(id).map_or(0., |t| t.duration.max(0.)) * f64::from(*n))
-            .sum(),
+        seconds: {
+            // As long as it really sounded. Before that was written down, a play is taken
+            // for the whole song.
+            let (known, seconds) = listened(&log, reach.map_or(0, |r| now - r));
+            let counted = known.map(|from| logged_since(&log, from)).unwrap_or_default();
+            let before = |id: &String, n: u32| n.saturating_sub(counted.get(id).copied().unwrap_or(0));
+            let guessed: f64 = counts.iter().map(|(id, n)| songs.get(id).map_or(0., |t| t.duration.max(0.)) * f64::from(before(id, *n))).sum();
+            seconds + guessed
+        },
         distinct_songs: counts.len(),
         distinct_artists: artists.len(),
         songs: top(&counts, 50)
@@ -311,6 +401,33 @@ mod tests {
         assert_eq!(counts.get("logged"), Some(&2), "the log alone speaks once it exists");
     }
 
+    #[test]
+    fn only_what_sounds_is_counted() {
+        let path = std::env::temp_dir().join(format!("rillune-listened-{}.sqlite", std::process::id()));
+        let _ = std::fs::remove_file(&path);
+        let mut l = Listening::new(Some(path.clone()));
+        let t0 = std::time::Instant::now();
+        let at = |ms: u64| t0 + std::time::Duration::from_millis(ms);
+        l.last = t0;
+        l.look(at(0), Some("a"), true);
+        l.look(at(2000), Some("a"), true);
+        // paused for a while, and goes on
+        l.look(at(4000), Some("a"), false);
+        l.look(at(60_000), Some("a"), true);
+        l.look(at(61_000), Some("a"), true);
+        // the computer slept
+        l.look(at(400_000), Some("a"), true);
+        l.look(at(401_000), Some("b"), true);
+        l.look(at(404_000), Some("b"), true);
+        l.keep(true);
+        let (since, seconds) = listened(&path, 0);
+        assert!((seconds - 9.).abs() < 0.01, "{seconds}");
+        assert!(since.is_some());
+        assert_eq!(listened(&path, i64::MAX).1, 0.);
+        for end in ["", "-wal", "-shm"] {
+            let _ = std::fs::remove_file(format!("{}{end}", path.display()));
+        }
+    }
     #[test]
     fn the_log_writes_and_reads_back() {
         let dir = std::env::temp_dir().join(format!("rillune-plays-{}", std::process::id()));

@@ -150,6 +150,7 @@ struct App {
     jump_back: Rc<SongModel>,
     found_local: Rc<SongModel>,
     found_online: Rc<SongModel>,
+    found_cloud: Rc<SongModel>,
     /// The row that was clicked last, and when.
     pressed: Option<(String, usize, Instant)>,
     up_next: Rc<SongModel>,
@@ -168,11 +169,17 @@ struct App {
     lyric_worker: Worker<(Track, String)>,
     lyric_results: mpsc::Receiver<(u64, (String, Lyrics, String))>,
     seek: rillune_core::seek::Seek,
+    /// SoundCloud, asked beside the source that is searched first.
+    cloud: rillune_core::seek::Seek,
     search_pending: Option<(String, Instant)>,
+    /// The button beside the search field: the other source is searched, until Rillune ends.
+    swapped: bool,
     searching: bool,
     art: rillune_core::art::Art,
     /// Covers arrived for cards on the open page; it is refilled at the next tick.
     tiles_stale: bool,
+    /// How many songs were filled in when the pages were last made.
+    filled: u64,
     desk: desk::Desk,
     discord: Discord,
     discord_status: discord::Status,
@@ -234,14 +241,24 @@ impl App {
             "jump-back" => self.jump_back.clone(),
             "found-local" => self.found_local.clone(),
             "found-online" => self.found_online.clone(),
+            "found-cloud" => self.found_cloud.clone(),
             "up-next" => self.up_next.clone(),
             "ideas" => self.ideas.clone(),
             _ => self.songs.clone(),
         }
     }
 
-    fn every_model(&self) -> [&Rc<SongModel>; 6] {
-        [&self.songs, &self.jump_back, &self.found_local, &self.found_online, &self.up_next, &self.ideas]
+    /// The source the button beside the search field changes to.
+    fn other(&self) -> &'static str {
+        use rillune_core::source::soundcloud;
+        if self.settings.music_source == soundcloud::SOURCE { rillune_core::provider::MUSIC } else { soundcloud::SOURCE }
+    }
+    /// What is searched: the source that was set, or the other one while that is on.
+    fn searched(&self) -> String {
+        if self.swapped { self.other().into() } else { self.settings.music_source.clone() }
+    }
+    fn every_model(&self) -> [&Rc<SongModel>; 7] {
+        [&self.songs, &self.jump_back, &self.found_local, &self.found_online, &self.found_cloud, &self.up_next, &self.ideas]
     }
 
     fn tools(&self) -> Tools {
@@ -316,6 +333,7 @@ impl App {
     /// A song was played or skipped: the history keeps it, and so does this session.
     fn heard(&mut self, track: &Track, skipped: bool) {
         let _ = self.store.heard(track, skipped);
+        self.store.learn_length(&track.id, f64::from(self.engine.state().duration));
         if !skipped {
             let log = rillune_core::stats::log_path(&rillune_core::store::data_dir());
             rillune_core::stats::log_play(&log, &track.id, rillune_core::integrations::unix_now());
@@ -1129,7 +1147,9 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         } else {
             app.searching = true;
             ui.global::<Lists>().set_searching(true);
-            app.seek.ask(app.tools(), &query, &app.settings.music_source);
+            let source = app.searched();
+            app.seek.ask(app.tools(), &query, &source);
+            app.cloud.ask(app.tools(), &query, rillune_core::source::soundcloud::SOURCE);
         }
     }
     // The lyric line being sung.
@@ -1200,6 +1220,35 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
     devices::look(ui, app, &st);
     home::step(app);
     import::step(app);
+    while let Some(rillune_core::seek::Found { query, tracks: found, .. }) = app.cloud.next() {
+        let lists = ui.global::<Lists>();
+        if query != lists.get_query().as_str() {
+            continue;
+        }
+        let dir = app.data.join("covers");
+        let note = match &found {
+            Ok(tracks) if tracks.is_empty() => "Nothing found there.".to_owned(),
+            Ok(_) => String::new(),
+            Err(e) => provider::explain(e),
+        };
+        // Where SoundCloud has nothing, the other catalogue's answer is there already.
+        let tracks: Vec<Track> = found
+            .unwrap_or_default()
+            .into_iter()
+            .filter(|t| t.source == rillune_core::source::soundcloud::SOURCE)
+            .map(|mut t| {
+                if t.cover.is_none() {
+                    t.cover = rillune_core::library::kept_thumbnail(&t, &dir);
+                }
+                t
+            })
+            .collect();
+        lists.set_cloud_note(shared(if tracks.is_empty() && note.is_empty() { "Nothing found there." } else { &note }));
+        app.found_cloud.set(tracks);
+        app.found_cloud.set_playing(&app.last_track);
+        let shown = app.found_cloud.tracks();
+        app.want_art(shown.iter().take(16));
+    }
     while let Some(rillune_core::seek::Found { query, tracks: found, more }) = app.seek.next() {
         let lists = ui.global::<Lists>();
         if query != lists.get_query().as_str() {
@@ -1263,6 +1312,10 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
         if id == app.last_track {
             app.last_track.clear();
         }
+        app.tiles_stale = true;
+    }
+    if app.filled != rillune_core::musicbrainz::filled() {
+        app.filled = rillune_core::musicbrainz::filled();
         app.tiles_stale = true;
     }
     if app.tiles_stale && !app.art.busy() {
@@ -1337,6 +1390,8 @@ fn rest(ui: &AppWindow, app: &mut App) {
     app.covers.borrow_mut().shrink(if seen { 4 * 1024 * 1024 } else { 1024 * 1024 });
     if app.view.page != Page::Search {
         app.found_online.set(Vec::new());
+        app.found_cloud.set(Vec::new());
+        app.cloud.forget();
         app.found_local.set(Vec::new());
         app.seek.forget();
     }
@@ -1486,6 +1541,9 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     let ui = AppWindow::new()?;
     // What the start needed and nothing else does.
     slint::Timer::single_shot(Duration::from_secs(15), rillune_core::memory::give_back);
+    // What the files leave open is looked up once everything else has settled.
+    rillune_core::musicbrainz::allow();
+    slint::Timer::single_shot(Duration::from_secs(25), || rillune_core::musicbrainz::start(rillune_core::store::data_dir().join("library.sqlite")));
     ui.set_frameless(true);
     ui.global::<Nav>().set_apple(cfg!(target_os = "macos"));
     let held = Rc::new(RefCell::new(Covers::default()));
@@ -1521,6 +1579,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         jump_back: SongModel::new(held.clone(), covers::TILE),
         found_local: SongModel::new(held.clone(), covers::ROW),
         found_online: SongModel::new(held.clone(), covers::ROW),
+        found_cloud: SongModel::new(held.clone(), covers::ROW),
         pressed: None,
         up_next: SongModel::new(held.clone(), covers::ROW),
         ideas: SongModel::new(held.clone(), covers::ROW),
@@ -1536,9 +1595,12 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         lyric_worker,
         lyric_results,
         seek: rillune_core::seek::Seek::new(wake),
+        cloud: rillune_core::seek::Seek::new(wake),
         search_pending: None,
+        swapped: false,
         searching: false,
         art: rillune_core::art::Art::new(data.join("covers"), wake),
+        filled: 0,
         tiles_stale: false,
         desk: desk::Desk::new(&data, &settings),
         discord,
@@ -1588,6 +1650,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         lists.set_songs(ModelRc::from(a.songs.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_jump_back(ModelRc::from(a.jump_back.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_found_local(ModelRc::from(a.found_local.clone() as Rc<dyn Model<Data = Song>>));
+        lists.set_found_cloud(ModelRc::from(a.found_cloud.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_found_online(ModelRc::from(a.found_online.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_ideas(ModelRc::from(a.ideas.clone() as Rc<dyn Model<Data = Song>>));
         lists.set_up_next(ModelRc::from(a.up_next.clone() as Rc<dyn Model<Data = Song>>));
@@ -1993,9 +2056,34 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let mut app = a.borrow_mut();
         search_local(&ui, &mut app, text.as_str());
         slint::Timer::single_shot(SEARCH_SETTLE + Duration::from_millis(2), wake);
-        let source = app.settings.music_source.clone();
+        let source = app.searched();
         if !app.settings.offline {
             app.seek.warm(&source);
+        }
+    });
+    let a = app.clone();
+    let weak = ui.as_weak();
+    lists.on_swap_source(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        let query = {
+            let mut app = a.borrow_mut();
+            app.swapped = !app.swapped;
+            prefs::sources(&ui, &app);
+            let source = app.searched();
+            // What the other one found is not its answer.
+            app.found_online.set(Vec::new());
+            pages::clear(&ui, &mut app);
+            let lists = ui.global::<Lists>();
+            let query = lists.get_query().to_string();
+            search_local(&ui, &mut app, &query);
+            slint::Timer::single_shot(SEARCH_SETTLE + Duration::from_millis(2), wake);
+            if !app.settings.offline {
+                app.seek.warm(&source);
+            }
+            query
+        };
+        if !query.trim().is_empty() && ui.global::<Nav>().get_page() != Page::Search {
+            ui.global::<Nav>().invoke_navigate(Page::Search);
         }
     });
     let a = app.clone();
@@ -2216,6 +2304,8 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
     if query.is_empty() {
         app.found_local.set(Vec::new());
         app.found_online.set(Vec::new());
+        app.found_cloud.set(Vec::new());
+        app.cloud.cancel();
         pages::clear(ui, app);
         lists.set_found_artists(ModelRc::default());
         lists.set_search_note(SharedString::default());
@@ -2247,6 +2337,7 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
     app.found_local.set(here);
     app.found_local.set_playing(&app.last_track);
     lists.set_search_note(SharedString::default());
+    lists.set_cloud_note(SharedString::default());
     app.search_pending = Some((query.to_owned(), Instant::now()));
 }
 

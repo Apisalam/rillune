@@ -4,3 +4,7 @@
 OTHER_LDFLAGS=$(inherited) -force_load "$(SRCROOT)/engine/$(PLATFORM_NAME)/librillune_mobile.a" -Wl,-u,_rl_start -Wl,-u,_rl_call -Wl,-u,_rl_wait -Wl,-u,_rl_free -Wl,-export_dynamic -lc++ -framework AudioToolbox -framework AVFAudio -framework CoreAudio -framework CoreFoundation -framework Foundation -framework Security -framework SystemConfiguration
 STRIP_STYLE=non-global
 EXCLUDED_ARCHS[sdk=iphonesimulator*]=i386 x86_64
+
+// The simulator's car takes it without Apple's leave. On an iPhone only who has it may sign it:
+// then it goes into CODE_SIGN_ENTITLEMENTS for iphoneos as well.
+CODE_SIGN_ENTITLEMENTS[sdk=iphonesimulator*]=Runner/CarPlay.entitlements

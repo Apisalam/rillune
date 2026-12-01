@@ -1,21 +1,163 @@
 import AVFoundation
 import AVKit
+import CarPlay
 import Flutter
 import Network
 import UIKit
 
 @main
-@objc class AppDelegate: FlutterAppDelegate, FlutterImplicitEngineDelegate {
+@objc class AppDelegate: FlutterAppDelegate {
+  /// One for the phone's screen and the car's: either may be there without the other.
+  static let engine = FlutterEngine(name: "rillune", project: nil, allowHeadlessExecution: true)
+
   override func application(
     _ application: UIApplication,
     didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]?
   ) -> Bool {
+    AppDelegate.engine.run()
+    GeneratedPluginRegistrant.register(with: AppDelegate.engine)
+    Phone.shared.attach(AppDelegate.engine.binaryMessenger)
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 
-  func didInitializeImplicitFlutterEngine(_ engineBridge: FlutterImplicitEngineBridge) {
-    GeneratedPluginRegistrant.register(with: engineBridge.pluginRegistry)
-    Phone.shared.attach(engineBridge.applicationRegistrar.messenger())
+  /// Which screen is meant: Flutter knows only the phone's.
+  override func application(_ application: UIApplication, configurationForConnecting session: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
+    NSLog("Rillune: a screen connects, %@", session.role.rawValue)
+    let car = session.role == .carTemplateApplication
+    let screen = UISceneConfiguration(name: car ? "car" : "flutter", sessionRole: session.role)
+    screen.delegateClass = car ? CarSceneDelegate.self : SceneDelegate.self
+    if car { screen.sceneClass = CPTemplateApplicationScene.self }
+    return screen
+  }
+}
+
+/// What a car's screen shows: the four lists of the library, what is in them, and what plays.
+/// It is the same as with Android Auto, and comes from there (mobile/lib/car.dart).
+@objc(CarSceneDelegate)
+final class CarSceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, CPInterfaceControllerDelegate {
+  private var car: CPInterfaceController?
+
+  func templateApplicationScene(_ scene: CPTemplateApplicationScene, didConnect controller: CPInterfaceController) {
+    NSLog("Rillune: the car's screen is there")
+    car = controller
+    controller.delegate = self
+    let playing = CPNowPlayingTemplate.shared
+    playing.updateNowPlayingButtons([
+      CPNowPlayingShuffleButton { _ in Phone.shared.ask("do", "shuffle") { _ in } },
+      CPNowPlayingRepeatButton { _ in Phone.shared.ask("do", "repeat") { _ in } },
+    ])
+    let wait = CPListTemplate(title: "Rillune", sections: [])
+    wait.emptyViewTitleVariants = ["Rillune is starting"]
+    controller.setRootTemplate(wait, animated: false, completion: nil)
+    begin(40)
+  }
+
+  func templateApplicationScene(_ scene: CPTemplateApplicationScene, didDisconnectInterfaceController controller: CPInterfaceController) {
+    car = nil
+  }
+
+  /// The player may still be starting: it was the car that woke it.
+  private func begin(_ left: Int) {
+    Phone.shared.ask("car", "") { [weak self] answer in
+      guard let self = self, let car = self.car else { return }
+      let entries = Entry.read(answer)
+      if entries.isEmpty {
+        if left > 0 { DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { self.begin(left - 1) } }
+        return
+      }
+      let pictures = ["house.fill", "sparkles", "music.note.list", "iphone"]
+      let tabs = entries.prefix(CPTabBarTemplate.maximumTabCount).enumerated().map { i, e -> CPListTemplate in
+        let list = self.list(e)
+        list.tabTitle = e.title
+        list.tabImage = UIImage(systemName: i < pictures.count ? pictures[i] : "music.note")
+        return list
+      }
+      car.setRootTemplate(CPTabBarTemplate(templates: Array(tabs)), animated: true, completion: nil)
+      tabs.forEach(self.fill)
+    }
+  }
+
+  private func list(_ e: Entry) -> CPListTemplate {
+    let list = CPListTemplate(title: e.title, sections: [])
+    list.userInfo = e.id
+    list.emptyViewTitleVariants = ["Nothing here yet"]
+    return list
+  }
+
+  /// What is in a list, read anew whenever it comes up.
+  func templateWillAppear(_ template: CPTemplate, animated: Bool) {
+    if let list = template as? CPListTemplate, !list.sections.isEmpty { fill(list) }
+  }
+
+  private func fill(_ list: CPListTemplate) {
+    guard let id = list.userInfo as? String else { return }
+    Phone.shared.ask("car", id) { [weak self] answer in
+      guard let self = self else { return }
+      let entries = Entry.read(answer).prefix(CPListTemplate.maximumItemCount)
+      let items = entries.map { e -> CPListItem in
+        let item = CPListItem(text: e.title, detailText: e.note.isEmpty ? nil : e.note, image: UIImage(systemName: "music.note"), accessoryImage: nil, accessoryType: e.plays ? .none : .disclosureIndicator)
+        item.handler = { [weak self] _, done in
+          guard let self = self else { return done() }
+          e.plays ? self.play(e, done) : self.open(e, done)
+        }
+        Picture.load(e.art) { item.setImage($0) }
+        return item
+      }
+      list.updateSections([CPListSection(items: Array(items))])
+    }
+  }
+
+  private func open(_ e: Entry, _ done: @escaping () -> Void) {
+    let next = list(e)
+    fill(next)
+    car?.pushTemplate(next, animated: true) { _, _ in done() } ?? done()
+  }
+
+  private func play(_ e: Entry, _ done: @escaping () -> Void) {
+    Phone.shared.ask("car_play", e.id) { [weak self] answer in
+      done()
+      guard let car = self?.car else { return }
+      if let why = answer as? String, !why.isEmpty {
+        let ok = CPAlertAction(title: "OK", style: .default) { [weak car] _ in car?.dismissTemplate(animated: true, completion: nil) }
+        car.presentTemplate(CPAlertTemplate(titleVariants: [why], actions: [ok]), animated: true, completion: nil)
+      } else if car.topTemplate != CPNowPlayingTemplate.shared {
+        car.pushTemplate(CPNowPlayingTemplate.shared, animated: true, completion: nil)
+      }
+    }
+  }
+}
+
+/// A line on the car's screen.
+private struct Entry {
+  let id, title, note, art: String
+  let plays: Bool
+
+  static func read(_ answer: Any?) -> [Entry] {
+    ((answer as? [Any]) ?? []).compactMap { one in
+      guard let m = one as? [String: Any], let id = m["id"] as? String else { return nil }
+      return Entry(id: id, title: m["title"] as? String ?? "", note: m["note"] as? String ?? "", art: m["art"] as? String ?? "", plays: m["plays"] as? Bool ?? false)
+    }
+  }
+}
+
+/// Covers for the car, as small as it shows them.
+private enum Picture {
+  private static let kept = NSCache<NSString, UIImage>()
+
+  static func load(_ from: String, _ done: @escaping (UIImage) -> Void) {
+    if let image = kept.object(forKey: from as NSString) { return done(image) }
+    let small = { (data: Data?) in
+      guard let data = data, let image = UIImage(data: data) else { return }
+      let side = CPListItem.maximumImageSize
+      let made = UIGraphicsImageRenderer(size: side).image { _ in image.draw(in: CGRect(origin: .zero, size: side)) }
+      kept.setObject(made, forKey: from as NSString)
+      DispatchQueue.main.async { done(made) }
+    }
+    if from.hasPrefix("/") {
+      DispatchQueue.global(qos: .utility).async { small(FileManager.default.contents(atPath: from)) }
+    } else if from.hasPrefix("https://"), let url = URL(string: from) {
+      URLSession.shared.dataTask(with: url) { data, _, _ in small(data) }.resume()
+    }
   }
 }
 
@@ -48,6 +190,15 @@ final class Phone {
       }
     }
     network.start(queue: DispatchQueue(label: "app.rillune.network"))
+  }
+
+  /// Something the Dart side is asked for, answered on the main thread. Nothing, as long as
+  /// it has not started.
+  func ask(_ what: String, _ with: String, _ done: @escaping (Any?) -> Void) {
+    guard let channel = channel, started else { return done(nil) }
+    channel.invokeMethod(what, arguments: with) { answer in
+      done(answer is FlutterError || (answer as? NSObject) == FlutterMethodNotImplemented ? nil : answer)
+    }
   }
 
   private var page: UIViewController? {

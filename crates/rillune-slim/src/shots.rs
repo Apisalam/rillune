@@ -119,6 +119,21 @@ fn steps() -> Vec<Step> {
             all.push(("unrail", Box::new(|_| {})));
         }
         all.push(("search-cards", Box::new(|_| {})));
+        // The button beside the search field, there and back.
+        all.push(("unrail", Box::new(|ui| ui.global::<Lists>().invoke_swap_source())));
+        for _ in 0..3 {
+            all.push(("unrail", Box::new(|_| {})));
+        }
+        all.push(("search-cloud", Box::new(|_| {})));
+        all.push(("unrail", Box::new(|ui| ui.global::<Lists>().invoke_swap_source())));
+        for _ in 0..3 {
+            all.push(("unrail", Box::new(|_| {})));
+        }
+        all.push(("search-back", Box::new(|_| {})));
+        all.push(("search-rail", Box::new(|ui| ui.global::<Nav>().invoke_toggle_sidebar())));
+        all.push(("recent-rail", go(Page::Recent)));
+        all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_toggle_sidebar())));
+        all.push(("unrail", go(Page::Search)));
         all.push((
             "unrail",
             Box::new(|ui| {
@@ -307,10 +322,19 @@ fn steps() -> Vec<Step> {
         }
         all.push(("unrail", Box::new(|ui| ui.global::<Importing>().set_shown(false))));
         all.push(("queue", go(Page::Queue)));
-        all.push(("lyrics", go(Page::Lyrics)));
+        // Out of the whole screen and out of the mini player, Home is there as it was.
         all.push(("unrail", go(Page::Home)));
-        all.push(("mini", Box::new(|ui| ui.global::<Nav>().invoke_mini_player())));
-        all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_mini_player())));
+        all.push(("lyrics", go(Page::Lyrics)));
+        all.push(("home-after-lyrics", go(Page::Home)));
+        all.push((
+            "mini",
+            Box::new(|ui| {
+                ui.global::<Nav>().invoke_navigate(Page::Search);
+                ui.global::<Nav>().invoke_navigate(Page::Home);
+                ui.global::<Nav>().invoke_mini_player();
+            }),
+        ));
+        all.push(("home-after-mini", Box::new(|ui| ui.global::<Nav>().invoke_mini_player())));
         for (tab, name) in ["settings-look", "settings-sound", "settings-music", "settings-keys", "settings-about"].into_iter().enumerate() {
             all.push((
                 name,

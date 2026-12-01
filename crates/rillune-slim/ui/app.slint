@@ -31,7 +31,12 @@ export { Theme, Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCa
 component PageHost inherits Rectangle {
     property <bool> entered: true;
     property <Page> shown: Nav.page;
-    changed shown => { self.entered = false; Nav.arriving = Theme.rich && !Theme.reduced-motion; }
+    // The lyrics over the whole screen and the mini player take all of this away, and with it
+    // the timer that would end the arriving: whatever comes after them has arrived.
+    init => { Nav.arriving = false; }
+    changed shown => {
+        if (root.shown != Page.lyrics) { self.entered = false; Nav.arriving = Theme.rich && !Theme.reduced-motion; }
+    }
     // One tick after a page changes, let it in. The timer runs only for that tick.
     Timer {
         interval: 16ms;

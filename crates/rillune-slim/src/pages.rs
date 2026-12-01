@@ -104,7 +104,7 @@ pub(crate) fn everything(ui: &AppWindow, app: &mut App, name: &str) {
 
 /// Look for what is not a song, once the songs of a search are there.
 pub(crate) fn search(ui: &AppWindow, app: &mut App, query: &str) {
-    if app.found.query == query || app.settings.offline || app.settings.music_source != provider::MUSIC {
+    if app.found.query == query || app.settings.offline || app.searched() != provider::MUSIC {
         return;
     }
     app.found.query = query.to_owned();

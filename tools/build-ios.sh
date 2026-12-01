@@ -26,6 +26,7 @@ else
     out=build/ios/ipa-unsigned
     rm -rf "$out" && mkdir -p "$out/Payload"
     cp -R build/ios/iphoneos/Runner.app "$out/Payload/"
-    (cd "$out" && zip -qry Rillune.ipa Payload)
-    ls -l "$out/Rillune.ipa"
+    version=$(grep -m1 "^version:" pubspec.yaml | sed -E "s/version: ([0-9.]+).*/\1/")
+    (cd "$out" && zip -qry "Rillune-$version.ipa" Payload && shasum -a 256 "Rillune-$version.ipa" > "Rillune-$version.ipa.sha256")
+    ls -l "$out"
 fi

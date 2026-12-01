@@ -25,7 +25,7 @@ const GRIP: f64 = 6.;
 /// Before the first window: the software renderer, and the frame's leftovers.
 pub fn backend() -> Result<(), slint::PlatformError> {
     // The desktop knows its window by this, for the icon and the name.
-    let _ = slint::set_xdg_app_id("rillune");
+    let _ = slint::set_xdg_app_id(std::env::var("FLATPAK_ID").unwrap_or_else(|_| "rillune".into()));
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())

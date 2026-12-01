@@ -92,7 +92,7 @@ fn formats(app: &App) -> Vec<SaveFormat> {
         .iter()
         .map(|key| {
             let f = render::format(key);
-            let all: u64 = tracks.iter().map(|t| render::estimate(t, &Options { format: (*key).into(), sound: sounding(app), ..o.clone() })).sum();
+            let all = render::estimate_all(tracks, &Options { format: (*key).into(), sound: sounding(app), ..o.clone() });
             let note = match *key {
                 "same" => tracks.first().filter(|_| tracks.len() == 1).map_or_else(
                     || "Nothing changed".to_owned(),
@@ -101,7 +101,7 @@ fn formats(app: &App) -> Vec<SaveFormat> {
                 "flac" | "wav" if lossy => "Larger, not better: the source is lossy".into(),
                 _ => f.note.to_owned(),
             };
-            SaveFormat { key: shared(key), name: shared(if key.starts_with("mp3") { "MP3" } else { f.name }), note: shared(&note), size: shared(&size(all)), on: o.format == *key }
+            SaveFormat { key: shared(key), name: shared(if key.starts_with("mp3") { "MP3" } else { f.name }), note: shared(&note), size: shared(&if all > 0 { size(all) } else { String::new() }), on: o.format == *key }
         })
         .collect()
 }
@@ -152,10 +152,13 @@ fn fill(ui: &AppWindow, app: &App) {
     let stem = one.map_or_else(|| o.name.clone(), |t| render::file_stem(t, &o.name));
     g.set_name(shared(&stem));
     g.set_folder(shared(&rillune_core::download::folder_words(&folder(app))));
-    let all: u64 = s.tracks.iter().map(|t| render::estimate(t, &Options { sound: sounding(app), ..o.clone() })).sum();
+    let all = render::estimate_all(&s.tracks, &Options { sound: sounding(app), ..o.clone() });
     let saved = s.tracks.iter().filter(|t| render::may(t).is_ok()).count();
     g.set_estimate(shared(&match (saved, s.tracks.len()) {
         (0, _) => s.tracks.first().and_then(|t| render::may(t).err()).unwrap_or("There is nothing to save.").to_owned(),
+        (_, 1) if all == 0 => "How large is known once it is here.".to_owned(),
+        (a, b) if a < b && all == 0 => format!("{} cannot be saved.", plural(b - a, "song")),
+        (_, _) if all == 0 => "How large is known once they are here.".to_owned(),
         (a, b) if a < b => format!("About {}. {} cannot be saved.", size(all), plural(b - a, "song")),
         _ => format!("About {}", size(all)),
     }));
@@ -170,6 +173,15 @@ fn folder(app: &App) -> PathBuf {
 
 /// Make ready to save these songs, as the listener last saved one.
 fn begin(app: &mut App, tracks: Vec<Track>) {
+    // What a radio brought comes without its length; the library or the player may have it.
+    let st = app.engine.state();
+    let mut tracks = tracks;
+    for t in tracks.iter_mut().filter(|t| t.duration <= 0.) {
+        t.duration = match st.queue.current() {
+            Some(c) if c.id == t.id => f64::from(st.duration),
+            _ => app.store.get(&t.id).ok().flatten().map_or(0., |k| k.duration),
+        };
+    }
     app.saving.tracks = tracks;
     // A folder that was chosen on another computer, or that has gone, is not kept.
     if !rillune_core::download::still_there(&app.slim.save.folder) {

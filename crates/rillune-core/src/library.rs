@@ -89,6 +89,9 @@ pub fn scan(input: Scan, ticket: &Ticket) -> Result<(usize, usize, usize)> {
             Err(_) => failed += 1,
         }
     }
+    if !ticket.canceled() {
+        crate::musicbrainz::start(input.database);
+    }
     Ok((scanned, changed, failed))
 }
 /// Copy the picture carried inside an audio file into the cover cache so the
@@ -146,6 +149,7 @@ pub fn artwork_host(host: &str) -> bool {
             | "i3.sndcdn.com"
             | "i4.sndcdn.com"
             | "archive.org"
+            | "coverartarchive.org"
     )
 }
 
@@ -225,9 +229,9 @@ fn artwork_client() -> &'static reqwest::blocking::Client {
             .pool_idle_timeout(Duration::from_secs(60))
             .pool_max_idle_per_host(6)
             // The Internet Archive answers from whichever of its own machines has the
-            // picture. Nobody else is followed anywhere.
+            // picture, also for the Cover Art Archive. Nobody else is followed anywhere.
             .redirect(reqwest::redirect::Policy::custom(|next| {
-                let own = |u: &url::Url| u.scheme() == "https" && u.host_str().is_some_and(|h| h == "archive.org" || h.ends_with(".archive.org"));
+                let own = |u: &url::Url| u.scheme() == "https" && u.host_str().is_some_and(|h| h == "archive.org" || h == "coverartarchive.org" || h.ends_with(".archive.org"));
                 if next.previous().len() < 4 && own(next.url()) && next.previous().iter().all(own) { next.follow() } else { next.stop() }
             }))
             .build()

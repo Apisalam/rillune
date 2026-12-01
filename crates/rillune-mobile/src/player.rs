@@ -86,7 +86,12 @@ impl Inner {
         let _ = hold(&self.store).save_state("queue", &q);
     }
     fn heard(&self, track: &Track, skipped: bool) {
-        let _ = hold(&self.store).heard(track, skipped);
+        let seconds = f64::from(self.engine.state().duration);
+        {
+            let store = hold(&self.store);
+            let _ = store.heard(track, skipped);
+            store.learn_length(&track.id, seconds);
+        }
         if !skipped {
             stats::log_play(&stats::log_path(&self.data), &track.id, unix_now());
         }
@@ -142,6 +147,7 @@ impl Inner {
         let sleep = hold(&self.sleep);
         json!({
             "version": *hold(&self.version),
+            "filled": rillune_core::musicbrainz::filled(),
             "track": current,
             "position": st.position,
             "duration": if st.duration > 0. { f64::from(st.duration) } else { q.current().map_or(0., |t| t.duration) },
@@ -250,6 +256,7 @@ impl Player {
             "toggle" => done(p.engine.send(Command::Toggle)),
             "resume" => done(p.engine.send(Command::Play)),
             "pause" => done(p.engine.send(Command::Pause)),
+            "renew" => done(p.engine.send(Command::Renew)),
             "stop" => done(p.engine.send(Command::Stop)),
             "previous" => done(p.engine.send(Command::Previous)),
             "next" => {
@@ -836,6 +843,12 @@ mod tests {
         assert_eq!(call(json!({"do": "sleep", "to": "15"}))["ok"], true);
         assert!(!crate::wait(0)["sleep"].as_str().unwrap().is_empty());
         assert_eq!(call(json!({"do": "sleep", "to": "off"}))["ok"], false);
+
+        // What is pressed outside the app goes past it.
+        assert!(!crate::control("format", 0));
+        for (what, at) in [("pause", 0), ("play", 0), ("seek", 1500), ("seek", -5), ("pause", 0)] {
+            assert!(crate::control(what, at));
+        }
 
         let version = crate::wait(0)["version"].as_u64().unwrap();
         let waiting = std::thread::spawn(move || (std::time::Instant::now(), crate::wait(version)));

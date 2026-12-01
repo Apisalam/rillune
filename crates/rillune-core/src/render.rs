@@ -209,6 +209,15 @@ pub fn estimate(track: &Track, options: &Options) -> u64 {
     let kbps = if f.key == "same" { source_kbps(track) } else { f.kbps };
     (options.length(track.duration) * kbps * 125.) as u64
 }
+/// The same for several. What a service did not say the length of is taken to be as long as
+/// the others are; where none is known, nothing is.
+pub fn estimate_all(tracks: &[Track], options: &Options) -> u64 {
+    let known: Vec<u64> = tracks.iter().filter(|t| t.duration > 0.).map(|t| estimate(t, options)).collect();
+    match known.len() as u64 {
+        0 => 0,
+        n => known.iter().sum::<u64>() / n * tracks.len() as u64,
+    }
+}
 fn source_kbps(track: &Track) -> f64 {
     match track.bitrate {
         0 if lossless(track) => 940.,
@@ -761,6 +770,15 @@ mod tests {
         make(ffmpeg, song, &track(), &o, dir, &Extras { lyrics: "[00:01.00]Words".into(), ..Extras::default() }, &|| false, &mut |_| {})
     }
 
+    #[test]
+    fn a_length_that_is_not_known_is_not_none() {
+        let song = |duration| Track { duration, ..Track::default() };
+        let o = Options { format: "mp3-320".into(), ..Options::default() };
+        let one = estimate(&song(200.), &o);
+        assert!(one > 7_000_000);
+        assert_eq!(estimate_all(&[song(200.), song(0.), song(0.)], &o), one * 3);
+        assert_eq!(estimate_all(&[song(0.)], &o), 0);
+    }
     #[test]
     fn every_format_is_made_named_tagged_and_read_back() {
         let Some((ffmpeg, dir)) = bench("formats") else { return };

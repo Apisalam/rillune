@@ -103,6 +103,9 @@ class _PlaceState extends State<Place> {
           if ('${got['title']}'.isNotEmpty) name = '${got['title']}';
           sub = '${got['subtitle'] ?? ''}';
           detail = '${got['detail'] ?? ''}';
+          // What the service does not play here is left out, and its own count is not right then.
+          final gone = (got['gone'] as num? ?? 0).toInt();
+          if (gone > 0) detail = '${tracks!.isEmpty ? 'None' : plural(tracks!.length, 'song')}, $gone not available here';
           art = '${got['thumbnail'] ?? ''}';
           shelves = mapsOf(got['shelves']);
           isArtist = got['kind'] == 'Artist';

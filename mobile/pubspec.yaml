@@ -1,7 +1,7 @@
 name: rillune
 description: "Rillune, the music player, on a phone."
 publish_to: 'none'
-version: 0.3.4+9
+version: 0.4.0+11
 
 environment:
   sdk: ^3.14.0
@@ -15,6 +15,11 @@ dependencies:
   audio_session: ^0.2.2
   file_picker: ^10.3.0
   material_ui: ^1.1.0
+
+# Its own buttons reach the player directly, and it keeps listening (third_party/audio_service).
+dependency_overrides:
+  audio_service:
+    path: third_party/audio_service
 
 dev_dependencies:
   flutter_test:

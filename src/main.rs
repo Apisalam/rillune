@@ -40,7 +40,24 @@ fn open_without_a_driver() {
     }));
 }
 
+/// macOS takes what a program freed back only if the program was started that way, which the
+/// package asks for but not every way of opening it heeds. So it begins once more, as the same
+/// process, before anything is there that would have to be begun again.
+#[cfg(target_os = "macos")]
+fn thrifty() {
+    use std::os::unix::process::CommandExt;
+    const ASK: &str = "MallocSpaceEfficient";
+    if std::env::var_os(ASK).is_none()
+        && let Ok(me) = std::env::current_exe()
+    {
+        // It comes back only if it did not work, and then everything goes on as it is.
+        let _ = std::process::Command::new(me).args(std::env::args_os().skip(1)).env(ASK, "1").exec();
+    }
+}
+
 fn run() -> anyhow::Result<()> {
+    #[cfg(target_os = "macos")]
+    thrifty();
     let args: Vec<_> = std::env::args().skip(1).collect();
     // One command makes the player show up in the applications grid, which is the
     // difference between a downloaded binary and an installed app.

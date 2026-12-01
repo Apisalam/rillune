@@ -112,6 +112,8 @@ impl Lite {
         let mut queue: Queue = store.state("queue").unwrap_or_default();
         queue.tracks.truncate(5000);
         queue.current = queue.current.filter(|i| *i < queue.tracks.len());
+        rillune_core::musicbrainz::allow();
+        rillune_core::musicbrainz::start(data.join("library.sqlite"));
         let engine = Engine::new(settings.clone(), queue, data.join("audio-cache"));
         if !settings.offline {
             rillune_core::source::ytm::warm();

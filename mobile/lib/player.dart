@@ -204,7 +204,7 @@ class PlayerScreen extends StatefulWidget {
 class _PlayerState extends State<PlayerScreen> {
   final p = App.it.playing;
   late bool words = widget.words;
-  final covers = PageController();
+  PageController covers = PageController();
   List<Track> queue = const [];
   String order = '';
   bool mine = false;
@@ -250,6 +250,17 @@ class _PlayerState extends State<PlayerScreen> {
     }
   }
 
+  /// The words, or the covers: these begin with the song that is on, and not with the first.
+  void turn(bool to) => setState(() {
+        if (!to) {
+          final old = covers;
+          covers = PageController(initialPage: p.index < 0 ? 0 : p.index);
+          // What fades out still holds on to it.
+          Future<void>.delayed(const Duration(seconds: 2), old.dispose);
+        }
+        words = to;
+      });
+
   /// A cover that was swiped away is a song that was.
   void swiped(int i) {
     if (mine || i == p.index || queue.isEmpty) return;
@@ -281,7 +292,7 @@ class _PlayerState extends State<PlayerScreen> {
                     clipBehavior: Clip.none,
                     itemCount: queue.length,
                     onPageChanged: swiped,
-                    itemBuilder: (_, i) => Center(child: Press(onTap: () => setState(() => words = true), label: 'Cover. Press for the words.', child: _one(t, i == p.index ? (p.track?.art ?? '') : queue[i].art, s))),
+                    itemBuilder: (_, i) => Center(child: Press(onTap: () => turn(true), label: 'Cover. Press for the words.', child: _one(t, i == p.index ? (p.track?.art ?? '') : queue[i].art, s))),
                   ),
           ),
         ]),
@@ -294,9 +305,10 @@ class _PlayerState extends State<PlayerScreen> {
           final t = context.tone;
           return Column(mainAxisSize: MainAxisSize.min, spacing: 6, children: [
             Tide(levels: Now.it.outline, share: () => p.share, height: 54, live: p.playing && !p.loading, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), label: (v) => clock(v * p.duration)),
-            Row(children: [
+            Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 8, children: [
               Text(clock(p.position), style: t.t2.merge(t.digits)),
-              Expanded(child: Text(p.status.isNotEmpty && !p.playing ? p.status : '', textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
+              // Said in full: half a sentence helps nobody.
+              Expanded(child: Text(p.status.isNotEmpty && !p.playing ? p.status : '', textAlign: TextAlign.center, maxLines: 4, overflow: TextOverflow.ellipsis, style: t.t2)),
               Text(clock(p.duration), style: t.t2.merge(t.digits)),
             ]),
           ]);
@@ -331,7 +343,7 @@ class _PlayerState extends State<PlayerScreen> {
           Tap('devices', 'Play on', () => playOnSheet(context), size: 23),
         Tap('equalizer', 'Sound', () => soundSheet(context), size: 23),
         Tap('moon', p.sleep.isEmpty ? 'Sleep timer' : 'Sleep timer, ${p.sleep}', () => Navigator.of(context).push(page(const SleepScreen())), on: p.sleep.isNotEmpty),
-        Tap('lyrics', 'Lyrics', () => setState(() => words = !words), size: 23, on: words),
+        Tap('lyrics', 'Lyrics', () => turn(!words), size: 23, on: words),
         Tap('queue', 'Queue', () => queueSheet(context), size: 23),
       ]),
     );

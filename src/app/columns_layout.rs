@@ -156,6 +156,9 @@ pub(crate) struct LayoutState {
     boxes: Rc<RefCell<HashMap<Path, Bounds<Pixels>>>>,
     /// The bar being dragged: its split, and which way it runs.
     pulling: Option<(Path, bool)>,
+    /// How far the box was moved from its corner, and where it was last held.
+    moved: (f32, f32),
+    held_at: Option<gpui::Point<Pixels>>,
 }
 
 /// A panel on its way to another's place.
@@ -164,6 +167,24 @@ struct PanelDrag(Path, SharedString);
 impl Render for PanelDrag {
     fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
         div().px(px(12.)).py(px(5.)).rounded(px(6.)).bg(black().opacity(0.8)).text_color(white()).child(self.1.clone())
+    }
+}
+
+/// A kind of panel on its way from the box to a place in the layout.
+#[derive(Clone)]
+struct KindDrag(&'static str, SharedString);
+impl Render for KindDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().px(px(12.)).py(px(5.)).rounded(px(6.)).bg(black().opacity(0.8)).text_color(white()).child(self.1.clone())
+    }
+}
+
+/// The box itself, held by its title. It moves along, so nothing has to be drawn for it.
+#[derive(Clone)]
+struct BoxDrag;
+impl Render for BoxDrag {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div()
     }
 }
 
@@ -344,7 +365,7 @@ impl PlayerApp {
             _ => self.layout_next(cx),
         };
         let selected = editing && self.layout.selected == path;
-        let (pick, from, onto) = (path.clone(), path.clone(), path.clone());
+        let (pick, from, onto, into) = (path.clone(), path.clone(), path.clone(), path.clone());
         div()
             .relative()
             .size_full()
@@ -373,6 +394,12 @@ impl PlayerApp {
                             let (a, b) = (drag.0.clone(), onto.clone());
                             this.layout.selected = b.clone();
                             this.layout_change(|tree| tree.swap(&a, &b), cx);
+                        }))
+                        .drag_over::<KindDrag>(|d, _, _, _| d.border_color(white()))
+                        .on_drop(cx.listener(move |this, drag: &KindDrag, _, cx| {
+                            let (name, at) = (drag.0, into.clone());
+                            this.layout.selected = at.clone();
+                            this.layout_change(|tree| tree.set(&at, name), cx);
                         }))
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.layout.selected = pick.clone();
@@ -444,8 +471,9 @@ impl PlayerApp {
                     .items_center()
                     .gap(px(10.))
                     .rounded(px(8.))
-                    .cursor_pointer()
+                    .cursor_grab()
                     .bg(if on { p.select } else { p.raised })
+                    .on_drag(KindDrag(name, label.into()), |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .text_color(if on { p.select_fg } else { p.fg })
                     .hover(|k| k.bg(p.select).text_color(p.select_fg))
                     .child(icon(glyph).size(px(16.)))
@@ -482,10 +510,21 @@ impl PlayerApp {
         div()
             .id("layout-editor")
             .absolute()
-            .right(px(20.))
-            .bottom(px(44.))
+            .right(px(20. + self.layout.moved.0))
+            .bottom(px(44. + self.layout.moved.1))
             .w(px(348.))
             .occlude()
+            .on_drag_move(cx.listener(|this, e: &gpui::DragMoveEvent<BoxDrag>, window, cx| {
+                let now = e.event.position;
+                if let Some(last) = this.layout.held_at.replace(now) {
+                    let room = window.viewport_size();
+                    let (x, y) = this.layout.moved;
+                    let x = x - f32::from(now.x - last.x);
+                    let y = y - f32::from(now.y - last.y);
+                    this.layout.moved = (x.clamp(-18., (f32::from(room.width) - 380.).max(0.)), y.clamp(-40., (f32::from(room.height) - 160.).max(0.)));
+                    cx.notify();
+                }
+            }))
             .p(px(16.))
             .flex()
             .flex_col()
@@ -499,10 +538,14 @@ impl PlayerApp {
             .text_color(p.fg)
             .child(
                 div()
+                    .id("layout-hold")
+                    .cursor_grab()
+                    .on_mouse_down(MouseButton::Left, cx.listener(|this, e: &gpui::MouseDownEvent, _, _| this.layout.held_at = Some(e.position)))
+                    .on_drag(BoxDrag, |drag, _, _, cx| cx.new(|_| drag.clone()))
                     .flex()
                     .items_center()
                     .child(div().flex_1().text_size(px(15.)).font_weight(FontWeight::BOLD).child("Edit layout"))
-                    .child(div().text_color(p.muted).child("Drag a panel to swap it")),
+                    .child(div().text_color(p.muted).child("Drag a panel, or a card into one")),
             )
             .child(kinds)
             .child(

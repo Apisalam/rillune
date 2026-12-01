@@ -123,6 +123,7 @@ pub fn search(query: &str, filter: Filter, ticket: &Ticket) -> Result<Found> {
     }
     let answer = post("search", body, ticket)?;
     let mut found = parse::search(&answer);
+    found.tracks.retain(|t| !t.grey);
     // A songs search answers twenty at a time; one more page gives the list some
     // depth without making the first answer wait on the second.
     if filter == Filter::Songs
@@ -135,7 +136,7 @@ pub fn search(query: &str, filter: Filter, ticket: &Ticket) -> Result<Found> {
             found.tracks.iter().map(|t| t.id.clone()).collect();
         found
             .tracks
-            .extend(more.tracks.into_iter().filter(|t| !seen.contains(&t.id)));
+            .extend(more.tracks.into_iter().filter(|t| !t.grey && !seen.contains(&t.id)));
     }
     Ok(found)
 }
@@ -148,11 +149,13 @@ pub fn search_first(query: &str, filter: Filter, ticket: &Ticket) -> Result<(Vec
         body["params"] = json!(p.replace("%3D", "="));
     }
     let answer = post("search", body, ticket)?;
-    Ok((parse::search(&answer).tracks, parse::continuation(&answer)))
+    let mut tracks = parse::search(&answer).tracks;
+    tracks.retain(|t| !t.grey);
+    Ok((tracks, parse::continuation(&answer)))
 }
 /// The page after it.
 pub fn search_more(token: &str, ticket: &Ticket) -> Result<Vec<crate::model::Track>> {
-    continue_search(token, ticket).map(|f| f.tracks)
+    continue_search(token, ticket).map(|f| f.tracks.into_iter().filter(|t| !t.grey).collect())
 }
 
 fn continue_search(token: &str, ticket: &Ticket) -> Result<Found> {
@@ -227,7 +230,26 @@ pub fn moods(ticket: &Ticket) -> Result<Vec<Shelf>> {
 }
 
 /// An artist (`UC…`), a record (`MPRE…`) or a playlist (`VL…`).
+/// Without the songs that cannot be played where the listener is, and with their number:
+/// pressing one would only fail.
 pub fn page(id: &str, ticket: &Ticket) -> Result<Page> {
+    Ok(playable(whole(id, ticket)?))
+}
+
+fn playable(mut page: Page) -> Page {
+    let all = page.tracks.len();
+    page.tracks.retain(|t| !t.grey);
+    for shelf in &mut page.shelves {
+        shelf.cards.retain(|c| c.track.as_ref().is_none_or(|t| !t.grey));
+    }
+    page.shelves.retain(|s| !s.cards.is_empty());
+    page.gone = all - page.tracks.len();
+    page
+}
+
+/// A page with everything that is on it, for an import: a song that cannot be played here
+/// may be found elsewhere.
+pub fn whole(id: &str, ticket: &Ticket) -> Result<Page> {
     anyhow::ensure!(
         !id.is_empty()
             && id.len() <= 128

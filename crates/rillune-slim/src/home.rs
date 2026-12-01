@@ -514,8 +514,10 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
     lists.set_header_artist(shared(if record { &p.subtitle } else { "" }));
     lists.set_header_note(shared(if record { "" } else { &p.subtitle }));
     let year = p.detail.split(|c: char| !c.is_ascii_digit()).find(|w| w.len() == 4).map(|y| format!("{y}, ")).unwrap_or_default();
-    let length = format!("{}, {}", plural(p.tracks.len(), "song"), crate::minutes(&p.tracks));
+    let gone = if p.gone > 0 { format!(", {} not available here", p.gone) } else { String::new() };
+    let length = format!("{}, {}{gone}", plural(p.tracks.len(), "song"), crate::minutes(&p.tracks));
     lists.set_header_detail(shared(&match p.kind {
+        _ if p.tracks.is_empty() && p.gone > 0 => "None of its songs are available where you are.".into(),
         _ if p.tracks.is_empty() => p.detail.clone(),
         // How many listen to them, where the service says so: five songs are not all of them.
         Kind::Artist => p.detail.clone(),

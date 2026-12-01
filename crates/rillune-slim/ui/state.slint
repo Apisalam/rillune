@@ -351,6 +351,12 @@ export global Lists {
     in-out property <int> focus-search;
     in property <[Song]> found-local;
     in property <[Song]> found-online;
+    in property <[Song]> found-cloud;
+    // What is searched first as it is set, and what the button beside the search field changes to.
+    in property <string> primary: "YouTube Music";
+    in property <string> other: "SoundCloud";
+    callback swap-source();
+    in property <string> cloud-note;
     in property <[Tile]> found-artists;
     in property <bool> searching;
     in property <string> search-note;

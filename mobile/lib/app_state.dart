@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
+import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
 
@@ -136,11 +137,21 @@ class App extends ChangeNotifier {
   Future<void> start(String dir) async {
     await Core.it.start(dir);
     Core.it.states.listen(playing.take);
+    // Songs whose gaps were filled in meanwhile are shown as they are now.
+    var filled = 0;
+    Core.it.states.listen((s) {
+      final now = (s['filled'] as num? ?? 0).toInt();
+      if (now == filled) return;
+      filled = now;
+      changed();
+    });
     settings = (await ask('settings') as Map).cast<String, dynamic>();
     phone = (await ask('phone') as Map).cast<String, dynamic>();
     ready = true;
     await look();
     _phone.setMethodCallHandler((call) async {
+      if (call.method == 'car') return Car.it.told('${call.arguments}');
+      if (call.method == 'car_play') return Car.it.asked('${call.arguments}');
       if (call.method == 'network') await network('${call.arguments}');
       if (call.method == 'open') _asked('${call.arguments}');
       if (call.method == 'do') await _pressed('${call.arguments}');
@@ -161,6 +172,8 @@ class App extends ChangeNotifier {
         if (paused) act('pause');
       } else if (paused && e.type != AudioInterruptionType.unknown) {
         paused = false;
+        // An iPhone takes the sound away for a call, and the output with it.
+        if (Platform.isIOS) act('renew');
         act('resume');
       }
     });
@@ -249,7 +262,7 @@ class App extends ChangeNotifier {
     switch (what) {
       case 'toggle':
         await act(playing.playing ? 'pause' : 'resume');
-      case 'next' || 'previous':
+      case 'next' || 'previous' || 'shuffle' || 'repeat':
         await act(what);
       case 'like':
         if (t != null) await like(t);

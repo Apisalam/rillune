@@ -91,6 +91,9 @@ fn bundle_of(exe: &Path) -> Option<PathBuf> {
 }
 
 fn of_linux(exe: &Path, image: Option<PathBuf>, inside: Option<PathBuf>) -> Way {
+    if Path::new("/.flatpak-info").is_file() {
+        return Way::Never("This is the Flatpak: the new one is on the release page, and is installed over this one.");
+    }
     // Both are set for whatever an AppImage starts, so it has to be the one this came out of.
     if let (Some(image), Some(inside)) = (image, inside)
         && exe.starts_with(&inside)

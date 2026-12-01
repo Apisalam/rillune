@@ -1,4 +1,5 @@
 import 'dart:convert';
+import 'dart:io' show Platform;
 
 import 'package:audio_service/audio_service.dart';
 
@@ -27,7 +28,7 @@ class Car {
   }
 
   /// A cover as the car can ask for it: it reads nothing but this app's own door.
-  static Uri? art(String art) => art.startsWith('https://') || art.startsWith('/') ? Uri(scheme: 'content', host: 'app.rillune.player.art', path: '/cover', queryParameters: {'of': art}) : null;
+  static Uri? art(String art) => Platform.isIOS ? (art.startsWith('https://') ? Uri.tryParse(art) : art.startsWith('/') ? Uri.file(art) : null) : art.startsWith('https://') || art.startsWith('/') ? Uri(scheme: 'content', host: 'app.rillune.player.art', path: '/cover', queryParameters: {'of': art}) : null;
 
   MediaItem _list(String title, List<String> id, {String note = '', String cover = '', bool playable = false}) => MediaItem(id: _id(id), title: title, artist: note.isEmpty ? null : note, artUri: art(cover), playable: playable);
 
@@ -71,6 +72,22 @@ class Car {
       }
     } catch (_) {}
     return const [];
+  }
+
+  /// The same for CarPlay: what is under an entry, the four lists under nothing.
+  Future<List<Map<String, Object>>> told(String parent) async => [
+        for (final m in await children(parent.isEmpty ? AudioService.browsableRootId : parent))
+          {'id': m.id, 'title': m.title, 'note': m.artist ?? '', 'art': m.artUri == null ? '' : m.artUri!.isScheme('file') ? m.artUri!.toFilePath() : '${m.artUri}', 'plays': m.playable ?? false},
+      ];
+
+  /// Plays an entry for CarPlay. Empty, or why it does not.
+  Future<String> asked(String id) async {
+    try {
+      await play(id);
+      return '';
+    } catch (e) {
+      return '$e';
+    }
   }
 
   Future<List<Map>> _mixes() async => mapsOf(await App.it.ask('mixes', {'offset': _offset}));

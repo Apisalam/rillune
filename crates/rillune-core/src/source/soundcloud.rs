@@ -92,7 +92,7 @@ fn track(v: &Value) -> Option<Track> {
         .filter(|a| !a.trim().is_empty())
         .or_else(|| v["user"]["username"].as_str())
         .unwrap_or_default();
-    let (artist, title) = crate::provider::credit(v["title"].as_str()?.trim(), who.trim());
+    let (artist, title) = crate::provider::credit(crate::model::plain(v["title"].as_str()?).trim(), crate::model::plain(who).trim());
     let cover = v["artwork_url"].as_str().or_else(|| v["user"]["avatar_url"].as_str()).unwrap_or_default();
     Some(Track {
         id: format!("soundcloud:{id}"),

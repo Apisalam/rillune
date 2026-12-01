@@ -5,11 +5,13 @@
 library;
 
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
 import 'package:flutter/gestures.dart';
 import 'package:material_ui/material_ui.dart';
 import 'package:rillune/app_state.dart';
+import 'package:rillune/car.dart';
 import 'package:rillune/main.dart' as app;
 
 void say(String what) => stdout.writeln('LOOK $what');
@@ -114,6 +116,21 @@ Future<void> walk() async {
   await rest(2);
   await shot('5-player');
 
+  // An output that was taken away by a call is opened anew, and the song goes on.
+  await App.it.act('renew');
+  await playing('after renew');
+  // What a car is told, and what it plays.
+  for (final e in await Car.it.told('')) {
+    final under = await Car.it.told('${e['id']}');
+    say('car "${e['title']}" has ${under.length}: ${under.take(3).map((u) => '${u['title']}${u['plays'] == true ? '' : ' >'}').join(', ')}');
+  }
+  final first = (await Car.it.told(jsonEncode(const ['songs', 'local', '']))).where((e) => '${e['title']}' != 'Shuffle').firstOrNull;
+  if (first != null) {
+    say('car plays "${await Car.it.asked('${first['id']}')}"');
+    await playing('from the car');
+  }
+  say('car now');
+  await rest(100);
   say('done');
 }
 
