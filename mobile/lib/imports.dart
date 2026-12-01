@@ -79,7 +79,7 @@ class _ImportState extends State<ImportScreen> {
         padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
         child: Field(link, icon: 'link', hint: 'Link to a playlist', type: TextInputType.url, action: TextInputAction.go, onChanged: (_) => setState(() {}), onDone: (v) => v.trim().isEmpty ? null : read({'link': v.trim()}), end: Choice(link.text.trim().isEmpty ? 'Paste' : 'Look', on: true, height: 44, onTap: busy ? null : () => link.text.trim().isEmpty ? paste() : read({'link': link.text.trim()}))),
       )),
-      one(Padding(padding: const EdgeInsets.fromLTRB(22, 8, 22, 12), child: Text('Spotify, YouTube, Apple Music or Deezer. Only public links: nothing is signed in to.', style: t.t2))),
+      one(Padding(padding: const EdgeInsets.fromLTRB(22, 8, 22, 12), child: Text('Spotify, YouTube, SoundCloud, Apple Music or Deezer. Only public links: nothing is signed in to.', style: t.t2))),
       if (busy) one(Column(children: [const Waiting(), Text('Reading the list, and finding its songs', textAlign: TextAlign.center, style: t.t2)])),
       if (error.isNotEmpty) one(Nothing('That did not work', error, icon: 'alert', small: true)),
       if (!busy && list == null) ...[

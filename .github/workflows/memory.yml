@@ -1,0 +1,53 @@
+# How much memory the window takes on macOS and Linux. Runs when asked for.
+name: Memory
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [memory]
+
+permissions:
+  contents: read
+
+jobs:
+  memory:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libfreetype-dev libfontconfig-dev libvulkan-dev libdbus-1-dev \
+            xvfb openbox imagemagick sqlite3 pulseaudio
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: look
+      - run: cargo build --profile dist --locked
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: macOS
+        if: runner.os == 'macOS'
+        run: |
+          codesign --force --sign - --entitlements .github/look/debug.plist target/dist/rillune
+          bash .github/look/memory.sh "$PWD/look" "$PWD/target/dist/rillune"
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          Xvfb :9 -screen 0 3000x2000x24 & sleep 2; export DISPLAY=:9; openbox & sleep 2
+          bash .github/look/memory.sh "$PWD/look" "$PWD/target/dist/rillune"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory-${{ matrix.os }}
+          path: look

@@ -5,12 +5,15 @@ import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Player, Nav, Devices } from "state.slint";
 import { Bar, Cover, IconButton } from "widgets.slint";
+import { WindowButtons } from "popups.slint";
 
 export component MiniPlayer inherits Rectangle {
     background: Theme.background;
     if Theme.rich: Rectangle { background: @linear-gradient(120deg, Theme.wash 0%, Theme.background 75%); }
+    // Where there is room, the window's own buttons are always there.
+    property <bool> tall: root.height >= 140px;
     property <length> art: min(root.height - 36px, root.width * 0.34);
-    property <bool> here: drag.has-hover || prev.hot || play.hot || next.hot || open.hot || shut.hot;
+    property <bool> here: drag.has-hover || prev.hot || play.hot || next.hot || buttons.hot;
     drag := TouchArea {
         changed has-hover => { Nav.on-bar = self.has-hover; }
         double-clicked => { Nav.mini-player(); }
@@ -24,9 +27,9 @@ export component MiniPlayer inherits Rectangle {
     }
     VerticalLayout {
         x: root.art + 26px;
-        y: 10px;
+        y: root.tall ? 28px : 10px;
         width: root.width - root.art - 38px;
-        height: root.art + 4px;
+        height: root.tall ? root.art - 14px : root.art + 4px;
         alignment: center;
         spacing: 2px;
         Text { text: Player.title; font-size: clamp(root.height * 0.11, 14px, 24px); font-weight: 700; color: Theme.foreground; overflow: elide; }
@@ -41,8 +44,7 @@ export component MiniPlayer inherits Rectangle {
             IconButton { y: (parent.height - self.height) / 2; icon: Player.liked ? Icons.liked : Icons.like; active: Player.liked; pops: true; size: 34px; glyph: 18px; tint: Theme.muted; label: Player.liked ? "Remove from Liked Songs" : "Save to Liked Songs"; clicked => { Player.like-current(); } }
         }
     }
-    open := IconButton { x: root.width - 72px; y: 6px; opacity: root.here ? 1 : 0; icon: Icons.maximize; size: 30px; glyph: 15px; tint: Theme.muted; label: "Back to the window (P)"; clicked => { Nav.mini-player(); } }
-    shut := IconButton { x: root.width - 38px; y: 6px; opacity: root.here ? 1 : 0; icon: Icons.close; size: 30px; glyph: 15px; tint: Theme.muted; label: "Close"; clicked => { Nav.window("close"); } }
+    buttons := WindowButtons { x: root.width - self.width - 6px; y: 4px; width: 124px; height: 32px; opacity: root.tall || root.here ? 1 : 0; ink: Theme.muted; }
     Bar {
         x: 12px;
         y: root.height - 18px;

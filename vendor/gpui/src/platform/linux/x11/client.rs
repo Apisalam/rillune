@@ -1497,6 +1497,26 @@ impl LinuxClient for X11Client {
         };
 
         state.windows.insert(x_window, window_ref);
+        // That the window is there may be told while a reply is waited for. Nothing wakes the
+        // loop for what was read then, and the window stays empty until something else
+        // happens, so it is looked for until it has been told.
+        let mut left = 100;
+        state
+            .loop_handle
+            .insert_source(calloop::timer::Timer::immediate(), move |_, (), client| {
+                let (connection, drawn) = {
+                    let state = client.0.borrow();
+                    let drawn = state.windows.get(&x_window).is_none_or(|w| w.refresh_state.is_some());
+                    (state.xcb_connection.clone(), drawn)
+                };
+                left -= 1;
+                if drawn || left == 0 {
+                    return calloop::timer::TimeoutAction::Drop;
+                }
+                client.process_x11_events(&connection).log_err();
+                calloop::timer::TimeoutAction::ToDuration(Duration::from_millis(50))
+            })
+            .ok();
         Ok(Box::new(window))
     }
 

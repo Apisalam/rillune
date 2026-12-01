@@ -66,6 +66,8 @@ pub fn migrate_track(t: &mut Track) -> bool {
     }
     true
 }
+/// Whether this is a phone, where no helper program can be fetched and run.
+const PHONE: bool = cfg!(any(target_os = "android", target_os = "ios"));
 /// The yt-dlp search target for a source, and the label its results carry.
 /// `ytmsearch` is the same extractor pointed at the Music catalogue, which is
 /// songs rather than uploads, so a plain query returns recordings instead of
@@ -465,7 +467,7 @@ fn track(v: &Value, source: &str) -> Option<Track> {
 /// Girl (Kaytranada Edition)". The credit in the title wins over the account, so
 /// the artist rules of autoplay and the match against other services see the
 /// artist rather than the label.
-fn credit(title: &str, uploader: &str) -> (String, String) {
+pub(crate) fn credit(title: &str, uploader: &str) -> (String, String) {
     for separator in [" - ", " \u{2013} ", " \u{2014} "] {
         if let Some((who, what)) = title.split_once(separator) {
             let (who, what) = (who.trim(), what.trim());
@@ -507,6 +509,14 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
             Ok(_) => {}
             Err(_) if ticket.canceled() => anyhow::bail!("Canceled"),
             Err(_) => {}
+        }
+    }
+    // SoundCloud is read directly as well, and the helper is what is left where that fails.
+    if source == crate::source::soundcloud::SOURCE {
+        match crate::source::soundcloud::search(&query, ticket) {
+            Ok(found) if !found.is_empty() || PHONE => return Ok(found),
+            Err(e) if PHONE || ticket.canceled() => return Err(e),
+            _ => {}
         }
     }
     let (target, shelf) = search_target(source, &query);
@@ -585,7 +595,7 @@ pub fn playlist(tools: &Tools, link: &str, ticket: &Ticket) -> Result<Vec<Track>
     let source = match host {
         // A YouTube playlist link still imports; its songs play from YouTube Music.
         "youtube.com" | "www.youtube.com" | "music.youtube.com" => MUSIC,
-        "soundcloud.com" | "www.soundcloud.com" => "SoundCloud",
+        "soundcloud.com" | "www.soundcloud.com" | "m.soundcloud.com" | "on.soundcloud.com" => "SoundCloud",
         _ => anyhow::bail!(
             "Use a public Spotify, Deezer, Apple Music, YouTube or SoundCloud playlist link."
         ),
@@ -594,6 +604,13 @@ pub fn playlist(tools: &Tools, link: &str, ticket: &Ticket) -> Result<Vec<Track>
         url.scheme() == "https" && url.username().is_empty() && url.password().is_none(),
         "Use a secure playlist link"
     );
+    if source == crate::source::soundcloud::SOURCE {
+        match crate::source::soundcloud::playlist(&url, ticket) {
+            Ok(found) if !found.is_empty() => return Ok(found),
+            Err(e) if PHONE || ticket.canceled() => return Err(e),
+            _ => anyhow::ensure!(!PHONE, "That playlist has no songs SoundCloud gives to everybody."),
+        }
+    }
     let mut a = tools.yt_args(&[
         "--ignore-config",
         "--flat-playlist",
@@ -824,6 +841,21 @@ fn plain(t: &Track, s: &crate::source::Stream, file: &Path, canceled: &dyn Fn() 
 }
 
 
+/// A song that comes in pieces, which are joined. It plays once they are all here, a
+/// second or two later: how long it is, is not known before.
+fn joined(t: &Track, file: &Path, quality: crate::source::Quality, canceled: &dyn Fn() -> bool) -> Result<Ready> {
+    let p = crate::source::soundcloud::stream(t, quality, canceled)?;
+    let progress = crate::stream::fetch_segments(&p.urls, file);
+    if let Err(e) = progress.wait_for(u64::MAX, Duration::from_secs(180), canceled) {
+        if canceled() {
+            progress.abandon();
+        }
+        return Err(e);
+    }
+    let track = Track { codec: p.codec.into(), bitrate: p.bitrate, bit_depth: 0, ..t.clone() };
+    Ok(Ready { track, path: file.to_owned(), progress: None, mime: p.mime, stream: None })
+}
+
 /// A cached recording's codec, bitrate and rate, read from the file's own header
 /// when the song arrived without them (it was saved by an earlier session).
 /// A codec name a listener knows, from whatever a tool called it: yt-dlp says
@@ -970,12 +1002,19 @@ pub fn prepare(
             Ok(ready) => return Ok(ready),
             Err(e) if canceled() => return Err(e),
             // A phone has no other route, so what is wrong with this one is what there is to say.
-            Err(e) if cfg!(any(target_os = "android", target_os = "ios")) => return Err(e),
+            Err(e) if PHONE => return Err(e),
             // The service's own route failed; yt-dlp may still get through.
             Err(_) => {}
         }
     }
-    anyhow::ensure!(!cfg!(any(target_os = "android", target_os = "ios")), "This song can only be played on a computer.");
+    if t.source == crate::source::soundcloud::SOURCE {
+        match joined(t, &file, quality, canceled) {
+            Ok(ready) => return Ok(ready),
+            Err(e) if PHONE || canceled() => return Err(e),
+            Err(_) => {}
+        }
+    }
+    anyhow::ensure!(!PHONE, "This song can only be played on a computer.");
     // Each attempt writes its own temporary file, so a preload and a play
     // request for the same recording cannot end up fighting over one download.
     let template = cache.join(format!(
@@ -1383,7 +1422,11 @@ mod tests {
                     }
                 };
                 let took = began.elapsed().as_secs_f32();
-                match rodio::Decoder::try_from(std::fs::File::open(&ready.path).unwrap()) {
+                let path = match &ready.progress {
+                    Some(p) => p.wait_for(u64::MAX, Duration::from_secs(60), || false).map(|_| p.done_path.clone()).unwrap(),
+                    None => ready.path.clone(),
+                };
+                match rodio::Decoder::try_from(std::fs::File::open(&path).unwrap()) {
                     Ok(song) => {
                         let (rate, channels) = (song.sample_rate().get() as f64, song.channels().get() as f64);
                         let seconds = song.count() as f64 / rate / channels;

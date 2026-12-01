@@ -482,9 +482,9 @@ impl Owner {
             .with_data(reader)
             .with_seekable(true)
             .with_gapless(true);
-        if let Some(total) = progress.total() {
-            builder = builder.with_byte_len(total);
-        }
+        // The decoder wants to know where the end is before it begins.
+        let total = progress.total().context("how long it is, is not known yet")?;
+        builder = builder.with_byte_len(total);
         let mime = ready.mime.to_ascii_lowercase();
         if mime.contains("mp4") {
             builder = builder.with_hint("m4a").with_mime_type("audio/mp4");
@@ -493,8 +493,9 @@ impl Owner {
         } else if mime.contains("mpeg") {
             builder = builder.with_hint("mp3").with_mime_type("audio/mpeg");
         }
-        let decoder = builder
-            .build()
+        // A decoder that gives up in a panic must not take the player with it.
+        let decoder = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| builder.build()))
+            .map_err(|_| anyhow::anyhow!("The recording could not be read as it arrived."))?
             .map_err(|e| anyhow::anyhow!("The recording could not be read as it arrived: {e}"))?;
         Ok(Some(crate::stream::Buffered::new(
             decoder,
@@ -547,9 +548,10 @@ impl Owner {
             song.error = Some(s.error());
             Box::new(s.with_clock(song.clock.clone()))
         } else {
-            match Decoder::try_from(File::open(&path)?) {
-                Ok(decoder) => Box::new(decoder),
-                Err(_) => ffmpeg(&mut song, crate::pcm::Input::File(path.clone()))?,
+            let file = File::open(&path)?;
+            match std::panic::catch_unwind(|| Decoder::try_from(file)) {
+                Ok(Ok(decoder)) => Box::new(decoder),
+                _ => ffmpeg(&mut song, crate::pcm::Input::File(path.clone()))?,
             }
         };
         song.duration = decoder.total_duration().map(|d| d.as_secs_f32()).unwrap_or(track.duration as f32);
@@ -1403,6 +1405,27 @@ mod outputs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    #[ignore = "reaches soundcloud.com"]
+    fn live_soundcloud_songs_play_and_can_be_moved_in() {
+        let dir = std::env::temp_dir().join(format!("rillune-sca-{}", std::process::id()));
+        let found = crate::source::soundcloud::search("Kevin MacLeod", &crate::work::Ticket::detached()).unwrap();
+        for t in found.iter().take(6) {
+            let ready = provider::prepare(&Tools::discover("", ""), t, &dir, false, crate::source::Quality::Max, &|| false).unwrap();
+            let began = Instant::now();
+            assert!(Owner::streamed(&ready).is_err() || ready.progress.as_ref().is_none_or(|p| p.done()));
+            let path = match &ready.progress {
+                Some(p) => p.wait_for(u64::MAX, Duration::from_secs(60), || false).map(|_| p.done_path.clone()).unwrap(),
+                None => ready.path.clone(),
+            };
+            let mut song = Decoder::try_from(File::open(path).unwrap()).unwrap();
+            song.try_seek(Duration::from_secs_f64(t.duration - 10.)).unwrap();
+            let left = song.by_ref().count() as f64 / f64::from(song.sample_rate().get()) / f64::from(song.channels().get());
+            assert!((left - 10.).abs() < 1., "{left} s left of 10");
+            println!("{}: growing {}, {left:.2} s left, after {:?}", t.title, ready.progress.is_some(), began.elapsed());
+        }
+        std::fs::remove_dir_all(&dir).ok();
+    }
     /// One panic somewhere in a command handler must not stop the player from ever
     /// reading its own state again, which is exactly what a poisoned lock does.
     /// A song whose file has gone must be described as a song whose file has gone.

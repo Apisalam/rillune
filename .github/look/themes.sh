@@ -42,8 +42,11 @@ run window-light --slim '"color_mode":"Light"'
 click $((X + W - 10 - 20)) $((Y + 32)); sleep 3; if kill -0 "$pid" 2>/dev/null; then echo "close did not close" | tee -a "$out/said.txt"; else echo "close closes" | tee -a "$out/said.txt"; fi; over
 run window-plain --slim '"color_mode":"Dark"' ',"plain":true'; over
 run window-settings --slim '"color_mode":"Dark"'; if mac; then cliclick kd:cmd t:, ku:cmd; else xdotool key ctrl+comma; fi; sleep 2; shot window-settings; over
+key() { if mac; then case $1 in Escape) cliclick kp:esc;; *) cliclick "t:$1";; esac; else xdotool key "$1"; fi; sleep 3; }
+run window-mini --slim '"color_mode":"Dark"'; click $((X + W / 2)) $((Y + H - 120)); key p; shot window-mini; place; echo "mini: $X,$Y $W,$H" | tee -a "$out/said.txt"; click $((X + W - 72)) $((Y + 20)); shot window-from-mini; place; echo "from mini: $X,$Y $W,$H" | tee -a "$out/said.txt"; key f; sleep 3; shot window-full; key Escape; over
 run welcome --slim '"first_run":true'; over
 run classic --lite '"theme":"Classic"'; click $((X + 100)) $((Y + 100)); shot classic-touched; over
 run columns --full '"theme":"Columns","edition":"full"'; sleep 12; shot columns-later; click $((X + W / 2)) $((Y + H / 2)); shot columns-touched; click $((X + W - 60)) $((Y + 20)); shot columns-max; over
+run columns-mini --full '"theme":"Columns","edition":"full"'; click $((X + W / 2)) $((Y + H / 2)); key p; shot columns-mini; key p; click $((X + W / 2)) $((Y + H / 2)); key f; sleep 2; shot columns-full; key Escape; over
 if mac; then run columns-light --full '"theme":"Columns","edition":"full"'; over; fi
 cat "$out/said.txt"

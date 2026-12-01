@@ -284,8 +284,8 @@ export component AppWindow inherits Window {
         if Welcome.shown: WelcomeLayer { width: root.width; height: root.height; }
         Clipboard { }
         if Nav.mini: MiniPlayer { width: root.width; height: root.height; }
-        if root.frameless && Nav.page != Page.lyrics && !Nav.mini && !(root.height < 980px && (Nav.settings-shown || Saving.sheet || Sound.shown || Sleep.shown || Importing.shown)): WindowButtons {
-            ink: Nav.page == Page.lyrics ? white : Theme.muted;
+        if root.frameless && !Nav.mini: WindowButtons {
+            ink: Nav.page == Page.lyrics ? Player.ink : Theme.muted;
             x: root.width - self.width - 10px;
             y: 16px;
             width: 124px;

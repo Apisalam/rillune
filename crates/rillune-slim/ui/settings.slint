@@ -479,7 +479,8 @@ export component SettingsLayer inherits Rectangle {
     TouchArea { clicked => { Nav.show-settings(false); } }
     card := Sheet {
         width: min(1240px, root.width * 0.94);
-        height: min(900px, root.height * 0.94);
+        // The window's own buttons stay free.
+        height: min(900px, root.height - 112px);
         radius: 28px * Theme.corner;
         fill: Theme.low;
         rise: 18px;

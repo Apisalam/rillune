@@ -283,6 +283,33 @@ class _HomeState extends State<HomeScreen> {
           ],
       };
 
+  Future<void> pick() async {
+    await Navigator.of(context, rootNavigator: true).push(page(const WelcomeScreen(only: true)));
+    if (mounted) await load();
+  }
+
+  Widget _invite(Tone t) => Padding(
+        padding: const EdgeInsets.fromLTRB(16, 4, 16, 18),
+        child: Press(
+          onTap: pick,
+          label: 'Pick the artists you listen to',
+          child: Container(
+            padding: const EdgeInsets.all(18),
+            decoration: BoxDecoration(color: t.box, borderRadius: t.r(26), boxShadow: t.shadow(.6)),
+            child: Row(spacing: 16, children: [
+              const Moon(54, .3, craters: false),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 3, children: [
+                  Text('Whom do you listen to?', style: t.t1.copyWith(fontSize: 16)),
+                  Text('Pick a few artists, and mixes are made for you every day.', style: t.t2),
+                ]),
+              ),
+              Choice('Pick', on: true, onTap: pick, height: 40),
+            ]),
+          ),
+        ),
+      );
+
   @override
   Widget build(BuildContext context) {
     final t = context.tone, hour = DateTime.now().hour;
@@ -307,6 +334,8 @@ class _HomeState extends State<HomeScreen> {
               await load();
             }, child: Padding(padding: const EdgeInsets.all(6), child: Text('Go online', style: t.t1.copyWith(fontSize: 13.5, color: t.lit))))]),
           )),
+        // Nothing to go by yet: this is where they say whom they listen to.
+        if (ready && !empty && !making && jump.isEmpty && mixes.isEmpty && artists.isEmpty && chip != 'Songs' && chip != 'Albums') one(_invite(t)),
         for (final (i, p) in parts.indexed) one(Arrive(i, child: Padding(padding: EdgeInsets.only(top: i == 0 ? 0 : 18), child: p))),
         if (!ready && jump.isEmpty && mixes.isEmpty)
           one(Padding(
@@ -322,7 +351,7 @@ class _HomeState extends State<HomeScreen> {
         else if (empty && failed.isNotEmpty)
           one(Failed(failed, load))
         else if (empty)
-          one(Nothing('Your mixes start with the first song', 'Pick the artists you listen to, or play something, and this page is yours.', moon: .12, action: 'Pick artists', onTap: () => Navigator.of(context, rootNavigator: true).push(page(const WelcomeScreen(only: true))))),
+          one(Nothing('Your mixes start with the first song', 'Pick the artists you listen to, or play something, and this page is yours.', moon: .12, action: 'Pick artists', onTap: pick)),
       ],
     );
   }

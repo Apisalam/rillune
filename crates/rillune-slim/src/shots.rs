@@ -309,6 +309,8 @@ fn steps() -> Vec<Step> {
         all.push(("queue", go(Page::Queue)));
         all.push(("lyrics", go(Page::Lyrics)));
         all.push(("unrail", go(Page::Home)));
+        all.push(("mini", Box::new(|ui| ui.global::<Nav>().invoke_mini_player())));
+        all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_mini_player())));
         for (tab, name) in ["settings-look", "settings-sound", "settings-music", "settings-keys", "settings-about"].into_iter().enumerate() {
             all.push((
                 name,
@@ -361,9 +363,9 @@ fn steps() -> Vec<Step> {
 /// from outside.
 pub fn soak(ui: &AppWindow) -> Option<slint::Timer> {
     let hours: f64 = std::env::var("RILLUNE_SLIM_SOAK").ok()?.parse().ok()?;
-    const SONGS: u64 = 1000;
     const WORDS: [&str; 12] = ["love", "night", "blue", "run", "gold", "rain", "home", "fire", "dance", "summer", "ghost", "river"];
-    let every = Duration::from_secs_f64((hours * 3600. / SONGS as f64).max(0.5));
+    let songs: u64 = std::env::var("RILLUNE_SLIM_SONGS").ok().and_then(|s| s.parse().ok()).unwrap_or(1000);
+    let every = Duration::from_secs_f64((hours * 3600. / songs as f64).max(0.5));
     let n = Rc::new(Cell::new(0u64));
     let weak = ui.as_weak();
     let timer = slint::Timer::default();
@@ -371,7 +373,7 @@ pub fn soak(ui: &AppWindow) -> Option<slint::Timer> {
         let Some(ui) = weak.upgrade() else { return };
         let i = n.get();
         n.set(i + 1);
-        if i >= SONGS * 2 {
+        if i >= songs * 2 {
             return;
         }
         let (nav, lists) = (ui.global::<Nav>(), ui.global::<Lists>());
@@ -485,6 +487,13 @@ pub fn monkey(ui: &AppWindow) -> Option<slint::Timer> {
     Some(timer)
 }
 
+/// How large a window is asked for while it is measured or photographed.
+pub fn size() -> Option<(f32, f32)> {
+    let text = std::env::var("RILLUNE_SLIM_SIZE").ok()?;
+    let (w, h) = text.split_once('x')?;
+    Some((w.parse().ok()?, h.parse().ok()?))
+}
+
 fn save(ui: &AppWindow, path: &std::path::Path) {
     match ui.window().take_snapshot() {
         Ok(shot) => {
@@ -501,8 +510,7 @@ fn save(ui: &AppWindow, path: &std::path::Path) {
 /// Start the tour. The returned timer runs it; keep it alive until the window closes.
 pub fn tour(ui: &AppWindow, dir: PathBuf) -> slint::Timer {
     let _ = std::fs::create_dir_all(&dir);
-    let size = std::env::var("RILLUNE_SLIM_SIZE").ok().and_then(|s| s.split_once('x').and_then(|(w, h)| Some((w.parse().ok()?, h.parse().ok()?))));
-    let (w, h): (f32, f32) = size.unwrap_or((1440., 900.));
+    let (w, h) = size().unwrap_or((1440., 900.));
     ui.window().set_size(slint::LogicalSize::new(w, h));
     let steps = steps();
     let index = Rc::new(Cell::new(0usize));

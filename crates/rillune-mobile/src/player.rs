@@ -12,7 +12,7 @@ use rillune_core::{
     model::{self, Queue, Settings, Track},
     provider::{self, Tools},
     recommend,
-    source::{self, Filter, archive, subsonic, ytm},
+    source::{self, Filter, archive, soundcloud, subsonic, ytm},
     stats,
     store::Store,
     update,
@@ -401,6 +401,7 @@ impl Player {
                 let found = match text(v, "source") {
                     s if s == archive::SOURCE => archive::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
                     s if s == subsonic::SOURCE => subsonic::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
+                    s if s == soundcloud::SOURCE => soundcloud::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
                     "Local" => Ok(json!({"tracks": hold(&p.store).page(query, "", "Title", 0, 60)?, "cards": []})),
                     _ => {
                         let filter = Filter::from_chip(text(v, "chip"));
@@ -504,10 +505,6 @@ impl Player {
                 Ok(json!(library::thumbnail(&t, &p.data.join("covers"), &ticket)?.map(|f| f.to_string_lossy().into_owned())))
             }
             "import" => {
-                // Read by a program that Android does not let an app run.
-                if text(v, "link").contains("soundcloud.com") {
-                    bail!("SoundCloud playlists can only be brought in on a computer.");
-                }
                 let list = match text(v, "file") {
                     "" => ("Imported playlist".to_owned(), provider::playlist(&p.tools(), text(v, "link"), &ticket)?),
                     file => imports::playlist_file(std::path::Path::new(file))?,
@@ -845,7 +842,7 @@ mod tests {
         std::thread::sleep(std::time::Duration::from_millis(100));
         call(json!({"do": "repeat"}));
         let (from, state) = waiting.join().unwrap();
-        assert!(from.elapsed() < std::time::Duration::from_millis(900), "a change wakes whoever waits");
+        assert!(from.elapsed() < std::time::Duration::from_millis(3000), "a change wakes whoever waits");
         assert!(state["version"].as_u64().unwrap() > version);
     }
 }

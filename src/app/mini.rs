@@ -1,6 +1,56 @@
 use super::*;
 
 impl PlayerApp {
+    /// The window's own three buttons, for what covers the bar they are in otherwise: the
+    /// mini player and the lyrics over the whole screen.
+    pub(super) fn caption(&self, ink: Hsla, cx: &mut Context<Self>) -> Div {
+        let one = |id: &'static str, glyph: &'static str, label: &'static str| {
+            let over: Hsla = if glyph == "close" { rgb(0xc42b2b).into() } else { ink.opacity(0.1) };
+            div()
+                .id(id)
+                .w(px(40.))
+                .h(px(32.))
+                .flex()
+                .items_center()
+                .justify_center()
+                .rounded(px(8.))
+                .cursor_pointer()
+                .hover(move |b| b.bg(over))
+                .tooltip(move |window, cx| gpui_component::tooltip::Tooltip::new(label).build(window, cx))
+                .child(icon(glyph).size(px(14.)).text_color(ink))
+        };
+        div()
+            .absolute()
+            .flex()
+            .gap(px(2.))
+            .child(one("caption-min", "minimize", "Minimize").on_click(cx.listener(|this, _, window, cx| {
+                this.minimise_requests += 1;
+                if !cfg!(target_os = "macos") || !window.is_fullscreen() {
+                    return window.minimize_window();
+                }
+                // A Mac does not put a window away that has the screen to itself.
+                this.leave_karaoke(window);
+                cx.spawn_in(window, async move |_, cx| {
+                    cx.background_executor().timer(Duration::from_millis(900)).await;
+                    let _ = cx.update(|window, _| window.minimize_window());
+                })
+                .detach();
+                cx.notify();
+            })))
+            .child(one("caption-max", "maximize", "Back to the window").on_click(cx.listener(|this, _, window, cx| {
+                if this.mini {
+                    this.key_mini(window, cx);
+                } else {
+                    this.leave_karaoke(window);
+                }
+                cx.notify();
+            })))
+            .child(one("caption-close", "close", "Close").on_click(cx.listener(|this, _, window, cx| {
+                if this.close_requested(window, cx) {
+                    cx.quit();
+                }
+            })))
+    }
     /// Riff's mini player: the same window shrunk to a card that hides the rail,
     /// the library, the now playing panel and the header, and keeps only the
     /// artwork, the record, three controls and the scrubber. Everything in it is
@@ -228,7 +278,7 @@ impl PlayerApp {
                     .id("mini-lyrics")
                     .absolute()
                     .top(px(6.))
-                    .right(px(crate::theme::MINI_COVER_MARGIN))
+                    .right(px(crate::theme::MINI_COVER_MARGIN + 128.))
                     .size(px(button_size))
                     .flex()
                     .items_center()
@@ -263,6 +313,7 @@ impl PlayerApp {
                         },
                     )),
             )
+            .child(self.caption(self.foreground().opacity(0.8), cx).top(px(4.)).right(px(6.)))
             .into_any_element()
     }
 }

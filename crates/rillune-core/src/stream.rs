@@ -204,6 +204,33 @@ pub fn fetch_segments(urls: &[String], path: &Path) -> Arc<Progress> {
     progress
 }
 
+/// How many segments are asked for at a time.
+const AT_ONCE: usize = 4;
+
+/// One segment, or nothing if it may be missing and is.
+fn piece(url: &str, may_miss: bool, progress: &Progress) -> Result<Option<Vec<u8>>> {
+    let mut attempt = 0;
+    loop {
+        anyhow::ensure!(!progress.abandoned.load(Ordering::Acquire), "Canceled");
+        match http::media().get(url).send() {
+            Ok(r) if r.status().is_success() => match http::body(r, MAX_BYTES as usize) {
+                Ok(bytes) => return Ok(Some(bytes)),
+                Err(e) if attempt >= 3 => return Err(e),
+                Err(_) => {}
+            },
+            Ok(r) if r.status().as_u16() == 404 && may_miss => return Ok(None),
+            Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 410) => {
+                anyhow::bail!("The address of this recording expired. Play it again.")
+            }
+            Ok(r) if attempt >= 3 => anyhow::bail!("The music service stopped answering ({}).", r.status().as_u16()),
+            Err(e) if attempt >= 3 => anyhow::bail!(http::explain(&e)),
+            _ => {}
+        }
+        attempt += 1;
+        std::thread::sleep(Duration::from_millis(300 * attempt));
+    }
+}
+
 fn download_segments(urls: &[String], progress: &Progress) -> Result<()> {
     anyhow::ensure!(!urls.is_empty(), "No audio was offered");
     if let Some(dir) = progress.part.parent() {
@@ -211,42 +238,24 @@ fn download_segments(urls: &[String], progress: &Progress) -> Result<()> {
     }
     let mut file = File::create(&progress.part)?;
     let mut offset = 0u64;
-    let mut buffer = vec![0u8; 64 * 1024];
-    for (index, url) in urls.iter().enumerate() {
-        let mut attempt = 0;
-        let response = loop {
-            if progress.abandoned.load(Ordering::Acquire) {
-                anyhow::bail!("Canceled");
-            }
-            match http::media().get(url).send() {
-                Ok(r) if r.status().is_success() => break Some(r),
-                // A timeline that counts one segment more than the server holds is
-                // common; the last missing segment ends the song rather than failing it.
-                Ok(r) if r.status().as_u16() == 404 && index + 1 == urls.len() && index > 1 => break None,
-                Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 410) => {
-                    anyhow::bail!("The address of this recording expired. Play it again.")
-                }
-                Ok(r) if attempt >= 3 => {
-                    anyhow::bail!("The music service stopped answering ({}).", r.status().as_u16())
-                }
-                Err(e) if attempt >= 3 => anyhow::bail!(http::explain(&e)),
-                _ => {
-                    attempt += 1;
-                    std::thread::sleep(Duration::from_millis(300 * attempt));
-                }
-            }
-        };
-        let Some(mut body) = response else { break };
-        loop {
-            if progress.abandoned.load(Ordering::Acquire) {
-                anyhow::bail!("Canceled");
-            }
-            let n = body.read(&mut buffer)?;
-            if n == 0 {
-                break;
-            }
-            file.write_all(&buffer[..n])?;
-            offset += n as u64;
+    for (first, some) in urls.chunks(AT_ONCE).enumerate() {
+        let pieces: Vec<Result<Option<Vec<u8>>>> = std::thread::scope(|scope| {
+            let jobs: Vec<_> = some
+                .iter()
+                .enumerate()
+                .map(|(i, url)| {
+                    let index = first * AT_ONCE + i;
+                    // A timeline that counts one segment more than the server holds is
+                    // common; the last missing segment ends the song rather than failing it.
+                    scope.spawn(move || piece(url, index > 1 && index + 1 == urls.len(), progress))
+                })
+                .collect();
+            jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The download broke off.")))).collect()
+        });
+        for bytes in pieces {
+            let Some(bytes) = bytes? else { break };
+            file.write_all(&bytes)?;
+            offset += bytes.len() as u64;
             anyhow::ensure!(offset <= MAX_BYTES, "This recording is larger than Rillune will keep.");
             progress.update(|i| i.written = offset);
         }

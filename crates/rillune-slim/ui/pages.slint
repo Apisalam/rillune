@@ -1505,8 +1505,9 @@ export component LyricsPage inherits Rectangle {
     }
     if root.customise: TouchArea { clicked => { root.customise = false; } }
     if root.customise: WordsCard { x: (root.width - self.width) / 2; y: 64px; }
-    // Translate, the setting of the words, and the way out: 52 pixels apart.
-    if Player.lines.length > 0: LyricsButton { x: root.width - 28px - 44px - 104px; y: 28px; icon: Icons.translate; round: true; on: Player.translated; label: "Translate the lyrics"; clicked => { Player.translate(); } }
-    LyricsButton { x: root.width - 28px - 44px - 52px; y: 28px; icon: Icons.settings; round: true; label: "How the words are set"; clicked => { root.customise = !root.customise; } }
-    LyricsButton { x: root.width - 28px - 44px; y: 28px; icon: Icons.close; round: true; label: "Leave full screen (Esc)"; clicked => { Nav.back(); } }
+    // Translate, the setting of the words, and the way out, 52 pixels apart, beside the
+    // window's own buttons.
+    if Player.lines.length > 0: LyricsButton { x: root.width - 150px - 44px - 104px; y: 10px; icon: Icons.translate; round: true; on: Player.translated; label: "Translate the lyrics"; clicked => { Player.translate(); } }
+    LyricsButton { x: root.width - 150px - 44px - 52px; y: 10px; icon: Icons.settings; round: true; label: "How the words are set"; clicked => { root.customise = !root.customise; } }
+    LyricsButton { x: root.width - 150px - 44px; y: 10px; icon: Icons.chevron-down; round: true; label: "Leave full screen (Esc)"; clicked => { Nav.back(); } }
 }

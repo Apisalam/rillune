@@ -66,6 +66,20 @@ fn edge(x: f64, y: f64, w: f64, h: f64, grip: f64) -> Option<ResizeDirection> {
     })
 }
 
+/// A Mac does not put a window away that has the screen to itself: it is given back first.
+pub fn minimize(ui: &AppWindow) {
+    if !cfg!(target_os = "macos") || !ui.window().is_fullscreen() {
+        return ui.window().set_minimized(true);
+    }
+    ui.window().set_fullscreen(false);
+    let weak = ui.as_weak();
+    slint::Timer::single_shot(Duration::from_millis(900), move || {
+        if let Some(ui) = weak.upgrade() {
+            ui.window().set_minimized(true);
+        }
+    });
+}
+
 pub fn toggle_maximized(ui: &AppWindow) {
     let window = ui.window();
     window.set_maximized(!window.is_maximized());
@@ -98,10 +112,16 @@ fn fit(ui: &AppWindow) {
 /// Listen to the window's own events: the side buttons of the mouse everywhere, and
 /// the top bar and the edges where there is no frame to do it.
 pub fn listen(ui: &AppWindow) {
-    for wait in [0, 250] {
+    if let Some((w, h)) = crate::shots::size() {
+        ui.window().set_size(slint::LogicalSize::new(w, h));
+    }
+    // A slow first start has no screen to ask for a while. A window that fits is left alone.
+    for wait in [0, 250, 1000, 2500, 5000] {
         let weak = ui.as_weak();
         slint::Timer::single_shot(Duration::from_millis(wait), move || {
-            if let Some(ui) = weak.upgrade() {
+            if let Some(ui) = weak.upgrade()
+                && crate::shots::size().is_none()
+            {
                 fit(&ui);
             }
         });

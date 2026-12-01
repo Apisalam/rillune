@@ -288,14 +288,15 @@ impl PlayerApp {
                     .child(side)
                     .child(words),
             )
+            .child(self.caption(ink, cx).top(px(16.)).right(px(10.)))
             // Riff's own close: a 44 pixel pill 28 pixels in from the corner,
             // filled white at 15% and edged at 20%.
             .child(
                 div()
                     .id("karaoke-close")
                     .absolute()
-                    .top(px(crate::theme::KARAOKE_CLOSE_INSET))
-                    .right(px(crate::theme::KARAOKE_CLOSE_INSET))
+                    .top(px(10.))
+                    .right(px(150.))
                     .w(px(crate::theme::KARAOKE_CLOSE))
                     .h(px(crate::theme::KARAOKE_CLOSE))
                     .flex()
@@ -311,7 +312,7 @@ impl PlayerApp {
                         this.leave_karaoke(window);
                         cx.notify();
                     }))
-                    .child(icon("close").size(px(20.)).text_color(ink)),
+                    .child(icon("chevron-down").size(px(20.)).text_color(ink)),
             )
             // Riff hangs its corner buttons 52 pixels apart, so the customise
             // pill sits one step left of the close.
@@ -319,10 +320,8 @@ impl PlayerApp {
                 div()
                     .id("karaoke-customise")
                     .absolute()
-                    .top(px(crate::theme::KARAOKE_CLOSE_INSET))
-                    .right(px(
-                        crate::theme::KARAOKE_CLOSE_INSET + crate::theme::KARAOKE_ACTION_GAP
-                    ))
+                    .top(px(10.))
+                    .right(px(150. + crate::theme::KARAOKE_ACTION_GAP))
                     .w(px(crate::theme::KARAOKE_CLOSE))
                     .h(px(crate::theme::KARAOKE_CLOSE))
                     .flex()

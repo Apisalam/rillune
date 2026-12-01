@@ -15,7 +15,7 @@ use rillune_core::{
     model::{Track, digest},
     playlist, provider,
     render::{self, Options},
-    source::{Card, Filter, Kind, Quality, Shelf, archive, subsonic, ytm},
+    source::{Card, Filter, Kind, Quality, Shelf, archive, soundcloud, subsonic, ytm},
     spectrum, stats, storage, theme,
     transfers::{Item, Place, Stage as Step, Transfers},
     work::Ticket,
@@ -753,7 +753,14 @@ impl Inner {
                     ok()
                 }
                 "download_about" => {
-                    let t: Track = serde_json::from_value(v["track"].clone())?;
+                    let mut t: Track = serde_json::from_value(v["track"].clone())?;
+                    // A song of the radio comes without its length; the one that plays has it.
+                    if t.duration <= 0. {
+                        let state = self.engine.state();
+                        if state.queue.current().is_some_and(|c| c.id == t.id) {
+                            t.duration = f64::from(state.duration);
+                        }
+                    }
                     let s = hold(&self.settings).clone();
                     let formats: Vec<Value> = if self.tools().ffmpeg.is_file() { &["same", "flac", "mp3-320", "aac-256", "opus-160", "wav"][..] } else { &["same", "flac", "wav"] }
                         .iter()
@@ -821,6 +828,11 @@ impl Inner {
             let all = hold(&self.store).page(query, "", "Title", 0, 60)?;
             return Ok(json!({"tracks": all, "mine": [], "lists": listed, "albums": [], "artists": [], "playlists": []}));
         }
+        if filter == soundcloud::SOURCE {
+            let found = soundcloud::search(query, ticket)?;
+            let _ = hold(&self.store).ingest_all(&found);
+            return Ok(json!({"tracks": self.known(found), "mine": [], "lists": [], "albums": [], "artists": [], "playlists": []}));
+        }
         let wants = |f: &str| filter.is_empty() || filter == "All" || filter == f;
         let ask = |f: Filter, on: bool| if on { ytm::search(query, f, ticket) } else { Ok(Default::default()) };
         let (songs, albums, artists, playlists, server, archive) = std::thread::scope(|s| {
@@ -829,7 +841,10 @@ impl Inner {
             let artists = s.spawn(|| ask(Filter::Artists, wants("Artists")));
             let playlists = s.spawn(|| ask(Filter::Playlists, wants("Playlists")));
             let server = s.spawn(|| if subsonic::signed_in() && wants("Songs") { subsonic::search(query, ticket).unwrap_or_default() } else { Vec::new() });
-            let old = s.spawn(|| if filter == "Archive" { archive::search(query, ticket).unwrap_or_default() } else { Vec::new() });
+            let old = s.spawn(|| match filter {
+                "Archive" => archive::search(query, ticket).unwrap_or_default(),
+                _ => Vec::new(),
+            });
             let none = || Err(anyhow::anyhow!("The search broke off."));
             (songs.join().unwrap_or_else(|_| none()), albums.join().unwrap_or_else(|_| none()), artists.join().unwrap_or_else(|_| none()), playlists.join().unwrap_or_else(|_| none()), server.join().unwrap_or_default(), old.join().unwrap_or_default())
         });

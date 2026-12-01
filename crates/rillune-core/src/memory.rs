@@ -79,10 +79,30 @@ fn unmap() {
         // SAFETY: these pages are as the file has them, so that reading them anew is the same.
         unsafe { madvise(at as *mut _, len, DONTNEED) };
     }
+    // What the window was drawn on, under X11: the server took it over long ago, and only
+    // what changes is drawn and sent again. Nobody draws while this runs.
+    const REMOVE: i32 = 9;
+    for (at, len) in drawn_on(&smaps) {
+        // SAFETY: it is memory of this program's own, which is read as zero from then on.
+        unsafe { madvise(at as *mut _, len, REMOVE) };
+    }
+}
+
+/// The parts of such a listing that a window under X11 is drawn on.
+#[cfg(any(target_os = "linux", test))]
+fn drawn_on(smaps: &str) -> Vec<(usize, usize)> {
+    let part = |line: &str| {
+        let words: Vec<&str> = line.split_whitespace().collect();
+        let (from, to) = words.first()?.split_once('-')?;
+        let at = usize::from_str_radix(from, 16).ok()?;
+        (words.get(1)? == &"rw-s" && words.get(5)?.starts_with("/dev/shm/softbuffer-x11-")).then_some(())?;
+        Some((at, usize::from_str_radix(to, 16).ok()?.checked_sub(at)?))
+    };
+    smaps.lines().filter_map(part).collect()
 }
 
 /// Once, before the threads begin. Every thread on Linux may get a heap of its own, each of
-/// which keeps what it once took: two are enough, and what is large goes straight back.
+/// which keeps what it once took: one is enough, and what is large goes straight back.
 pub fn thrift() {
     #[cfg(all(target_os = "linux", target_env = "gnu"))]
     {
@@ -93,9 +113,9 @@ pub fn thrift() {
         const FROM_THE_SYSTEM: i32 = -3;
         const TRIM: i32 = -1;
         unsafe {
-            mallopt(ARENAS, 2);
-            mallopt(FROM_THE_SYSTEM, 128 * 1024);
-            mallopt(TRIM, 256 * 1024);
+            mallopt(ARENAS, 1);
+            mallopt(FROM_THE_SYSTEM, 64 * 1024);
+            mallopt(TRIM, 128 * 1024);
         }
     }
 }
@@ -112,6 +132,15 @@ pub fn kept() -> Vec<(&'static str, usize)> {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn what_a_window_is_drawn_on_is_found_and_nothing_else() {
+        let smaps = "5000-7000 rw-s 00000000 00:01 12 /dev/shm/softbuffer-x11-Ab12 (deleted)
+Rss: 8 kB
+7000-9000 rw-s 00000000 00:01 13 /dev/shm/pulse-shm-1
+9000-a000 r--p 00004000 08:01 11 /usr/bin/rillune
+b000-c000 rw-p 00000000 00:00 0 [heap]";
+        assert_eq!(super::drawn_on(smaps), [(0x5000, 0x2000)]);
+    }
     #[test]
     fn only_what_is_as_the_file_has_it_is_let_go_of() {
         let smaps = "5000-7000 r--p 00000000 08:01 11 /usr/bin/rillune

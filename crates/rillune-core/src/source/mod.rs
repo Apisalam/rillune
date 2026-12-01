@@ -8,6 +8,7 @@
 
 pub mod archive;
 pub mod http;
+pub mod soundcloud;
 pub mod spotify;
 pub mod subsonic;
 pub mod ytm;

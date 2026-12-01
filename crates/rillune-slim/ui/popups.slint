@@ -112,6 +112,7 @@ component WindowButton inherits Rectangle {
     in property <string> what;
     in property <image> icon;
     in property <color> ink: Theme.muted;
+    out property <bool> hot: ta.has-hover;
     width: 40px;
     height: 32px;
     border-radius: 8px * Theme.corner;
@@ -133,10 +134,11 @@ component WindowButton inherits Rectangle {
 // Minimise, maximise and close, in the top bar's corner.
 export component WindowButtons inherits HorizontalLayout {
     in property <color> ink: Theme.muted;
+    out property <bool> hot: one.hot || two.hot || three.hot;
     spacing: 2px;
-    WindowButton { what: "minimize"; icon: Icons.minimize; ink: root.ink; }
-    WindowButton { what: "maximize"; icon: Icons.maximize; ink: root.ink; }
-    WindowButton { what: "close"; icon: Icons.close; ink: root.ink; }
+    one := WindowButton { what: "minimize"; icon: Icons.minimize; ink: root.ink; }
+    two := WindowButton { what: "maximize"; icon: Icons.maximize; ink: root.ink; }
+    three := WindowButton { what: "close"; icon: Icons.close; ink: root.ink; }
 }
 
 export component TipLayer inherits Rectangle {

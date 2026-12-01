@@ -384,6 +384,12 @@ const ICONS: &[(&str, Paint, &str, &str)] = &[
         r#"<path d="M 6.8 5.8 L 9.2 5.8 L 9.2 18.2 L 6.8 18.2 Z"/><path d="M 14.8 5.8 L 17.2 5.8 L 17.2 18.2 L 14.8 18.2 Z"/>"#,
     ),
     (
+        "stop",
+        Paint::Filled,
+        "1.6",
+        r#"<path d="M 7 7 L 17 7 L 17 17 L 7 17 Z"/>"#,
+    ),
+    (
         "play-solid",
         Paint::Solid,
         "2",

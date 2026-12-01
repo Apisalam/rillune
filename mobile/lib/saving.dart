@@ -57,6 +57,7 @@ class _SaveState extends State<_Save> {
     final part = whole > 0 ? ((to - from) / whole).clamp(0.0, 1.0) : 1.0;
     final speed = sound ? (widget.about['speed'] as num? ?? 1).toDouble() : 1.0;
     final bytes = (f['bytes'] as num? ?? 0) * part / (speed > 0 ? speed : 1);
+    if (bytes < 1) return '';
     final mb = bytes / (1 << 20);
     return mb >= 1024 ? '${(mb / 1024).toStringAsFixed(1)} GB' : mb >= 10 ? '${mb.round()} MB' : mb >= .1 ? '${mb.toStringAsFixed(1)} MB' : '${(bytes / 1024).ceil()} KB';
   }
@@ -122,7 +123,7 @@ class _SaveState extends State<_Save> {
           ),
         if (changed && format == 'same') Text(formats.length > 3 ? 'A changed song is made anew, in the format it has.' : 'A changed song is made anew, so it becomes FLAC.', style: t.t2),
         Wrap(spacing: 8, runSpacing: 8, children: [tick('cover', 'Cover'), tick('tags', 'Tags'), tick('lyrics', 'Lyrics')]),
-        Big('Download, about $about', save, on: true, icon: 'download', height: 58),
+        Big(about.isEmpty ? 'Download' : 'Download, about $about', save, on: true, icon: 'download', height: 58),
       ]),
     );
   }

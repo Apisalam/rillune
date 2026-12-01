@@ -336,7 +336,7 @@ class _SearchState extends State<SearchScreen> {
               ),
             ]),
           ),
-          if (field.text.trim().isNotEmpty) choices(const ['All', 'Songs', 'Albums', 'Artists', 'Playlists', 'Yours', 'Archive'], filter, (f) => setState(() {
+          if (field.text.trim().isNotEmpty) choices(const ['All', 'Songs', 'Albums', 'Artists', 'Playlists', 'SoundCloud', 'Yours', 'Archive'], filter, (f) => setState(() {
                 filter = f;
                 run();
               })),

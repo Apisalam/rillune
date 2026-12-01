@@ -114,9 +114,9 @@ and global shortcuts, a sleep timer, and playing on televisions and speakers (DL
 | **YouTube Music** | Search, Home, artists, albums, playlists, radio and lyrics | None |
 | **Your music server** | Navidrome, Jellyfin and other Subsonic servers, in the files' own quality | Your own server's |
 | **Internet Archive** | Concerts and public-domain recordings in FLAC | None |
-| **SoundCloud** | Search and playback, on the computer | None |
+| **SoundCloud** | Search, songs and playlists that are there for everybody, on the computer and the phone | None |
 | **Your own files** | MP3, FLAC, WAV, M4A, OGG and Opus. New songs in folders you add come in by themselves | None |
-| **Playlist links** | Spotify, Deezer, Apple Music and YouTube Music, and SoundCloud on the computer; M3U, PLS, XSPF, CSV and JSON files | None, for public ones |
+| **Playlist links** | Spotify, Deezer, Apple Music, YouTube Music and SoundCloud; M3U, PLS, XSPF, CSV and JSON files | None, for public ones |
 
 **The best copy plays.** When a song is also in your files or on your server, that is what you hear.
 Streams protected by DRM are refused, never decrypted. Spotify is read for playlists only; its audio is never played.
@@ -129,8 +129,8 @@ Everything is on the [latest release](https://github.com/Apisalam/rillune/releas
 
 | | File | Good to know |
 |---|---|---|
-| **Windows** 10 and 11 | `Rillune-Setup-<version>.exe` | Installs for you alone, no administrator needed, in a few seconds. About 19 MB. |
-| **Android** 8 and later, 64-bit | `Rillune-<version>.apk` | Open it on the phone; Android asks once to allow it. About 32 MB. Tried on Android 15 so far. |
+| **Windows** 10 and 11 | `Rillune-Setup-<version>.exe` | Installs for you alone, no administrator needed, in a few seconds. About 17 MB. |
+| **Android** 8 and later, 64-bit | `Rillune-<version>.apk` | Open it on the phone; Android asks once to allow it. About 18 MB. |
 | **Debian, Ubuntu, Mint** | `rillune_<version>_amd64.deb` | `sudo apt install ./rillune_*_amd64.deb` |
 | **Any other Linux** | `Rillune-<version>-x86_64.AppImage` | Make it executable and run it. |
 | **macOS** | `Rillune-<version>.dmg` | Not signed by Apple: the first time, right-click and choose Open. |

@@ -3048,7 +3048,12 @@ impl PlayerApp {
         // skins keep their own fixed colours.
         let rillune = crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Rillune;
         let palette = crate::theme::live(
-            if rillune && light { "Light" } else { &self.settings.theme },
+            // Columns in the dark has the dark window's colours for what covers it.
+            match crate::theme::skin(&self.settings.theme) {
+                crate::theme::Skin::Rillune if light => "Light",
+                crate::theme::Skin::Columns if !light => "Rillune",
+                _ => &self.settings.theme,
+            },
             &accent,
             &self.settings.palette_style,
             self.settings.theme_intensity,
@@ -3156,6 +3161,10 @@ impl PlayerApp {
     }
     /// Whether the Rillune skin is drawn light right now.
     pub(super) fn light(&self) -> bool {
+        // Columns has a light and a dark of its own, also in its mini player and its lyrics.
+        if crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns {
+            return !self.desktop.columns.dark;
+        }
         light_mode(&self.settings, self.system_light)
     }
     /// The widget kit follows the same mode as the palette.
@@ -4127,18 +4136,6 @@ pub fn run() -> anyhow::Result<()> {
                         px(crate::theme::WINDOW_MIN_WIDTH),
                         px(crate::theme::WINDOW_MIN_HEIGHT),
                     ));
-                    // Some Linux desktops show nothing of the first picture: it is drawn again.
-                    #[cfg(target_os = "linux")]
-                    {
-                        let handle = window.window_handle();
-                        cx.spawn(async move |cx| {
-                            for wait in [150, 500, 1500, 4000] {
-                                cx.background_executor().timer(Duration::from_millis(wait)).await;
-                                let _ = handle.update(cx, |_, window, _| window.refresh());
-                            }
-                        })
-                        .detach();
-                    }
                     let app = cx.new(|cx| {
                         let mut app = PlayerApp::new(window, cx, opened.clone());
                         if !notice.is_empty() && app.status.is_empty() {

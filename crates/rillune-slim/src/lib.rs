@@ -1316,7 +1316,7 @@ fn zoom(ui: &AppWindow, percent: u32) {
 /// let go of, and what is free goes back to the system.
 fn rest(ui: &AppWindow, app: &mut App) {
     use slint::winit_030::WinitWindowAccessor;
-    const AFTER: Duration = Duration::from_secs(60);
+    const AFTER: Duration = Duration::from_secs(20);
     const SOON: Duration = Duration::from_secs(5);
     let (n, _) = app.covers.borrow().kept();
     let seen = ui.window().with_winit_window(|w| w.has_focus() && !w.is_minimized().unwrap_or(false)).unwrap_or(true);
@@ -2097,7 +2097,10 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     nav.on_window(move |what| {
         let Some(ui) = weak.upgrade() else { return };
         match what.as_str() {
-            "minimize" => ui.window().set_minimized(true),
+            "minimize" => frame::minimize(&ui),
+            // The mini player and the full screen are left; elsewhere the window fills its screen.
+            "maximize" if ui.global::<Nav>().get_mini() => ui.global::<Nav>().invoke_mini_player(),
+            "maximize" if ui.global::<Nav>().get_page() == Page::Lyrics => ui.window().set_fullscreen(!ui.window().is_fullscreen()),
             "maximize" => frame::toggle_maximized(&ui),
             _ => {
                 let app = a.borrow();
@@ -2124,7 +2127,20 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             }
             *before.borrow_mut() = Some((window.size(), window.position(), large));
             nav.set_mini(true);
-            window.set_size(slint::LogicalSize::new(400., 156.));
+            let small = slint::LogicalSize::new(400., 156.);
+            window.set_size(small);
+            // Some systems only let it be so small once they have heard that it may be.
+            for wait in [60, 250] {
+                let weak = ui.as_weak();
+                slint::Timer::single_shot(Duration::from_millis(wait), move || {
+                    if let Some(ui) = weak.upgrade()
+                        && ui.global::<Nav>().get_mini()
+                        && ui.window().size().to_logical(ui.window().scale_factor()).width > small.width * 2.
+                    {
+                        ui.window().set_size(small);
+                    }
+                });
+            }
         } else {
             nav.set_mini(false);
             if let Some((size, position, large)) = before.borrow_mut().take() {

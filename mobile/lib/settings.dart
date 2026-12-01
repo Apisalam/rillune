@@ -77,7 +77,7 @@ class _SettingsState extends State<SettingsScreen> {
     ('Last.fm', 'Scrobble', () => const ServicesScreen()),
     ('Play the best copy', 'Music and services', () => const ServicesScreen()),
     ('Music on this phone', 'Files, folders, scan', () => const FilesScreen()),
-    ('Import a playlist', 'Spotify, YouTube, Apple Music, Deezer, file', () => const ImportScreen()),
+    ('Import a playlist', 'Spotify, YouTube, SoundCloud, Apple Music, Deezer, file', () => const ImportScreen()),
     ('Downloads', 'Quality, format, Wi-Fi', () => const StorageScreen()),
     ('Storage', 'Cache, clear', () => const StorageScreen()),
     ('Updates', 'About, version', () => const AboutScreen()),
@@ -526,13 +526,14 @@ class _ServicesState extends State<ServicesScreen> {
           small(context, 'Where music comes from'),
           Group([
             const Entry('YouTube Music', icon: 'globe', note: 'Search, pages, mixes, radio', end: SizedBox()),
+            const Entry('SoundCloud', icon: 'globe', note: 'What is there for everybody: Search, SoundCloud', end: SizedBox()),
             const Entry('Internet Archive', icon: 'audio', note: 'Concerts in FLAC: Search, Archive', end: SizedBox()),
             const Entry('On this phone', icon: 'phone', note: 'Your files, and what you downloaded', end: SizedBox()),
             flag('best_copy', 'Play the best copy', 'Your own file first, then your server, then the stream'),
           ]),
           gap,
           Group([
-            Entry('Import a playlist', icon: 'link', note: 'Spotify, YouTube, Apple Music, Deezer', onTap: () => go(context, const ImportScreen())),
+            Entry('Import a playlist', icon: 'link', note: 'Spotify, YouTube, SoundCloud, Apple Music, Deezer', onTap: () => go(context, const ImportScreen())),
           ]),
         ];
       });

@@ -14,7 +14,7 @@ export component ImportLayer inherits Rectangle {
     TouchArea { clicked => { Importing.shown = false; } }
     Sheet {
         width: min(1000px, root.width - 64px);
-        height: min(640px, root.height - 64px);
+        height: min(640px, root.height - 112px);
         radius: 28px * Theme.corner;
         fill: Theme.low;
         rise: 18px;
@@ -101,7 +101,7 @@ export component ImportLayer inherits Rectangle {
                     }
                 }
                 if !Importing.found && Importing.way == 1 && Importing.lists.length > 0: ListView {
-                    height: root.height > 704px ? 500px : root.height - 220px;
+                    height: root.height > 752px ? 500px : root.height - 268px;
                     for l[i] in Importing.lists: Rectangle {
                         height: 56px;
                         border-radius: 10px * Theme.corner;
@@ -138,7 +138,7 @@ export component ImportLayer inherits Rectangle {
                 if Importing.found: Field { width: root.room; height: 44px; placeholder: "Name"; text <=> Importing.name; }
                 if Importing.found: Text { text: Importing.found-note; font-size: 13px; color: Theme.muted; }
                 if Importing.found: Rectangle {
-                    height: min(640px, root.height - 64px) - 306px;
+                    height: min(640px, root.height - 112px) - 306px;
                     border-radius: 14px * Theme.corner;
                     background: Theme.lowest;
                     clip: true;

@@ -620,7 +620,7 @@ impl PlayerApp {
             .border_b_1()
             .border_color(p.border)
             .bg(p.bg)
-            .child(self.col_tool("col-stop", "close", "Stop", false).on_click(cx.listener(|t, _, _, cx| t.command(Command::Stop, cx))))
+            .child(self.col_tool("col-stop", "stop", "Stop", false).on_click(cx.listener(|t, _, _, cx| t.command(Command::Stop, cx))))
             .child(
                 self.col_tool("col-play", if playing { "pause" } else { "play" }, "Play or pause", playing)
                     .on_click(cx.listener(|t, _, _, cx| {
