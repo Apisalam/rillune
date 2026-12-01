@@ -308,7 +308,8 @@ impl Lite {
                 bottom = (y + 1) * zoom;
                 let line = &mut buffer[first..first + sw];
                 for (x, cell) in line.chunks_mut(zoom).take(wide).enumerate() {
-                    cell.fill(row[x]);
+                    // A Mac shows what is opaque, and nothing else.
+                    cell.fill(row[x] | 0xff00_0000);
                 }
                 for k in 1..zoom {
                     buffer.copy_within(first..first + sw, first + k * sw);
@@ -848,6 +849,8 @@ impl ApplicationHandler<()> for Lite {
         self.window = Some(window);
         self.context = Some(context);
         self.surface = Some(surface);
+        // Only a window knows its screen, and how large the dots may be on it.
+        self.fit();
         // Coming over from the full player, the song carries on where it was. A
         // measuring run can ask for the same, muted.
         if std::env::var_os("RILLUNE_MUTE").is_some() {

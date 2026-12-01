@@ -1314,7 +1314,7 @@ impl PlayerApp {
 
     fn connections(&self, pane: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         let tools = self.tool_status_text();
-        let folder = self.download_folder().display().to_string();
+        let folder = rillune_core::download::folder_words(&self.download_folder());
         let signed_in = if self.settings.cookies.is_empty() {
             "None".to_string()
         } else {
@@ -1546,7 +1546,7 @@ impl PlayerApp {
                                         this.save();
                                         this.status = format!(
                                             "Downloads now go to {}.",
-                                            this.download_folder().display()
+                                            rillune_core::download::folder_words(&this.download_folder())
                                         );
                                     });
                                 })),

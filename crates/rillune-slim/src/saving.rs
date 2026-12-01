@@ -151,7 +151,7 @@ fn fill(ui: &AppWindow, app: &App) {
     g.set_lyrics(o.lyrics);
     let stem = one.map_or_else(|| o.name.clone(), |t| render::file_stem(t, &o.name));
     g.set_name(shared(&stem));
-    g.set_folder(shared(&said(&folder(app))));
+    g.set_folder(shared(&rillune_core::download::folder_words(&folder(app))));
     let all: u64 = s.tracks.iter().map(|t| render::estimate(t, &Options { sound: sounding(app), ..o.clone() })).sum();
     let saved = s.tracks.iter().filter(|t| render::may(t).is_ok()).count();
     g.set_estimate(shared(&match (saved, s.tracks.len()) {
@@ -164,12 +164,17 @@ fn fill(ui: &AppWindow, app: &App) {
     g.set_hint(shared(if o.format == "same" && again { "Cut or changed, it is encoded again in its own format." } else { "Only for your own use." }));
 }
 fn folder(app: &App) -> PathBuf {
-    if app.saving.options.folder.is_empty() { place(app).folder } else { PathBuf::from(&app.saving.options.folder) }
+    let chosen = &app.saving.options.folder;
+    if rillune_core::download::still_there(chosen) { PathBuf::from(chosen) } else { place(app).folder }
 }
 
 /// Make ready to save these songs, as the listener last saved one.
 fn begin(app: &mut App, tracks: Vec<Track>) {
     app.saving.tracks = tracks;
+    // A folder that was chosen on another computer, or that has gone, is not kept.
+    if !rillune_core::download::still_there(&app.slim.save.folder) {
+        app.slim.save.folder.clear();
+    }
     app.saving.options = Options { from: 0., to: 0., fade_in: 0., fade_out: 0., parts: Vec::new(), sound: None, ..app.slim.save.clone() };
     app.saving.with_sound = app.slim.save_sound;
     let mut shapes = vec![Shape::now(&app.settings)];
@@ -387,7 +392,7 @@ pub(crate) fn look(ui: &AppWindow, app: &mut App) {
     g.set_failed(of(2));
     g.set_finished(of(3));
     let there: u64 = all.iter().filter(|i| i.stage == Stage::Done).map(|i| i.size).sum();
-    g.set_total(shared(&format!("{} \u{b7} {}, {}", said(&place(app).folder), plural(of(3) as usize, "song"), size(there))));
+    g.set_total(shared(&format!("{} \u{b7} {}, {}", rillune_core::download::folder_words(&place(app).folder), plural(of(3) as usize, "song"), size(there))));
 }
 
 fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
@@ -575,11 +580,6 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     });
 }
 
-/// A folder as the system writes it.
-fn said(path: &std::path::Path) -> String {
-    let path = path.display().to_string();
-    if cfg!(windows) { path.replace('/', "\\") } else { path }
-}
 /// A file in the system's own window, marked.
 fn reveal(file: &std::path::Path) {
     if crate::outside::quiet() {

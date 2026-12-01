@@ -13,6 +13,15 @@ rm -rf "$stage"
 mkdir -p "$app/MacOS" "$app/Resources"
 install -m 755 "$binary" "$app/MacOS/rillune"
 strip -x "$app/MacOS/rillune"
+# FFmpeg comes along, so that nothing has to be fetched (packaging/ffmpeg-desktop.sh).
+ffmpeg=${FFMPEG:-dist/ffmpeg/ffmpeg}
+if [ -x "$ffmpeg" ]; then
+  mkdir -p "$app/Helpers"
+  install -m 755 "$ffmpeg" "$app/Helpers/ffmpeg"
+  codesign --force --sign - "$app/Helpers/ffmpeg"
+else
+  echo "warning: $ffmpeg is missing, so this app comes without FFmpeg"
+fi
 set_dir=$(mktemp -d)/rillune.iconset
 mkdir -p "$set_dir"
 for size in 16 32 128 256; do
@@ -38,6 +47,15 @@ cat > "$app/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 <key>NSHighResolutionCapable</key><true/>
+<!-- What macOS asks the listener about, in words that say why. -->
+<key>NSLocalNetworkUsageDescription</key><string>Rillune looks for your televisions, speakers and music server.</string>
+<key>NSBonjourServices</key><array><string>_googlecast._tcp</string></array>
+<key>NSDownloadsFolderUsageDescription</key><string>Songs you download are saved there.</string>
+<key>NSDesktopFolderUsageDescription</key><string>Rillune plays the music you chose there.</string>
+<key>NSDocumentsFolderUsageDescription</key><string>Rillune plays the music you chose there.</string>
+<key>NSRemovableVolumesUsageDescription</key><string>Rillune plays the music you chose there.</string>
+<key>NSNetworkVolumesUsageDescription</key><string>Rillune plays the music you chose there.</string>
+<key>NSAppleMusicUsageDescription</key><string>Rillune plays the music files in your Music folder.</string>
 </dict></plist>
 PLIST
 codesign --force --deep --sign - "$stage/Rillune.app"

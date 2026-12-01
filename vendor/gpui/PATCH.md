@@ -100,3 +100,7 @@ call does nothing.
 It is Rillune's: run as whoever starts it, long paths, and Windows' segment heap, which
 gives back what is freed. With the old heap the window held on to up to 75 MB for 29 MB
 in use; with this one it stays at 42.
+
+- `src/platform/mac/window.rs`: a traffic light position left of the window hides the three
+  buttons, for apps that draw their own.
+- `src/platform/linux/x11/client.rs`: a window may have its own frame without a compositor.

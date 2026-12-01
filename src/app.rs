@@ -1804,7 +1804,7 @@ impl PlayerApp {
             self.status = format!(
                 "Downloading {}. Files go to {}.",
                 track.title,
-                self.download_folder().display()
+                rillune_core::download::folder_words(&self.download_folder())
             );
         }
         self.wake(cx);
@@ -4073,7 +4073,11 @@ pub fn run() -> anyhow::Result<()> {
             let opening = exact.unwrap_or_else(|| match remembered {
                 Some((_, _, width, height)) => size(px(width), px(height)),
                 None if classic => size(px(900.), px(540.)),
-                None => size(px(1440.), px(920.)),
+                // Never larger than the screen, of which a Mac keeps some for itself.
+                None => match screen {
+                    Some((w, h)) => size(px(w.min(1440.)), px((if cfg!(target_os = "macos") { h - 100. } else { h }).clamp(540., 920.))),
+                    None => size(px(1440.), px(920.)),
+                },
             });
             // A compositor that reports no position at all — Wayland does this — gets
             // the window centred rather than pinned to the top left corner.
@@ -4100,8 +4104,11 @@ pub fn run() -> anyhow::Result<()> {
                     titlebar: Some(TitlebarOptions {
                         title: Some("Rillune".into()),
                         appears_transparent: true,
-                        ..Default::default()
+                        // A Mac's three buttons: the bar has its own.
+                        traffic_light_position: Some(gpui::point(px(-200.), px(-200.))),
                     }),
+                    // The bar and its buttons are Rillune's on Linux too.
+                    window_decorations: Some(gpui::WindowDecorations::Client),
                     // Riff sets its own floor at 800 × 540, and that floor is
                     // what keeps its chrome from ever colliding. Rillune used to
                     // ask for more, which hid the fact that its own narrow-window
@@ -4120,6 +4127,18 @@ pub fn run() -> anyhow::Result<()> {
                         px(crate::theme::WINDOW_MIN_WIDTH),
                         px(crate::theme::WINDOW_MIN_HEIGHT),
                     ));
+                    // Some Linux desktops show nothing of the first picture: it is drawn again.
+                    #[cfg(target_os = "linux")]
+                    {
+                        let handle = window.window_handle();
+                        cx.spawn(async move |cx| {
+                            for wait in [150, 500, 1500, 4000] {
+                                cx.background_executor().timer(Duration::from_millis(wait)).await;
+                                let _ = handle.update(cx, |_, window, _| window.refresh());
+                            }
+                        })
+                        .detach();
+                    }
                     let app = cx.new(|cx| {
                         let mut app = PlayerApp::new(window, cx, opened.clone());
                         if !notice.is_empty() && app.status.is_empty() {

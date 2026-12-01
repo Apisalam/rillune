@@ -1,7 +1,7 @@
 name: rillune
 description: "Rillune, the music player, on a phone."
 publish_to: 'none'
-version: 0.3.2+7
+version: 0.3.3+8
 
 environment:
   sdk: ^3.14.0

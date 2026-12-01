@@ -163,18 +163,21 @@ pub fn yt_asset() -> &'static str {
 }
 /// FFmpeg builds come as a zip on Windows and as a compressed tarball on Linux,
 /// and only the Windows archive carries a `bin` folder with an `.exe` inside.
-pub fn ffmpeg_asset() -> &'static str {
-    if cfg!(windows) {
+/// For a Mac there is none: Rillune's app brings its own.
+pub fn ffmpeg_asset() -> Option<&'static str> {
+    Some(if cfg!(windows) {
         if cfg!(target_arch = "aarch64") {
             "ffmpeg-master-latest-winarm64-gpl.zip"
         } else {
             "ffmpeg-master-latest-win64-gpl.zip"
         }
+    } else if cfg!(not(target_os = "linux")) {
+        return None;
     } else if cfg!(target_arch = "aarch64") {
         "ffmpeg-master-latest-linuxarm64-gpl.tar.xz"
     } else {
         "ffmpeg-master-latest-linux64-gpl.tar.xz"
-    }
+    })
 }
 /// An executable downloaded from a release is not executable on Unix until the
 /// mode is set; Windows has no such bit.
@@ -517,35 +520,28 @@ fn find_file(directory: &Path, name: &str, depth: usize) -> Option<PathBuf> {
     }
     None
 }
+/// The programs that may unpack an archive here, the likeliest first.
+fn unpackers() -> Vec<PathBuf> {
+    if cfg!(windows) {
+        let system = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
+        vec![system.join(r"System32\tar.exe"), "tar.exe".into()]
+    } else {
+        ["/usr/bin/tar", "/bin/tar", "/usr/bin/bsdtar", "tar"].map(PathBuf::from).to_vec()
+    }
+}
 pub fn extract(archive: &Path, work: &Path) -> Result<()> {
     std::fs::create_dir_all(work)?;
-    let system = PathBuf::from(r"C:\Windows\System32\tar.exe");
-    if system.is_file()
-        && wait(
-            &system,
-            &[
-                "-xf",
-                &archive.to_string_lossy(),
-                "-C",
-                &work.to_string_lossy(),
-            ],
-            240,
-        )
-        .is_ok()
-    {
-        return Ok(());
+    let mut last = anyhow::anyhow!("There is no program here that unpacks archives (tar).");
+    for tar in unpackers() {
+        if tar.is_absolute() && !tar.is_file() {
+            continue;
+        }
+        match wait(&tar, &["-xf", &archive.to_string_lossy(), "-C", &work.to_string_lossy()], 240) {
+            Ok(_) => return Ok(()),
+            Err(e) => last = e,
+        }
     }
-    wait(
-        &PathBuf::from("tar.exe"),
-        &[
-            "-xf",
-            &archive.to_string_lossy(),
-            "-C",
-            &work.to_string_lossy(),
-        ],
-        240,
-    )
-    .map(|_| ())
+    Err(last)
 }
 fn percent_of(done: u64, total: u64) -> u8 {
     // As above: the guard is the check.
@@ -557,7 +553,7 @@ fn percent_of(done: u64, total: u64) -> u8 {
     }
 }
 pub fn install_ffmpeg(progress: &mut dyn FnMut(u8)) -> Result<()> {
-    let asset = ffmpeg_asset();
+    let asset = ffmpeg_asset().context("FFmpeg comes with Rillune on this system. Install Rillune again, and it is there.")?;
     let sums = get_text(&format!("{FF_BASE}/checksums.sha256"))?;
     let want = expected_hash(&sums, asset)
         .with_context(|| format!("No checksum published for {asset}"))?;
@@ -749,9 +745,10 @@ mod tests {
             expected_hash(yt_sums, yt).is_some(),
             "{yt} is not a published yt-dlp release for this platform"
         );
+        assert_eq!(ffmpeg.is_none(), !cfg!(any(windows, target_os = "linux")), "a Mac brings its own");
         assert!(
-            expected_hash(ff_sums, ffmpeg).is_some(),
-            "{ffmpeg} is not a published FFmpeg build for this platform"
+            ffmpeg.is_none_or(|f| expected_hash(ff_sums, f).is_some()),
+            "{ffmpeg:?} is not a published FFmpeg build for this platform"
         );
         if cfg!(windows) {
             assert_eq!(

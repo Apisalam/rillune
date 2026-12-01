@@ -644,10 +644,9 @@ export component TopBar inherits Rectangle {
             width: Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail;
             spacing: 10px;
             // Over the rail the mark stands in its middle.
-            padding-left: Nav.lights > 0 ? Nav.lights : Nav.sidebar-expanded ? 8px : (Metrics.rail - 40px) / 2;
+            padding-left: Nav.sidebar-expanded ? 8px : (Metrics.rail - 40px) / 2;
             alignment: start;
-            // Over the rail there is no room for it beside the system's buttons.
-            if Nav.lights == 0 || Nav.sidebar-expanded: Rectangle {
+            Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: 40px;
                 height: self.width;

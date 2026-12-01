@@ -32,6 +32,7 @@ try {
     New-Item -ItemType Directory -Force -Path $dist | Out-Null
     # The package name carries spaces, the program itself does not.
     Copy-Item -LiteralPath $exe -Destination (Join-Path $dist 'Rillune.exe') -Force
+    & (Join-Path $PSScriptRoot 'strip-paths.ps1') (Join-Path $dist 'Rillune.exe')
     Write-Output "staged Rillune.exe $version from $exe"
 
     if (-not $Iscc) {

@@ -288,7 +288,7 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
 pub(crate) fn pictured(ui: &AppWindow, app: &mut App, stage: i32) {
     let release = Release {
         version: "0.4.0".into(),
-        notes: include_str!("../../../packaging/release-0.3.2.md").into(),
+        notes: include_str!("../../../packaging/release-0.3.3.md").into(),
         page: String::new(),
         installer: None,
         checksum: None,

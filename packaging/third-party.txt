@@ -31,5 +31,5 @@ SOFTWARE.
 
 GPUI (Apache-2.0), GPUI Component (Apache-2.0), Slint (royalty-free licence), rodio
 (MIT or Apache-2.0), Symphonia (MPL-2.0), Signalsmith Stretch (MIT), Inter (SIL OFL 1.1),
-Lucide icons (ISC). The phone app comes with FFmpeg and LAME (LGPL 2.1, unchanged) and Opus
-(BSD), built by packaging/ffmpeg-android.sh. Every library and its version is listed in Cargo.lock.
+Lucide icons (ISC). On macOS, Linux and Android Rillune comes with FFmpeg and LAME (LGPL 2.1, unchanged) and Opus
+(BSD), built by packaging/ffmpeg-desktop.sh and ffmpeg-android.sh. Every library and its version is listed in Cargo.lock.

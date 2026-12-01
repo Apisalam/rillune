@@ -13,6 +13,8 @@ permissions:
 
 env:
   CARGO_TERM_COLOR: always
+  # Where it was built is in no file.
+  RUSTFLAGS: --remap-path-prefix=/home/runner/work/rillune/rillune=. --remap-path-prefix=/Users/runner/work/rillune/rillune=. --remap-path-prefix=/home/runner/.cargo=cargo --remap-path-prefix=/Users/runner/.cargo=cargo
 
 jobs:
   linux:
@@ -30,6 +32,11 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Build
         run: cargo build --profile dist --locked
+      - uses: actions/cache@v4
+        with:
+          path: dist/ffmpeg
+          key: ffmpeg-linux-${{ hashFiles('packaging/ffmpeg-desktop.sh') }}
+      - run: '[ -x dist/ffmpeg/ffmpeg ] || bash packaging/ffmpeg-desktop.sh dist/ffmpeg/ffmpeg'
       - name: .deb and AppImage
         run: |
           mkdir -p target/release && cp target/dist/rillune target/release/rillune
@@ -65,6 +72,11 @@ jobs:
         run: |
           cargo build --profile dist --locked --target aarch64-apple-darwin
           cargo build --profile dist --locked --target x86_64-apple-darwin
+      - uses: actions/cache@v4
+        with:
+          path: dist/ffmpeg
+          key: ffmpeg-macos-${{ hashFiles('packaging/ffmpeg-desktop.sh') }}
+      - run: '[ -x dist/ffmpeg/ffmpeg ] || bash packaging/ffmpeg-desktop.sh dist/ffmpeg/ffmpeg'
       - name: .dmg
         run: |
           lipo -create -output target/rillune-universal \

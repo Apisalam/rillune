@@ -200,7 +200,8 @@ fn resolve(
     bin: &Path,
     shared_with_riff: bool,
 ) -> PathBuf {
-    if !custom.is_empty() {
+    // A place that was set on another computer, or where nothing is any more, is no place.
+    if runnable(Path::new(custom)) {
         return PathBuf::from(custom);
     }
     let local_app_data = std::env::var_os("LOCALAPPDATA").map(PathBuf::from);
@@ -214,9 +215,13 @@ fn resolve(
     let next_to_app = std::env::current_exe()
         .ok()
         .and_then(|exe| exe.parent().map(|p| p.join("bin").join(name)));
+    // What came with Rillune: in a Mac's app, and beside the program on Linux.
+    let came_along = |folder: &str| std::env::current_exe().ok().and_then(|exe| Some(exe.parent()?.parent()?.join(folder).join(name)));
     let search = [
         override_path,
         Some(bin.join(name)),
+        came_along("Helpers"),
+        came_along("lib/rillune"),
         next_to_app.clone(),
         local_app_data
             .as_ref()

@@ -1,0 +1,67 @@
+# Shows every theme of the packaged Rillune on macOS and Linux, and whether the programs it
+# needs came with it. Runs when asked for.
+name: Themes
+
+on:
+  workflow_dispatch:
+  push:
+    branches: [themes]
+
+permissions:
+  contents: read
+
+jobs:
+  themes:
+    name: ${{ matrix.os }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-24.04]
+    steps:
+      - uses: actions/checkout@v4
+      - name: Linux packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential pkg-config cmake clang libclang-dev \
+            libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-dev libx11-xcb-dev libxcb1-dev libxcb-render0-dev libxcb-shape0-dev \
+            libfreetype-dev libfontconfig-dev libvulkan-dev libdbus-1-dev desktop-file-utils file \
+            xvfb openbox xdotool imagemagick sqlite3 mesa-vulkan-drivers pulseaudio
+      - if: runner.os == 'macOS'
+        run: brew install cliclick
+      - uses: actions/cache@v4
+        with:
+          path: dist/ffmpeg
+          key: ffmpeg-${{ runner.os == 'macOS' && 'macos' || 'linux' }}-${{ hashFiles('packaging/ffmpeg-desktop.sh') }}
+      - name: FFmpeg
+        run: '[ -x dist/ffmpeg/ffmpeg ] || bash packaging/ffmpeg-desktop.sh dist/ffmpeg/ffmpeg'
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: look
+      - run: cargo build --profile dist --locked
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: macOS
+        if: runner.os == 'macOS'
+        run: |
+          BINARY=target/dist/rillune bash tools/package-macos.sh
+          hdiutil attach dist/*.dmg -mountpoint /tmp/rl -nobrowse && cp -R /tmp/rl/Rillune.app /Applications/ && hdiutil detach /tmp/rl
+          codesign --verify --deep --strict /Applications/Rillune.app && echo signature good
+          bash .github/look/themes.sh "$PWD/look"
+      - name: Linux
+        if: runner.os == 'Linux'
+        run: |
+          mkdir -p target/release && cp target/dist/rillune target/release/rillune
+          CARGO_TARGET_DIR="$PWD/target" SKIP_BUILD=1 bash tools/package-linux.sh
+          sudo apt-get install -y ./dist/rillune_*_amd64.deb
+          Xvfb :9 -screen 0 1600x1000x24 & sleep 2; export DISPLAY=:9; openbox & sleep 2
+          bash .github/look/themes.sh "$PWD/look"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: themes-${{ matrix.os }}
+          path: look

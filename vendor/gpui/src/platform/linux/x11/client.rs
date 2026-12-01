@@ -355,7 +355,10 @@ impl X11Client {
         let compositor_present = check_compositor_present(&xcb_connection, root);
         let gtk_frame_extents_supported =
             check_gtk_frame_extents_supported(&xcb_connection, &atoms, root);
-        let client_side_decorations_supported = compositor_present && gtk_frame_extents_supported;
+        // Rillune: its windows are square and opaque and have no shadow of their own, so a
+        // frame of one's own needs neither a compositor nor GTK's extents.
+        let client_side_decorations_supported = true;
+        let _ = (compositor_present, gtk_frame_extents_supported);
         log::info!(
             "x11: compositor present: {}, gtk_frame_extents_supported: {}",
             compositor_present,

@@ -96,8 +96,10 @@ jobs:
         shell: pwsh
         run: |
           $env:RILLUNE_MUTE = '1'
-          $p = Start-Process target/dist/rillune.exe '--update' -PassThru -Wait
-          "ended with $($p.ExitCode)"
+          # -Wait would wait for the Rillune it starts as well.
+          $p = Start-Process target/dist/rillune.exe '--update' -PassThru
+          [void]$p.WaitForExit(240000)
+          "ended: $($p.HasExited)"
           $exe = $null
           foreach ($i in 1..60) { Start-Sleep 2; $r = Get-Process Rillune -ErrorAction SilentlyContinue; if ($r) { $exe = $r[0].Path; break } }
           Start-Sleep 5

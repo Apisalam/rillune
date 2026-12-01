@@ -656,7 +656,7 @@ impl PlayerApp {
                 content = content.child(section(&track.title, &track.artist));
                 content = content.child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(format!(
                     "Files land in {}.",
-                    self.download_folder().display()
+                    rillune_core::download::folder_words(&self.download_folder())
                 )));
                 let mut formats = div()
                     .flex()

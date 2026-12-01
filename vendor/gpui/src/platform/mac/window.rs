@@ -430,6 +430,21 @@ impl MacWindowState {
                 return;
             }
 
+            // Rillune: a place left of the window means that its own buttons are drawn.
+            if traffic_light_position.x < px(0.) {
+                for which in [
+                    NSWindowButton::NSWindowCloseButton,
+                    NSWindowButton::NSWindowMiniaturizeButton,
+                    NSWindowButton::NSWindowZoomButton,
+                ] {
+                    unsafe {
+                        let button: id = msg_send![self.native_window, standardWindowButton: which];
+                        let _: () = msg_send![button, setHidden: YES];
+                    }
+                }
+                return;
+            }
+
             let titlebar_height = self.titlebar_height();
 
             unsafe {

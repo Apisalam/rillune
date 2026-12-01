@@ -10,6 +10,13 @@ dir=dist/Rillune.AppDir
 rm -rf "$dir"
 mkdir -p "$dir/usr/bin" "$dir/usr/share/applications" "$dir/usr/share/icons"
 install -m 755 "$binary" "$dir/usr/bin/rillune"
+ffmpeg=${FFMPEG:-dist/ffmpeg/ffmpeg}
+if [ -x "$ffmpeg" ]; then
+  mkdir -p "$dir/usr/lib/rillune"
+  install -m 755 "$ffmpeg" "$dir/usr/lib/rillune/ffmpeg"
+else
+  echo "warning: $ffmpeg is missing, so this AppImage comes without FFmpeg"
+fi
 sed -e 's|@EXEC@|rillune|' -e 's|@ICON@|rillune|' packaging/rillune.desktop > "$dir/rillune.desktop"
 cp "$dir/rillune.desktop" "$dir/usr/share/applications/rillune.desktop"
 cp -r assets/hicolor "$dir/usr/share/icons/hicolor"

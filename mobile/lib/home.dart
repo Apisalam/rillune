@@ -5,7 +5,6 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
-import 'find.dart';
 import 'library.dart';
 import 'pages.dart';
 import 'parts.dart';
@@ -13,6 +12,7 @@ import 'settings.dart';
 import 'songs.dart';
 import 'stats.dart';
 import 'tone.dart';
+import 'welcome.dart';
 
 /// What Home is made of, in the order it comes unless it was changed.
 const homeParts = [('jump', 'Where you stopped'), ('today', 'Made for you today'), ('out', 'New from your artists'), ('artists', 'Your artists'), ('service', 'From YouTube Music')];
@@ -322,7 +322,7 @@ class _HomeState extends State<HomeScreen> {
         else if (empty && failed.isNotEmpty)
           one(Failed(failed, load))
         else if (empty)
-          one(Nothing('Your mixes start with the first song', 'Play something, and tomorrow this page is yours.', moon: .12, action: 'Find a song', onTap: () => Navigator.of(context).push(page(const SearchScreen(opened: true))))),
+          one(Nothing('Your mixes start with the first song', 'Pick the artists you listen to, or play something, and this page is yours.', moon: .12, action: 'Pick artists', onTap: () => Navigator.of(context, rootNavigator: true).push(page(const WelcomeScreen(only: true))))),
       ],
     );
   }

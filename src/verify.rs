@@ -527,7 +527,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
             .context("yt-dlp checksum is not published")?;
         let ffmpeg_sums =
             crate::tools::get_text(&format!("{}/checksums.sha256", crate::tools::FF_BASE))?;
-        let ffmpeg_want = crate::tools::expected_hash(&ffmpeg_sums, crate::tools::ffmpeg_asset())
+        let ffmpeg_want = crate::tools::ffmpeg_asset().and_then(|f| crate::tools::expected_hash(&ffmpeg_sums, f))
             .context("FFmpeg checksum is not published")?;
         let state = crate::tools::shared();
         let mut tools = Tools::discover("", "");

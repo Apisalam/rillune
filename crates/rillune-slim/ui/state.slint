@@ -139,11 +139,8 @@ export global Nav {
     in property <bool> can-back;
     in property <bool> can-forward;
     in-out property <bool> sidebar-expanded: true;
-    // On macOS the system's three buttons stand in the window's top left corner, except in
-    // full screen, where they go with its bar.
+    // Shortcuts have other names on a Mac.
     in property <bool> apple;
-    in property <bool> full-screen;
-    out property <length> lights: apple && !full-screen ? 70px : 0px;
     in-out property <bool> panel-shown: true;
     // In a narrow window the panel steps aside until it is asked for; the sidebar folds for it.
     in-out property <bool> panel-asked;

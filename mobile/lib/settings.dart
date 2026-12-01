@@ -126,6 +126,7 @@ class _SettingsState extends State<SettingsScreen> {
           Entry('Look', icon: 'palette', note: '$mode, ${'${s['corner_style']}'.toLowerCase()} corners', onTap: () => go(context, const LookScreen())),
           Entry('Home', icon: 'home', note: 'Order, and what is shown', onTap: () => go(context, const HomeSettings())),
           Entry('Sound and playing', icon: 'equalizer', note: [fade < .25 ? 'No crossfade' : 'Crossfade ${fade.toStringAsFixed(fade % 1 == 0 ? 0 : 1)} s', if (on('normalize')) 'even loudness'].join(', '), onTap: () => go(context, const PlayingSettings())),
+          Entry('Artists you listen to', icon: 'artist', note: 'Your mixes begin with them', onTap: () => Navigator.of(context, rootNavigator: true).push(page(const WelcomeScreen(only: true)))),
           Entry('Lyrics', icon: 'lyrics', note: 'Size, typeface, translation', onTap: () => go(context, const LyricsSettings())),
         ]),
         gap,

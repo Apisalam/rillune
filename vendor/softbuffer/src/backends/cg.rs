@@ -348,6 +348,9 @@ impl<D: HasDisplayHandle, W: HasWindowHandle> SurfaceInterface<D, W> for CGImpl<
         // ourselves, but it's nice to have in place.
         layer.setAnchorPoint(CGPoint::new(0.0, 0.0));
         layer.setGeometryFlipped(true);
+        // A pixel's fourth byte means nothing here, and may be 0: without this, what is drawn
+        // by a program that leaves it so cannot be seen.
+        layer.setOpaque(true);
 
         // Do not use auto-resizing mask.
         //

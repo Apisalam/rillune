@@ -177,6 +177,7 @@ struct App {
     discord: Discord,
     discord_status: discord::Status,
     last_track: String,
+    last_made: (String, u32, u32, u8, String),
     /// The song already counted as played, and this session's plays and skips, newest
     /// first, which autoplay leans on hardest.
     played: String,
@@ -913,6 +914,25 @@ fn redraw_art(ui: &AppWindow, app: &mut App) {
     }
 }
 
+/// Where the song that plays comes from, and how good it is.
+fn quality(ui: &AppWindow, track: &Track) {
+    let player = ui.global::<Player>();
+    player.set_quality(shared(&quality_badge(track)));
+    player.set_sound(shared(&rillune_core::model::sound_badge(track)));
+    let from = if track.plays_from.is_empty() { &track.source } else { &track.plays_from };
+    player.set_from(shared(match () {
+        _ if track.title.is_empty() => "",
+        _ if track.is_local() => "Your files",
+        _ => rillune_core::provider::current_source(from),
+    }));
+    player.set_technical(shared(&rillune_core::theme::technical(
+        &track.codec,
+        track.bitrate,
+        track.sample_rate,
+        track.bit_depth,
+    )));
+}
+
 fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
     let player = ui.global::<Player>();
     let Some(track) = st.queue.current().cloned() else {
@@ -971,20 +991,7 @@ fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
         song_look(ui, app);
     }
     player.set_album(shared(&track.album));
-    player.set_quality(shared(&quality_badge(&track)));
-    player.set_sound(shared(&rillune_core::model::sound_badge(&track)));
-    let from = if track.plays_from.is_empty() { &track.source } else { &track.plays_from };
-    player.set_from(shared(match () {
-        _ if track.title.is_empty() => "",
-        _ if track.is_local() => "Your files",
-        _ => rillune_core::provider::current_source(from),
-    }));
-    player.set_technical(shared(&rillune_core::theme::technical(
-        &track.codec,
-        track.bitrate,
-        track.sample_rate,
-        track.bit_depth,
-    )));
+    quality(ui, &track);
     for model in app.every_model() {
         model.set_playing(&track.id);
     }
@@ -1087,9 +1094,17 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         queue_changed(ui, app, &st);
     }
     let id = st.queue.current().map(|t| t.id.clone()).unwrap_or_default();
+    // How it was made is known a moment after it begins, and may change with its source.
+    let made = st.queue.current().map(|t| (t.codec.clone(), t.bitrate, t.sample_rate, t.bit_depth, t.plays_from.clone())).unwrap_or_default();
     if id != app.last_track {
         app.last_track = id;
+        app.last_made = made;
         now_playing(ui, app, &st);
+    } else if made != app.last_made {
+        app.last_made = made;
+        if let Some(track) = st.queue.current() {
+            quality(ui, track);
+        }
     }
     // A window moved to a screen of another density decodes its covers again.
     zoom(ui, app.slim.text_size);
@@ -1153,9 +1168,6 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
     }
     let nav = ui.global::<Nav>();
     let lyrics_visible = nav.get_page() == Page::Lyrics || nav.get_panel_visible();
-    if nav.get_apple() && nav.get_full_screen() != ui.window().is_fullscreen() {
-        nav.set_full_screen(ui.window().is_fullscreen());
-    }
     st.playing && active.is_some() && lyrics_visible
 }
 
@@ -1474,7 +1486,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     let ui = AppWindow::new()?;
     // What the start needed and nothing else does.
     slint::Timer::single_shot(Duration::from_secs(15), rillune_core::memory::give_back);
-    ui.set_frameless(frame::FRAMELESS);
+    ui.set_frameless(true);
     ui.global::<Nav>().set_apple(cfg!(target_os = "macos"));
     let held = Rc::new(RefCell::new(Covers::default()));
     held.borrow_mut().set_scale(ui.window().scale_factor());
@@ -1532,6 +1544,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         discord,
         discord_status: discord::Status::Off,
         last_track: String::new(),
+        last_made: Default::default(),
         played: String::new(),
         session: Vec::new(),
         radio_for: String::new(),

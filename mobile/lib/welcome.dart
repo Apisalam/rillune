@@ -13,7 +13,10 @@ import 'tone.dart';
 
 /// The first steps: four of them, each of which can wait.
 class WelcomeScreen extends StatefulWidget {
-  const WelcomeScreen({super.key});
+  const WelcomeScreen({super.key, this.only = false});
+
+  /// Only which artists they listen to, which can be told at any time.
+  final bool only;
   @override
   State<WelcomeScreen> createState() => _WelcomeState();
 }
@@ -29,6 +32,9 @@ class _WelcomeState extends State<WelcomeScreen> {
   final words = TextEditingController();
   Timer? settle;
   int asked = 0;
+
+  /// Why there are no artists to show: nothing yet, nothing found, or no way to them.
+  bool looked = false, failed = false;
 
   @override
   void initState() {
@@ -60,14 +66,20 @@ class _WelcomeState extends State<WelcomeScreen> {
 
   Future<void> find(String text) async {
     final mine = ++asked;
+    setState(() => failed = looked = false);
     try {
       final got = await App.it.ask('taste', {'query': text, 'country': country}) as Map;
       if (!mounted || mine != asked) return;
       setState(() {
         artists = mapsOf(got['cards']);
+        looked = true;
         if (text.isEmpty && picked.isEmpty) picked.addAll((got['picked'] as List).map((e) => '$e'));
+        // Whoever was picked before is there to be taken back.
+        if (text.isEmpty) artists = [for (final p in picked) if (!artists.any((a) => a['title'] == p)) {'title': p, 'thumbnail': ''}, ...artists];
       });
-    } catch (_) {}
+    } catch (_) {
+      if (mounted && mine == asked) setState(() => failed = looked = true);
+    }
   }
 
   void to(int i) {
@@ -77,6 +89,11 @@ class _WelcomeState extends State<WelcomeScreen> {
 
   Future<void> end() async {
     await App.it.act('taste_set', {'names': picked.toList()});
+    if (widget.only) {
+      if (mounted) Navigator.of(context).pop();
+      App.it.changed();
+      return;
+    }
     await App.it.act('phone_set', {'values': {'welcomed': true, 'seen': version}});
     App.it.phone['welcomed'] = true;
     App.it.phone['seen'] = version;
@@ -90,9 +107,9 @@ class _WelcomeState extends State<WelcomeScreen> {
           SizedBox(
             height: 48,
             child: Row(children: [
-              for (var i = 0; i < 4; i++) Padding(padding: const EdgeInsets.only(right: 10), child: Opacity(opacity: i <= n ? 1 : .45, child: Moon(24, const [.3, .55, .8, .97][i], craters: false, glow: i == n))),
+              if (!widget.only) for (var i = 0; i < 4; i++) Padding(padding: const EdgeInsets.only(right: 10), child: Opacity(opacity: i <= n ? 1 : .45, child: Moon(24, const [.3, .55, .8, .97][i], craters: false, glow: i == n))),
               const Spacer(),
-              Press(onTap: end, child: Padding(padding: const EdgeInsets.all(12), child: Text('Skip', style: t.t1.copyWith(color: t.muted)))),
+              Press(onTap: widget.only ? () => Navigator.of(context).pop() : end, child: Padding(padding: const EdgeInsets.all(12), child: Text(widget.only ? 'Close' : 'Skip', style: t.t1.copyWith(color: t.muted)))),
             ]),
           ),
           const SizedBox(height: 14),
@@ -196,7 +213,11 @@ class _WelcomeState extends State<WelcomeScreen> {
         }),
         const SizedBox(height: 14),
         Expanded(
-          child: artists.isEmpty
+          child: failed
+              ? Nothing('The artists could not be fetched', 'Check the connection. You can also do this later, in Settings.', moon: .12, action: 'Try again', onTap: () => find(words.text.trim()))
+              : looked && artists.isEmpty
+              ? Nothing('Nobody of that name', 'Try it another way, or with fewer letters.', moon: .12)
+              : artists.isEmpty
               ? const Waiting()
               : LayoutBuilder(builder: (_, box) {
                   final n = (box.maxWidth / 116).floor().clamp(3, 6), s = math.min((box.maxWidth - 12 * (n - 1)) / n - 14, 116.0);
@@ -230,7 +251,7 @@ class _WelcomeState extends State<WelcomeScreen> {
                 }),
         ),
       ]),
-      'Start listening',
+      widget.only ? 'Done' : 'Start listening',
       end);
 
   @override
@@ -238,6 +259,7 @@ class _WelcomeState extends State<WelcomeScreen> {
         listenable: App.it,
         builder: (context, _) {
           final t = context.tone;
+          if (widget.only) return Material(color: t.page, child: Stack(children: [const Positioned(left: 0, right: 0, top: 0, child: Sky(height: 620)), SafeArea(child: _taste(t))]));
           return PopScope(
             canPop: step == 0,
             onPopInvokedWithResult: (popped, _) => popped ? null : to(step - 1),

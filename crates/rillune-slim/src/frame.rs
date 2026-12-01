@@ -1,7 +1,7 @@
-//! The window without the system's frame: Rillune's own top bar moves it, its edges
-//! resize it, and the system still gives it its shadow and rounded corners. On macOS the
-//! three buttons stay, where its listeners look for them, and the rest of its bar is
-//! Rillune's: the window reaches up behind them.
+//! The window without the system's frame: Rillune's own top bar moves it, its own buttons
+//! close it, its edges resize it, and the system still gives it its shadow and rounded
+//! corners. It is the same on Windows, Linux and macOS. On macOS the system's bar is still
+//! there for what it does (shadow, corners, edges), but nothing of it is seen.
 
 use crate::{AppWindow, Nav};
 use slint::{
@@ -17,7 +17,8 @@ use slint::{
 };
 use std::time::{Duration, Instant};
 
-pub const FRAMELESS: bool = !cfg!(target_os = "macos");
+/// Whether the edges are taken hold of here. A Mac's window still has the system's.
+const EDGES: bool = !cfg!(target_os = "macos");
 /// How close to the edge a press takes hold of it, in logical pixels.
 const GRIP: f64 = 6.;
 
@@ -42,7 +43,7 @@ fn dress(attributes: WindowAttributes) -> WindowAttributes {
     {
         use slint::winit_030::winit::platform::macos::WindowAttributesExtMacOS;
         // The first click of a window that was behind another does what it was for.
-        attributes.with_titlebar_transparent(true).with_title_hidden(true).with_fullsize_content_view(true).with_accepts_first_mouse(true)
+        attributes.with_titlebar_transparent(true).with_title_hidden(true).with_titlebar_buttons_hidden(true).with_fullsize_content_view(true).with_accepts_first_mouse(true)
     }
     #[cfg(not(any(windows, target_os = "macos")))]
     attributes
@@ -70,9 +71,41 @@ pub fn toggle_maximized(ui: &AppWindow) {
     window.set_maximized(!window.is_maximized());
 }
 
+/// How large a window may be on a screen, of which the system keeps some for itself (a Mac's
+/// menu bar and dock), and where it then begins. Nothing, if it has room as it is.
+fn fitted(window: (u32, u32), screen: (u32, u32), kept: u32) -> Option<((u32, u32), (u32, u32))> {
+    let room = (screen.0, screen.1.saturating_sub(kept));
+    if window.0 <= room.0 && window.1 <= room.1 {
+        return None;
+    }
+    let size = (window.0.min(room.0), window.1.min(room.1));
+    Some((size, ((screen.0 - size.0) / 2, kept / 3)))
+}
+
+/// A screen that is smaller than the window gets a smaller window.
+fn fit(ui: &AppWindow) {
+    ui.window().with_winit_window(|w| {
+        let Some(m) = w.current_monitor().or_else(|| w.primary_monitor()).or_else(|| w.available_monitors().next()) else { return };
+        let (s, room, at) = (w.outer_size(), m.size(), m.position());
+        let kept = if cfg!(target_os = "macos") { (100. * m.scale_factor()) as u32 } else { 0 };
+        if let Some((size, (x, y))) = fitted((s.width, s.height), (room.width, room.height), kept) {
+            let _ = w.request_inner_size(slint::winit_030::winit::dpi::PhysicalSize::new(size.0, size.1));
+            w.set_outer_position(PhysicalPosition::new(at.x + x as i32, at.y + y as i32));
+        }
+    });
+}
+
 /// Listen to the window's own events: the side buttons of the mouse everywhere, and
 /// the top bar and the edges where there is no frame to do it.
 pub fn listen(ui: &AppWindow) {
+    for wait in [0, 250] {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(wait), move || {
+            if let Some(ui) = weak.upgrade() {
+                fit(&ui);
+            }
+        });
+    }
     let weak = ui.as_weak();
     let mut at = PhysicalPosition::new(0., 0.);
     let mut on_edge = false;
@@ -81,7 +114,7 @@ pub fn listen(ui: &AppWindow) {
         let Some(ui) = weak.upgrade() else { return EventResult::Propagate };
         let nav = ui.global::<Nav>();
         let size = window.size();
-        let free = FRAMELESS && !window.is_maximized() && !window.is_fullscreen();
+        let free = EDGES && !window.is_maximized() && !window.is_fullscreen();
         let grip = GRIP * f64::from(window.scale_factor());
         let hold = |at: PhysicalPosition<f64>| {
             free.then(|| edge(at.x, at.y, f64::from(size.width), f64::from(size.height), grip)).flatten()
@@ -131,6 +164,14 @@ pub fn listen(ui: &AppWindow) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_never_larger_than_its_screen() {
+        assert_eq!(fitted((1440, 900), (2560, 1440), 0), None);
+        assert_eq!(fitted((1440, 900), (1440, 900), 0), None);
+        assert_eq!(fitted((1440, 900), (1024, 768), 99), Some(((1024, 669), (0, 33))));
+        assert_eq!(fitted((1440, 900), (1920, 800), 0), Some(((1440, 800), (240, 0))));
+    }
 
     #[test]
     fn the_edges_and_corners_are_taken_hold_of_and_the_inside_is_not() {

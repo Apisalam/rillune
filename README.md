@@ -138,9 +138,10 @@ Everything is on the [latest release](https://github.com/Apisalam/rillune/releas
 New versions come to you: Rillune looks twice a day (you can turn it off), shows what is new, and installs it in one press,
 on every system, after checking its SHA-256. It opens again by itself.
 
-On a computer, Rillune fetches yt-dlp and FFmpeg the first time they are needed and checks their checksums, or uses your
-own copies. The phone app has a small FFmpeg of its own inside, built from the project's signed source by
-[`packaging/ffmpeg-android.sh`](packaging/ffmpeg-android.sh).
+Rillune brings what it needs: on macOS, Linux and Android a small FFmpeg is inside, built from the project's signed source by
+[`packaging/ffmpeg-desktop.sh`](packaging/ffmpeg-desktop.sh) and
+[`packaging/ffmpeg-android.sh`](packaging/ffmpeg-android.sh). On Windows it fetches FFmpeg, and on computers yt-dlp, the first
+time they are needed, and checks their checksums; or it uses your own copies.
 
 <details>
 <summary><b>What has been tried, and what has not</b></summary>

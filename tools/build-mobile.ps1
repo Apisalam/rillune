@@ -19,6 +19,8 @@ try {
     $ErrorActionPreference = 'Continue'
     & cmd /c "cargo ndk -t $Abi -P 26 -o mobile/android/app/src/main/jniLibs build --profile dist -p rillune-mobile"
     if ($LASTEXITCODE -ne 0) { throw 'The player core did not build.' }
+    & (Join-Path $PSScriptRoot 'strip-paths.ps1') "mobile/android/app/src/main/jniLibs/$Abi/librillune_mobile.so"
+    if ($LASTEXITCODE -ne 0 -and -not $?) { throw 'The paths could not be taken out.' }
     # FFmpeg as packaging/ffmpeg-android.sh makes it, and no other.
     $ffmpeg = ".tools/ffmpeg-android/$Abi/libffmpeg.so"
     if (-not (Test-Path $ffmpeg)) { throw "$ffmpeg is missing. The workflow FFmpeg builds it: packaging/ffmpeg-android.sh." }

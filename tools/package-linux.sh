@@ -22,6 +22,14 @@ stage="$here/dist/stage"
 package="$here/dist/rillune_${version}_${architecture}.deb"
 rm -rf "$stage"
 mkdir -p "$stage/usr/bin" "$stage/usr/share/applications" "$stage/DEBIAN"
+# FFmpeg comes along, so that nothing has to be fetched (packaging/ffmpeg-desktop.sh).
+ffmpeg=${FFMPEG:-$here/dist/ffmpeg/ffmpeg}
+if [ -x "$ffmpeg" ]; then
+  mkdir -p "$stage/usr/lib/rillune"
+  install -m 755 "$ffmpeg" "$stage/usr/lib/rillune/ffmpeg"
+else
+  echo "warning: $ffmpeg is missing, so this package comes without FFmpeg"
+fi
 install -m 755 "$binary" "$stage/usr/bin/rillune"
 sed -e "s|@EXEC@|/usr/bin/rillune|" -e "s|@ICON@|rillune|" \
   packaging/rillune.desktop > "$stage/usr/share/applications/rillune.desktop"
@@ -40,6 +48,7 @@ Architecture: $architecture
 Maintainer: apisalam <apisalam@rillune.app>
 Depends: libasound2t64 | libasound2, libxcb1, libxcb-xkb1, libxkbcommon0,
  libxkbcommon-x11-0, libc6, libgcc-s1
+Recommends: pkexec | policykit-1, xdg-utils, xdg-desktop-portal
 Description: music player with lyrics, playlists and a sound lab
  Rillune plays a local library, YouTube and SoundCloud recordings, keeps playlists,
  a queue and a history, shows timed lyrics, and shapes the sound with speed, pitch,

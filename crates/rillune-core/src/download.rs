@@ -241,11 +241,41 @@ pub struct Outcome {
     pub already: bool,
 }
 
+/// Whether a path can be one of this computer. Settings that came from another one (a
+/// library that was copied over) name folders that mean nothing here.
+pub fn of_here(path: &str) -> bool {
+    let p = path.trim();
+    if cfg!(windows) {
+        let b = p.as_bytes();
+        p.starts_with(r"\\") || b.len() > 2 && b[0].is_ascii_alphabetic() && b[1] == b':' && matches!(b[2], b'\\' | b'/')
+    } else {
+        p.starts_with('/') && !p.starts_with("//")
+    }
+}
+
+/// Whether a saved folder still is one here, or can be made again where it was.
+pub fn still_there(path: &str) -> bool {
+    let p = Path::new(path.trim());
+    of_here(path) && (p.is_dir() || p.parent().is_some_and(Path::is_dir))
+}
+
+/// A folder in few words, without the name of whose computer it is: "Downloads, Rillune".
+pub fn folder_words(path: &Path) -> String {
+    let home = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).map(PathBuf::from);
+    let inside = home.as_deref().filter(|h| !h.as_os_str().is_empty()).and_then(|h| path.strip_prefix(h).ok());
+    let parts: Vec<String> = inside.unwrap_or(path).components().filter_map(|c| match c {
+        std::path::Component::Normal(n) => Some(n.to_string_lossy().into_owned()),
+        _ => None,
+    }).collect();
+    let last = parts.len().saturating_sub(2);
+    parts[last..].join(", ")
+}
+
 /// Where finished files go: the folder the person chose, or the system Downloads
 /// folder when the setting is empty — Riff's `getDownloadsDir()`.
 pub fn folder(custom: &str) -> PathBuf {
     let wanted = custom.trim();
-    if !wanted.is_empty() {
+    if !wanted.is_empty() && of_here(wanted) {
         let path = PathBuf::from(wanted);
         if fs::create_dir_all(&path).is_ok() {
             return path;
@@ -642,6 +672,30 @@ mod tests {
         );
         let _ = fs::remove_dir_all(&dir);
     }
+    #[test]
+    fn a_folder_of_another_computer_is_none_here() {
+        let (win, unix) = ([r"C:\Users\a\Music", r"E:\x", r"\\nas\music", "D:/Music"], ["/Users/a/Music", "/home/a", "/mnt/x"]);
+        assert!(win.iter().all(|p| of_here(p) == cfg!(windows)));
+        assert!(unix.iter().all(|p| of_here(p) != cfg!(windows)));
+        assert!(["", "Music", "music/x"].iter().all(|p| !of_here(p)));
+        for foreign in if cfg!(windows) { unix } else { [win[0], win[1], win[2]] } {
+            assert!(folder(foreign).ends_with("Downloads"), "{foreign}");
+            assert!(!still_there(foreign));
+        }
+        assert!(still_there(&std::env::temp_dir().to_string_lossy()));
+    }
+
+    #[test]
+    fn a_folder_is_named_without_whose_it_is() {
+        let home = PathBuf::from(std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")).unwrap());
+        assert_eq!(folder_words(&home.join("Downloads").join("Rillune")), "Downloads, Rillune");
+        assert_eq!(folder_words(&home.join("Music")), "Music");
+        let who = home.file_name().unwrap().to_string_lossy().into_owned();
+        for p in [home.join("a"), home.join("a").join("b").join("c"), home.join("Downloads")] {
+            assert!(!folder_words(&p).contains(&who));
+        }
+    }
+
     #[test]
     fn a_chosen_folder_is_made_and_a_blank_one_falls_back() {
         let dir = scratch("folder");

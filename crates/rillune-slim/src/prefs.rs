@@ -400,9 +400,9 @@ fn music_page(app: &App, more: bool) -> Groups {
                 Pref {
                     action: shared("Choose FFmpeg"),
                     action2: shared("Choose yt-dlp"),
-                    ..row("button", "tool", "Tool locations", format!("yt-dlp: {}  |  FFmpeg: {}", t.yt_dlp.display(), t.ffmpeg.display()))
+                    ..row("button", "tool", "Tool locations", format!("yt-dlp: {}  |  FFmpeg: {}", whereabouts(&t.yt_dlp), whereabouts(&t.ffmpeg)))
                 },
-                button("downloads", "Downloads", rillune_core::download::folder(&s.downloads).display().to_string(), "Choose folder", false),
+                button("downloads", "Downloads", rillune_core::download::folder_words(&rillune_core::download::folder(&s.downloads)), "Choose folder", false),
                 pick(
                     "cache",
                     "Keep at most",
@@ -463,13 +463,25 @@ fn about_page(app: &App) -> Groups {
                     "note",
                     "",
                     "Your library",
-                    format!("{} in {}", crate::plural(app.store.count().unwrap_or(0), "song"), app.data.display()),
+                    format!("{} on this computer", crate::plural(app.store.count().unwrap_or(0), "song")),
                 ),
             ],
         ),
         group("Made with", vec![row("slint", "", "Slint", "")]),
         group("Open-source notices", vec![row("text", "", "", include_str!("../../../packaging/third-party.txt"))]),
     ]
+}
+
+/// Where a program was found, without whose folder it is in.
+fn whereabouts(tool: &std::path::Path) -> String {
+    if !tool.is_file() {
+        return "not found".into();
+    }
+    if tool.starts_with(tools::bin_dir()) {
+        return "Rillune's own".into();
+    }
+    let with_rillune = std::env::current_exe().ok().and_then(|e| Some(e.parent()?.parent()?.to_owned())).is_some_and(|d| tool.starts_with(d.join("Helpers")) || tool.starts_with(d.join("lib/rillune")));
+    if with_rillune { "came with Rillune".into() } else { tool.parent().map(rillune_core::download::folder_words).filter(|f| !f.is_empty()).unwrap_or_else(|| "found".into()) }
 }
 
 fn tools_note(app: &App) -> String {
