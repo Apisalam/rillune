@@ -4057,6 +4057,7 @@ pub fn run() -> anyhow::Result<()> {
                 eprintln!("Rillune could not register its own fonts: {e}");
             }
             cx.bind_keys(keys::bindings());
+            cx.bind_keys(keys::mac_bindings());
             Theme::change(ThemeMode::Dark, None, cx);
             let saved = Store::open(&store::data_dir().join("library.sqlite"))
                 .and_then(|s| s.state::<Settings>("settings"))

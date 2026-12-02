@@ -123,6 +123,11 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         key-pressed(e) => {
+            // A Mac's own keys (Slint names Command "control" there, and Control "meta").
+            if (Nav.apple && e.modifiers.control && e.modifiers.meta && e.text == "f") { Nav.window("maximize"); return accept; }
+            if (Nav.apple && e.modifiers.control && e.text == "q") { Nav.window("quit"); return accept; }
+            if (Nav.apple && e.modifiers.control && e.text == "w") { Nav.window("close"); return accept; }
+            if (Nav.apple && e.modifiers.control && e.text == "m") { Nav.window("minimize"); return accept; }
             if (e.modifiers.control && (e.text == "f" || e.text == "k")) {
                 Nav.navigate(Page.search);
                 Lists.focus-search += 1;

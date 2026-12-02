@@ -747,7 +747,10 @@ impl PlayerApp {
                 t.minimise_requests += 1;
                 window.minimize_window();
             })))
-            .child(self.col_tool("col-max", "maximize", "Maximize", false).on_click(|_, w, _| w.zoom_window()))
+            .child(self.col_tool("col-max", "maximize", "Maximize", false).on_click(|_, w, _| {
+                // On a Mac it does what the green button does.
+                if cfg!(target_os = "macos") { w.toggle_fullscreen() } else { w.zoom_window() }
+            }))
             .child(self.col_tool("col-close", "close", "Close", false).on_click(cx.listener(|t, _, window, cx| {
                 if t.close_requested(window, cx) {
                     cx.quit();

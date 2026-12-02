@@ -2190,6 +2190,10 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             "maximize" if ui.global::<Nav>().get_mini() => ui.global::<Nav>().invoke_mini_player(),
             "maximize" if ui.global::<Nav>().get_page() == Page::Lyrics => ui.window().set_fullscreen(!ui.window().is_fullscreen()),
             "maximize" => frame::toggle_maximized(&ui),
+            "quit" => {
+                a.borrow().save();
+                let _ = slint::quit_event_loop();
+            }
             _ => {
                 let app = a.borrow();
                 if app.settings.keep_in_tray && app.desk.tray.is_some() {

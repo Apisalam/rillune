@@ -153,6 +153,12 @@ class App extends ChangeNotifier {
       if (call.method == 'car') return Car.it.told('${call.arguments}');
       if (call.method == 'car_play') return Car.it.asked('${call.arguments}');
       if (call.method == 'network') await network('${call.arguments}');
+      // The output went away or changed (iPhone): opened anew, and paused where it went away.
+      if (call.method == 'route') {
+        if ('${call.arguments}' == 'gone' && playing.playing) await act('pause');
+        await act('renew');
+        return true;
+      }
       if (call.method == 'open') _asked('${call.arguments}');
       if (call.method == 'do') await _pressed('${call.arguments}');
       if (call.method == 'hello') await _hello();

@@ -82,6 +82,10 @@ pub fn minimize(ui: &AppWindow) {
 
 pub fn toggle_maximized(ui: &AppWindow) {
     let window = ui.window();
+    // On a Mac it does what the green button does: the screen to itself.
+    if cfg!(target_os = "macos") {
+        return window.set_fullscreen(!window.is_fullscreen());
+    }
     window.set_maximized(!window.is_maximized());
 }
 

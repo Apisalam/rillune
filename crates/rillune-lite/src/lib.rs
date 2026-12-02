@@ -29,7 +29,7 @@ use winit::{
     dpi::PhysicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, ModifiersState, NamedKey},
     window::{Icon, Window, WindowId},
 };
 
@@ -41,6 +41,8 @@ pub enum Exit {
 }
 
 struct Lite {
+    /// The keys held with another, for a Mac's own Command keys.
+    mods: ModifiersState,
     engine: Engine,
     store: Store,
     settings: Settings,
@@ -129,6 +131,7 @@ impl Lite {
         let zoom = store.state::<Option<u32>>("classic-zoom").ok().flatten().unwrap_or(2);
         let skin = std::fs::read(data.join("classic-skin.wsz")).ok().and_then(|b| Skin::read(&b).ok()).unwrap_or_else(Skin::own);
         Ok(Self {
+            mods: ModifiersState::empty(),
             engine,
             store,
             settings,
@@ -967,6 +970,20 @@ impl ApplicationHandler<()> for Lite {
                     self.add_paths(vec![path]);
                 }
                 self.redraw();
+            }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            // A Mac's own keys: Command Q and W end it as closing does, Command M puts it away.
+            WindowEvent::KeyboardInput { event, .. }
+                if cfg!(target_os = "macos") && event.state == ElementState::Pressed && self.mods.super_key() && matches!(event.logical_key.as_ref(), Key::Character("q" | "w" | "m")) =>
+            {
+                if event.logical_key.as_ref() == Key::Character("m") {
+                    if let Some(w) = &self.window {
+                        w.set_minimized(true);
+                    }
+                } else {
+                    self.save();
+                    event_loop.exit();
+                }
             }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let pos = self.state.position;
