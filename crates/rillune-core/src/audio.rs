@@ -606,7 +606,17 @@ impl Owner {
     /// Play a song. `fade` is how long it takes to come in, if it does not start at once.
     fn open(&mut self, ready: Ready, fade: f32) -> Result<()> {
         let index = self.state.queue.current.unwrap_or_default();
-        let (song, source) = self.build(ready, index)?;
+        let (song, mut source) = self.build(ready, index)?;
+        let seek = self
+            .pending_seek
+            .take()
+            .unwrap_or_default()
+            .clamp(0., song.duration);
+        // The song is moved to its place before the player has it: a player moves only as
+        // the output takes its sound, and one that has not begun to would be waited for.
+        if seek > 0. {
+            source.try_seek(Duration::from_secs_f32(seek))?;
+        }
         self.output(song.rate)?;
         let sink = self.output.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Audio output is unavailable. Choose an available device in Settings.")
@@ -617,20 +627,8 @@ impl Owner {
             song.fade.come_in(fade);
         }
         player.append(source);
-        let seek = self
-            .pending_seek
-            .take()
-            .unwrap_or_default()
-            .clamp(0., song.duration);
         let paused = std::mem::take(&mut self.pending_pause);
-        let sounding = self.player.replace(player);
-        if seek > 0.
-            && let Err(e) = self.seek_player(seek)
-        {
-            self.player = sounding;
-            return Err(e);
-        }
-        drop(sounding);
+        self.player = Some(player);
         if paused && let Some(p) = &self.player {
             p.pause();
         }
@@ -698,6 +696,10 @@ impl Owner {
         }
     }
     fn select(&mut self, i: usize) {
+        self.select_at(i, 0.);
+    }
+    /// Begin a song at a place in it.
+    fn select_at(&mut self, i: usize, at: f32) {
         if i >= self.state.queue.tracks.len() {
             return;
         }
@@ -734,7 +736,7 @@ impl Owner {
         self.outgoing_decode.take();
         Arc::make_mut(&mut self.state.queue).current = Some(i);
         Arc::make_mut(&mut self.state.queue).position = 0.;
-        self.pending_seek = None;
+        self.pending_seek = (at > 0.).then_some(at);
         self.pending_pause = false;
         self.state.position = 0.;
         self.state.duration = self.state.queue.tracks[i].duration as f32;
@@ -922,16 +924,11 @@ impl Owner {
     fn resume_at(&mut self, pos: f32, paused: bool) {
         let Some(i) = self.state.queue.current else { return };
         self.by_itself = false;
-        self.pending_seek = None;
-        self.select(i);
+        self.select_at(i, pos);
         if self.state.loading {
-            self.pending_seek = Some(pos);
             self.pending_pause = paused;
-        } else {
-            self.command(Command::Seek(pos));
-            if paused {
-                self.command(Command::Pause);
-            }
+        } else if paused {
+            self.command(Command::Pause);
         }
         // An output that would not open has not moved the place in the song.
         if self.player.is_none() {
@@ -1620,6 +1617,44 @@ mod tests {
         owner.state.loading = true;
         owner.command(Command::Pause);
         assert!(owner.pending_pause);
+    }
+    /// An output that has not begun to take sound, as one that is waking up or asleep: a
+    /// song still goes on at its place, and the player does not wait for the output to run.
+    #[test]
+    fn a_song_goes_on_at_its_place_on_an_output_that_does_not_run() {
+        let dir = std::env::temp_dir().join(format!("rillune-still-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        let data: Vec<u8> = (0..44_100 * 4).flat_map(|i: i32| [((i % 100) as i16 * 80).to_le_bytes(); 2].concat()).collect();
+        let mut file = Vec::from(*b"RIFF");
+        file.extend((36 + data.len() as u32).to_le_bytes());
+        file.extend(*b"WAVEfmt ");
+        for v in [16u32, 0x0002_0001, 44_100, 176_400, 0x0010_0004] {
+            file.extend(v.to_le_bytes());
+        }
+        file.extend(*b"data");
+        file.extend((data.len() as u32).to_le_bytes());
+        file.extend(data);
+        std::fs::write(&path, file).unwrap();
+        let track = Track { id: "t".into(), source: "Local".into(), location: path.to_string_lossy().into(), duration: 4., ..Track::default() };
+        let (done, came) = mpsc::channel();
+        let cache = dir.join("cache");
+        std::thread::spawn(move || {
+            let queue = Queue { tracks: vec![track], current: Some(0), ..Queue::default() };
+            let mut owner = Owner::new(Settings::default(), Arc::new(queue), cache, Arc::new(Mutex::new(Levels::default())));
+            // Nobody takes what is mixed here.
+            let (mixer, _out) = rodio::mixer::mixer(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap());
+            owner.output = Some(Output::There(mixer));
+            owner.resume_at(2., true);
+            let _ = done.send((owner.player.is_some(), owner.state.playing, owner.source_position()));
+            // The output is kept until the answer is in.
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let answer = came.recv_timeout(Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (loaded, playing, at) = answer.expect("the player waited for an output that does not run");
+        assert!(loaded && !playing);
+        assert!((at - 2.).abs() < 0.05, "{at}");
     }
 }
 
