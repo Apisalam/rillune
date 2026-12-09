@@ -744,6 +744,7 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
         }
         Page::Stats => list::load_stats(ui, app),
         Page::Downloads => app.saving.fresh(),
+        Page::Search => pages::shown(ui, app),
         Page::Collection => {
             if let Some((kind, key)) = &view.collection {
                 load_collection(ui, app, kind, key);
@@ -1359,6 +1360,14 @@ fn rest(ui: &AppWindow, app: &mut App) {
         app.cloud.forget();
         app.found_local.set(Vec::new());
         app.seek.forget();
+        // The cards of a search hold their covers; they are made again when it is shown.
+        ui.global::<Lists>().set_found_cards(ModelRc::default());
+    }
+    // So do Home's shelves, and Home is made again whenever it is shown.
+    if app.view.page != Page::Home {
+        let lists = ui.global::<Lists>();
+        lists.set_shelves(ModelRc::default());
+        lists.set_jump(ModelRc::default());
     }
     rillune_core::memory::give_back();
     let (n, _) = app.covers.borrow().kept();

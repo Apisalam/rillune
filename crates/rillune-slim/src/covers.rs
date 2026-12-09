@@ -73,7 +73,8 @@ pub fn decode(path: &Path, size: u32) -> Option<Image> {
     let img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
     // Halving first costs little and leaves the filter few pixels to weigh.
     let img = if side > size * 3 { img.thumbnail_exact(size * 2, size * 2) } else { img };
-    let rgba = img.resize_exact(size, size, image::imageops::FilterType::CatmullRom).to_rgba8();
+    // into_rgba8 takes over pixels that are already RGBA instead of copying them once more.
+    let rgba = img.resize_exact(size, size, image::imageops::FilterType::CatmullRom).into_rgba8();
     Some(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), size, size)))
 }
 
