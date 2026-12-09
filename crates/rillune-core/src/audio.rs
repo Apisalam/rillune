@@ -390,15 +390,19 @@ impl Owner {
             r.hush();
         }
     }
-    /// Move the player to a place in its song. Sound has to run for that, and for a
-    /// device it only runs while the device takes it.
+    /// Move the player to a place in its song. A device's sound runs while this is done.
+    /// This computer's output is not waited for, as rodio's seek would: one that has not
+    /// begun to take sound would keep the engine from everything else. The song moves
+    /// there as the output next takes its sound.
     fn seek_player(&self, to: f32) -> Result<()> {
         let Some(p) = &self.player else { return Ok(()) };
-        let to = Duration::from_secs_f32(to.max(0.));
-        Ok(match &self.remote {
-            Some(r) => r.running(|| p.try_seek(to)),
-            None => p.try_seek(to),
-        }?)
+        match &self.remote {
+            Some(r) => Ok(r.running(|| p.try_seek(Duration::from_secs_f32(to.max(0.))))?),
+            None => {
+                self.clock.move_to(f64::from(to));
+                Ok(())
+            }
+        }
     }
     /// The output, opened if it is not. In exclusive mode a song at another sample
     /// rate reopens the device at that rate, so it plays at its own; a crossfade
@@ -707,6 +711,7 @@ impl Owner {
         // shorter fade: whoever presses a button wants to hear what it did.
         let fade = self.settings.crossfade.min(1.5);
         if fade > 0.
+            && at <= 0.
             && self.state.playing
             && !self.by_itself
             && self.queued.is_none()
@@ -966,12 +971,7 @@ impl Owner {
                     self.state.playing = true;
                 } else if !self.state.loading && !self.state.queue.tracks.is_empty() {
                     let seek = self.state.queue.position;
-                    self.select(self.state.queue.current.unwrap_or(0));
-                    if self.state.loading {
-                        self.pending_seek = Some(seek)
-                    } else if seek > 0. {
-                        self.command(Command::Seek(seek));
-                    }
+                    self.select_at(self.state.queue.current.unwrap_or(0), seek);
                 }
             }
             Command::Pause => {
@@ -1252,6 +1252,10 @@ impl Owner {
             self.preload();
         }
         self.mend();
+        if let Some(why) = self.clock.failed() {
+            self.state.status = why;
+            self.changed = true;
+        }
         self.state.position = self.source_position();
         if let Some(now) = self.remote.as_ref().map(Remote::state)
             && self.state.elsewhere.as_ref() != Some(&now)
@@ -1618,11 +1622,11 @@ mod tests {
         owner.command(Command::Pause);
         assert!(owner.pending_pause);
     }
-    /// An output that has not begun to take sound, as one that is waking up or asleep: a
-    /// song still goes on at its place, and the player does not wait for the output to run.
-    #[test]
-    fn a_song_goes_on_at_its_place_on_an_output_that_does_not_run() {
-        let dir = std::env::temp_dir().join(format!("rillune-still-{}", std::process::id()));
+    /// What an engine does with a song on an output that has not begun to take sound, as
+    /// one that is waking up or asleep. Whatever is pressed is done at once: nothing waits
+    /// for the output to run. The engine's player, whether it plays, and where it is.
+    fn still(act: impl FnOnce(&mut Owner) + Send + 'static) -> (bool, bool, f32) {
+        let dir = std::env::temp_dir().join(format!("rillune-still-{}-{}", std::process::id(), fastrand::u32(..)));
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("tone.wav");
         let data: Vec<u8> = (0..44_100 * 4).flat_map(|i: i32| [((i % 100) as i16 * 80).to_le_bytes(); 2].concat()).collect();
@@ -1645,16 +1649,70 @@ mod tests {
             // Nobody takes what is mixed here.
             let (mixer, _out) = rodio::mixer::mixer(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap());
             owner.output = Some(Output::There(mixer));
-            owner.resume_at(2., true);
+            act(&mut owner);
+            owner.poll();
             let _ = done.send((owner.player.is_some(), owner.state.playing, owner.source_position()));
             // The output is kept until the answer is in.
             std::thread::sleep(Duration::from_millis(100));
         });
         let answer = came.recv_timeout(Duration::from_secs(3));
         let _ = std::fs::remove_dir_all(&dir);
-        let (loaded, playing, at) = answer.expect("the player waited for an output that does not run");
+        answer.expect("the engine waited for an output that does not run")
+    }
+    #[test]
+    fn a_song_goes_on_at_its_place_on_an_output_that_does_not_run() {
+        let (loaded, playing, at) = still(|o| o.resume_at(2., true));
         assert!(loaded && !playing);
         assert!((at - 2.).abs() < 0.05, "{at}");
+    }
+    #[test]
+    fn a_seek_is_done_at_once_on_an_output_that_does_not_run() {
+        let (loaded, playing, at) = still(|o| {
+            o.command(Command::Play);
+            o.command(Command::Seek(2.5));
+        });
+        assert!(loaded && playing);
+        assert!((at - 2.5).abs() < 0.05, "{at}");
+    }
+    #[test]
+    fn a_song_is_moved_where_it_was_asked_to_once_its_sound_is_taken() {
+        let dir = std::env::temp_dir().join(format!("rillune-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        // A second of silence, then three of a tone: where it is can be heard.
+        let data: Vec<u8> = (0..44_100 * 4).flat_map(|i: i32| [(if i < 44_100 { 0 } else { 8000 - (i % 100) as i16 * 160 }).to_le_bytes(); 2].concat()).collect();
+        let mut file = Vec::from(*b"RIFF");
+        file.extend((36 + data.len() as u32).to_le_bytes());
+        file.extend(*b"WAVEfmt ");
+        for v in [16u32, 0x0002_0001, 44_100, 176_400, 0x0010_0004] {
+            file.extend(v.to_le_bytes());
+        }
+        file.extend(*b"data");
+        file.extend((data.len() as u32).to_le_bytes());
+        file.extend(data);
+        std::fs::write(&path, file).unwrap();
+        let track = Track { id: "t".into(), source: "Local".into(), location: path.to_string_lossy().into(), duration: 4., ..Track::default() };
+        let queue = Queue { tracks: vec![track], current: Some(0), ..Queue::default() };
+        let settings = Settings { volume: 1., crossfade: 0., ..Settings::default() };
+        let mut owner = Owner::new(settings, Arc::new(queue), dir.join("cache"), Arc::new(Mutex::new(Levels::default())));
+        let (mixer, mut out) = rodio::mixer::mixer(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap());
+        owner.output = Some(Output::There(mixer));
+        owner.command(Command::Play);
+        owner.command(Command::Seek(2.));
+        let taken: Vec<f32> = out.by_ref().take(44_100 / 5 * 2).collect();
+        let at = owner.source_position();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((at - 2.2).abs() < 0.05, "{at}");
+        assert!(taken[4_410..].iter().any(|s| s.abs() > 0.1), "it is still in the silence at the start");
+    }
+    #[test]
+    fn play_goes_on_from_where_it_was_on_an_output_that_does_not_run() {
+        let (loaded, playing, at) = still(|o| {
+            Arc::make_mut(&mut o.state.queue).position = 1.5;
+            o.command(Command::Play);
+        });
+        assert!(loaded && playing);
+        assert!((at - 1.5).abs() < 0.05, "{at}");
     }
 }
 
