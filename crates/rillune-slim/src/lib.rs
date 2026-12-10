@@ -1321,7 +1321,9 @@ fn words_font(name: &str) -> &'static str {
 fn zoom(ui: &AppWindow, percent: u32) {
     use slint::{platform::WindowEvent, winit_030::WinitWindowAccessor};
     let window = ui.window();
-    let Some(system) = window.with_winit_window(|w| w.scale_factor() as f32) else { return };
+    // A scale asked for by SLINT_SCALE_FACTOR (as the measurements do) stands for the screen's.
+    let asked = std::env::var("SLINT_SCALE_FACTOR").ok().and_then(|s| s.parse::<f32>().ok()).filter(|s| *s > 0.);
+    let Some(system) = asked.or_else(|| window.with_winit_window(|w| w.scale_factor() as f32)) else { return };
     let wanted = system * percent.clamp(80, 140) as f32 / 100.;
     if (window.scale_factor() - wanted).abs() > 0.004 {
         let size = window.size();
