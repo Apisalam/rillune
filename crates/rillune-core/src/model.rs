@@ -532,6 +532,9 @@ pub struct Settings {
     pub auto_update: bool,
     /// The Unix second of the last look for a release.
     pub update_checked: i64,
+    /// The last look at all, and how many in a row have failed since the last one that worked.
+    pub update_tried: i64,
+    pub update_misses: u32,
     /// A version the listener chose to skip; it is not offered again.
     pub update_skipped: String,
     /// Windows: take the output device for Rillune alone (WASAPI exclusive mode), at
@@ -619,6 +622,8 @@ impl Default for Settings {
             discord_show_artist: true,
             auto_update: true,
             update_checked: 0,
+            update_tried: 0,
+            update_misses: 0,
             update_skipped: String::new(),
             lastfm_key: String::new(),
             lastfm_secret: String::new(),
@@ -661,6 +666,20 @@ impl Preset {
 
 /// Speed and pitch, and everything else the Sound Lab sets: one place for every edition.
 impl Settings {
+    /// Whether a look for a new version is due now. `starting`: Rillune has just been opened.
+    pub fn update_due(&self, now: i64, starting: bool) -> bool {
+        crate::update::due(self.update_checked, self.update_tried, self.update_misses, now, starting)
+    }
+    /// A look was made; `worked`: GitHub answered.
+    pub fn update_looked(&mut self, worked: bool, now: i64) {
+        self.update_tried = now;
+        if worked {
+            self.update_checked = now;
+            self.update_misses = 0;
+        } else {
+            self.update_misses = self.update_misses.saturating_add(1);
+        }
+    }
     /// Whether speed and pitch are one control. They are, for everyone who never parted them.
     pub fn linked(&self) -> bool {
         if self.pitch_chosen { self.link_pitch } else { self.link_pitch || (self.pitch - semitones(self.speed)).abs() < 0.1 }

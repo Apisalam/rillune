@@ -21,9 +21,26 @@ actions!(
         ToggleLibrary,
         GoBack,
         GoForward,
-        OpenSettings
+        OpenSettings,
+        MacQuit,
+        MacClose,
+        MacMinimize,
+        MacFullscreen
     ]
 );
+
+/// A Mac's own keys for its windows, which Rillune's own window buttons must not take away.
+pub(super) fn mac_bindings() -> Vec<KeyBinding> {
+    if !cfg!(target_os = "macos") {
+        return Vec::new();
+    }
+    vec![
+        KeyBinding::new("cmd-q", MacQuit, None),
+        KeyBinding::new("cmd-w", MacClose, None),
+        KeyBinding::new("cmd-m", MacMinimize, None),
+        KeyBinding::new("ctrl-cmd-f", MacFullscreen, None),
+    ]
+}
 
 /// Anywhere but in a text field. A shortcut that matches is taken before the key is
 /// ever typed, so without this an "m" in a search muted the song instead.
@@ -208,6 +225,17 @@ pub(super) fn with_keys(root: Div, entity: &Entity<PlayerApp>, window: &Window) 
     }))
     .on_action(guarded::<GoBack>(entity, window, |this, _, cx| this.go_back(cx)))
     .on_action(guarded::<GoForward>(entity, window, |this, _, cx| this.go_forward(cx)))
+    .on_action(window.listener_for(entity, |this, _: &MacQuit, _, cx| {
+        this.save();
+        cx.quit();
+    }))
+    .on_action(window.listener_for(entity, |this, _: &MacClose, window, cx| {
+        if this.close_requested(window, cx) {
+            cx.quit();
+        }
+    }))
+    .on_action(window.listener_for(entity, |_, _: &MacMinimize, window, _| window.minimize_window()))
+    .on_action(window.listener_for(entity, |_, _: &MacFullscreen, window, _| window.toggle_fullscreen()))
     .on_action(guarded::<OpenSettings>(entity, window, |this, _, cx| {
         this.toggle_settings();
         cx.notify();

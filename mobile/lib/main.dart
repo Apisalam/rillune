@@ -213,6 +213,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   @override
   void didChangeAppLifecycleState(AppLifecycleState state) {
     if (state == AppLifecycleState.paused) App.it.act('save');
+    if (state == AppLifecycleState.resumed) App.it.onFront?.call();
   }
 
   void say() {

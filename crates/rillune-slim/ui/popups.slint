@@ -132,6 +132,39 @@ component WindowButton inherits Rectangle {
 }
 
 // Minimise, maximise and close, in the top bar's corner.
+// A Mac's three lights: close, minimise and the screen to itself, with their marks when the
+// pointer is over them.
+export component MacLights inherits Rectangle {
+    width: 3 * 12px + 2 * 8px;
+    height: 12px;
+    property <[{what: string, colour: color, mark: image, name: string}]> lights: [
+        { what: "close", colour: #ff5f57, mark: Icons.close, name: "Close" },
+        { what: "minimize", colour: #febc2e, mark: Icons.minimize, name: "Minimise" },
+        { what: "maximize", colour: #28c840, mark: Icons.maximize, name: "Full screen" },
+    ];
+    // One area for the three: the pointer over any of them shows the marks of all three.
+    over := TouchArea {
+        clicked => {
+            if (self.mouse-x <= 12px) { Nav.window("close"); }
+            else if (self.mouse-x >= 20px && self.mouse-x <= 32px) { Nav.window("minimize"); }
+            else if (self.mouse-x >= 40px) { Nav.window("maximize"); }
+        }
+    }
+    for l[i] in root.lights: Rectangle {
+        x: i * 20px;
+        width: 12px;
+        height: 12px;
+        border-radius: 6px;
+        background: l.colour;
+        border-width: 0.5px;
+        border-color: #00000033;
+        accessible-role: button;
+        accessible-label: l.name;
+        accessible-action-default => { Nav.window(l.what); }
+        if over.has-hover: Image { source: l.mark; width: 8px; height: 8px; colorize: #00000099; }
+    }
+}
+
 export component WindowButtons inherits HorizontalLayout {
     in property <color> ink: Theme.muted;
     out property <bool> hot: one.hot || two.hot || three.hot;

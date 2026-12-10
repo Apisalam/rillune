@@ -129,7 +129,7 @@ pub(crate) fn check(app: &mut App, asked: bool) {
     app.prefs.away(move || {
         let found = update::latest().map_err(|e| e.to_string());
         Box::new(move |ui, app| {
-            app.settings.update_checked = unix_now();
+            app.settings.update_looked(found.is_ok(), unix_now());
             app.prefs.update = match found {
                 Ok(Some(r)) if !r.here() => {
                     if asked {
@@ -169,10 +169,11 @@ pub(crate) fn check(app: &mut App, asked: bool) {
     });
 }
 
-/// The look when it is on and due: a while after start, and as long as Rillune is open.
-pub(crate) fn check_soon(app: &mut App) {
+/// The look when it is on and due: at the start, and every ten minutes asked again while
+/// Rillune is open, which also finds a computer that slept over the time.
+pub(crate) fn check_soon(app: &mut App, starting: bool) {
     let s = &app.settings;
-    if s.auto_update && !s.offline && std::env::var_os("RILLUNE_NO_SYSTEM").is_none() && update::due(s.update_checked, unix_now()) {
+    if s.auto_update && !s.offline && std::env::var_os("RILLUNE_NO_SYSTEM").is_none() && s.update_due(unix_now(), starting) {
         check(app, false);
     }
 }
@@ -275,9 +276,9 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     }));
     let a = app.clone();
     let timer = slint::Timer::default();
-    timer.start(slint::TimerMode::Repeated, Duration::from_secs(30 * 60), move || {
+    timer.start(slint::TimerMode::Repeated, Duration::from_secs(10 * 60), move || {
         if let Ok(mut app) = a.try_borrow_mut() {
-            check_soon(&mut app);
+            check_soon(&mut app, false);
         }
     });
     // As long as the window is.
@@ -287,8 +288,8 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
 /// A made-up release, for the pictures.
 pub(crate) fn pictured(ui: &AppWindow, app: &mut App, stage: i32) {
     let release = Release {
-        version: "0.4.0".into(),
-        notes: include_str!("../../../packaging/release-0.4.0.md").into(),
+        version: "0.4.1".into(),
+        notes: include_str!("../../../packaging/release-0.4.1.md").into(),
         page: String::new(),
         installer: None,
         checksum: None,

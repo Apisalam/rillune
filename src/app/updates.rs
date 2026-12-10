@@ -29,12 +29,23 @@ impl PlayerApp {
         if headless || !self.settings.auto_update || self.settings.offline {
             return;
         }
-        if !update::due(self.settings.update_checked, crate::integrations::unix_now()) {
-            return;
-        }
+        // At the start, and asked again every ten minutes: the clock decides, so a computer
+        // that slept over the time looks as soon as it wakes.
         cx.spawn(async move |this, cx| {
             cx.background_executor().timer(Duration::from_secs(8)).await;
-            let _ = this.update(cx, |app, cx| app.check_updates(false, cx));
+            let mut starting = true;
+            loop {
+                let going = this.update(cx, |app, cx| {
+                    if app.settings.auto_update && !app.settings.offline && app.settings.update_due(crate::integrations::unix_now(), starting) {
+                        app.check_updates(false, cx);
+                    }
+                });
+                if going.is_err() {
+                    return;
+                }
+                starting = false;
+                cx.background_executor().timer(Duration::from_secs(600)).await;
+            }
         })
         .detach();
     }
@@ -53,7 +64,7 @@ impl PlayerApp {
         cx.spawn(async move |this, cx| {
             let found = cx.background_executor().spawn(async { update::latest() }).await;
             let _ = this.update(cx, |app, cx| {
-                app.settings.update_checked = crate::integrations::unix_now();
+                app.settings.update_looked(found.is_ok(), crate::integrations::unix_now());
                 app.update = match found {
                     Ok(Some(release)) if !release.here() => {
                         if asked {

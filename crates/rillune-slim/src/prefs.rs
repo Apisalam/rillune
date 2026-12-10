@@ -480,6 +480,25 @@ fn whereabouts(tool: &std::path::Path) -> String {
     if with_rillune { "came with Rillune".into() } else { tool.parent().map(rillune_core::download::folder_words).filter(|f| !f.is_empty()).unwrap_or_else(|| "found".into()) }
 }
 
+/// yt-dlp and FFmpeg, fetched into Rillune's own folder: when asked, and by itself at the
+/// start when one is missing. `asked`: the press of the button, which is told what happened.
+pub(crate) fn fetch_tools(app: &mut App, asked: bool) {
+    let (shared, tools) = (app.prefs.setup.clone(), app.tools());
+    tools::restart(&shared, true, true);
+    app.prefs.away(move || {
+        tools::update_if_managed(&tools);
+        let answer = tools::ensure(&shared, &tools).map_err(|e| e.to_string());
+        Box::new(move |ui, app| {
+            let _ = app.engine.send(Command::Settings(app.settings.clone()));
+            match answer {
+                Err(e) => say(ui, format!("yt-dlp or FFmpeg could not be fetched: {e}")),
+                Ok(()) if asked => say(ui, "yt-dlp and FFmpeg are ready."),
+                Ok(()) => {}
+            }
+        })
+    });
+}
+
 fn tools_note(app: &App) -> String {
     let setup = app.prefs.setup.lock().unwrap_or_else(|p| p.into_inner()).clone();
     if app.tools().available() {
@@ -953,17 +972,7 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
         "downloads" => ask(app, "Where downloads go", true, |app, path| app.settings.downloads = path),
         "tool" if value == "2" => ask(app, "yt-dlp", false, |app, path| app.settings.yt_dlp = path),
         "tool" => ask(app, "FFmpeg", false, |app, path| app.settings.ffmpeg = path),
-        "tools" => {
-            let (shared, tools) = (app.prefs.setup.clone(), app.tools());
-            tools::restart(&shared, true, true);
-            app.prefs.away(move || {
-                let answer = tools::ensure(&shared, &tools).map_err(|e| e.to_string());
-                Box::new(move |ui, app| {
-                    let _ = app.engine.send(Command::Settings(app.settings.clone()));
-                    say(ui, answer.err().unwrap_or_else(|| "yt-dlp and FFmpeg are ready.".into()));
-                })
-            });
-        }
+        "tools" => fetch_tools(app, true),
         // ---- Shortcuts and About
         "global_shortcuts" => {
             s.global_shortcuts = on;

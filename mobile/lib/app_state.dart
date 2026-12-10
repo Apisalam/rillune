@@ -119,6 +119,8 @@ class Playing extends ChangeNotifier {
 
 /// The app's one set of hands: every screen acts through this.
 class App extends ChangeNotifier {
+  /// What is done when the app comes back to the front: Home looks for a new version.
+  Future<void> Function()? onFront;
   App._();
   static final App it = App._();
 
@@ -153,6 +155,16 @@ class App extends ChangeNotifier {
       if (call.method == 'car') return Car.it.told('${call.arguments}');
       if (call.method == 'car_play') return Car.it.asked('${call.arguments}');
       if (call.method == 'network') await network('${call.arguments}');
+      // The output went away or changed (iPhone): opened anew, and paused where it went away.
+      if (call.method == 'route') {
+        // Only an output that went away is opened anew: a new one iOS takes by itself, and
+        // each opening restarts its audio unit.
+        if ('${call.arguments}' != 'gone') return true;
+        if (playing.playing) await act('pause');
+        _stale = false;
+        await act('renew');
+        return true;
+      }
       if (call.method == 'open') _asked('${call.arguments}');
       if (call.method == 'do') await _pressed('${call.arguments}');
       if (call.method == 'hello') await _hello();
@@ -170,10 +182,16 @@ class App extends ChangeNotifier {
         // A call or another player: step aside, and come back when it was only a call.
         paused = playing.playing;
         if (paused) act('pause');
+        // An iPhone takes the output with it, and does not always say when it is over.
+        if (Platform.isIOS) _stale = true;
       } else if (paused && e.type != AudioInterruptionType.unknown) {
         paused = false;
         // An iPhone takes the sound away for a call, and the output with it.
-        if (Platform.isIOS) act('renew');
+        if (Platform.isIOS) {
+          _stale = false;
+          session.setActive(true);
+          act('renew');
+        }
         act('resume');
       }
     });
@@ -342,9 +360,20 @@ class App extends ChangeNotifier {
   Future<dynamic> ask(String what, [Map<String, dynamic> more = const {}]) => Core.it.call(what, more);
 
   /// Do something whose only answer worth telling is that it failed.
+  /// The sound was taken by another app (iPhone) and may not have been given back.
+  bool _stale = false;
+  static const _sounding = {'toggle', 'resume', 'play', 'select', 'next', 'previous'};
+
   Future<dynamic> act(String what, [Map<String, dynamic> more = const {}]) async {
     try {
       if (what == 'download') await here('store');
+      // Before anything is to be heard again: the session taken back, the output opened anew.
+      // Without it a song stood still after a video had played in another app.
+      if (_stale && _sounding.contains(what)) {
+        _stale = false;
+        await (await AudioSession.instance).setActive(true);
+        await Core.it.call('renew', const {});
+      }
       return await Core.it.call(what, more);
     } catch (e) {
       say('$e');

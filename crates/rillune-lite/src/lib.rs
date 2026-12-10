@@ -29,7 +29,7 @@ use winit::{
     dpi::PhysicalSize,
     event::{ElementState, MouseButton, MouseScrollDelta, WindowEvent},
     event_loop::{ActiveEventLoop, ControlFlow, EventLoop, EventLoopProxy},
-    keyboard::{Key, NamedKey},
+    keyboard::{Key, ModifiersState, NamedKey},
     window::{Icon, Window, WindowId},
 };
 
@@ -41,6 +41,8 @@ pub enum Exit {
 }
 
 struct Lite {
+    /// The keys held with another, for a Mac's own Command keys.
+    mods: ModifiersState,
     engine: Engine,
     store: Store,
     settings: Settings,
@@ -87,8 +89,8 @@ struct Lite {
     windows: u64,
     marquee: f32,
     marquee_at: Instant,
-    radio_for: String,
-    radio: Option<mpsc::Receiver<Vec<Track>>>,
+    /// Autoplay: what plays after the list, as in every edition.
+    refill: rillune_core::recommend::Refill,
     /// This session's songs, newest first, each with whether it was skipped, for
     /// the recommendation engine; and the song last written to the history.
     session: Vec<(Track, bool)>,
@@ -129,6 +131,7 @@ impl Lite {
         let zoom = store.state::<Option<u32>>("classic-zoom").ok().flatten().unwrap_or(2);
         let skin = std::fs::read(data.join("classic-skin.wsz")).ok().and_then(|b| Skin::read(&b).ok()).unwrap_or_else(Skin::own);
         Ok(Self {
+            mods: ModifiersState::empty(),
             engine,
             store,
             settings,
@@ -180,8 +183,7 @@ impl Lite {
             windows: 0,
             marquee: 0.,
             marquee_at: Instant::now(),
-            radio_for: String::new(),
-            radio: None,
+            refill: Default::default(),
             session: Vec::new(),
             played: String::new(),
             saved_queue: 0,
@@ -466,7 +468,7 @@ impl Lite {
             }
             Hit::Autoplay => {
                 self.settings.autoplay = !self.settings.autoplay;
-                self.radio_for.clear();
+                self.refill = Default::default();
             }
             Hit::Analyzer => self.settings.amp_analyzer = !self.settings.amp_analyzer,
             Hit::Row(i) => {
@@ -722,42 +724,14 @@ impl Lite {
     /// recommendation engine as the full player: asked once per song when five or
     /// fewer remain. Online it asks the services; offline the library answers.
     fn autoplay(&mut self) {
-        if let Some(rx) = &self.radio
-            && let Ok(list) = rx.try_recv()
-        {
-            self.radio = None;
-            let have: std::collections::HashSet<&str> =
-                self.state.queue.tracks.iter().map(|t| t.id.as_str()).collect();
-            let add: Vec<Track> = list.into_iter().filter(|t| !have.contains(t.id.as_str())).take(20).collect();
-            if !add.is_empty() {
-                let _ = self.store.ingest_all(&add);
-                self.command(Command::Continue(add));
-            }
+        let ends = false;
+        if let Some(add) = self.refill.step(&self.state, &self.store, &self.session, &self.settings, ends) {
+            self.command(Command::Continue(add));
         }
         let Some(track) = self.state.queue.current().cloned() else { return };
         if self.state.position >= 1. && self.played != track.id {
             self.heard(&track, false);
         }
-        let q = &self.state.queue;
-        let left = q.tracks.len().saturating_sub(q.current.unwrap_or(0) + 1);
-        if !self.settings.autoplay
-            || q.repeat != 0
-            || left > rillune_core::recommend::REFILL_AT
-            || self.radio_for == track.id
-            || self.radio.is_some()
-        {
-            return;
-        }
-        self.radio_for = track.id.clone();
-        let listening = rillune_core::recommend::Listening::from_store(&self.store, q, &self.session, &self.settings);
-        let pool = self.store.radio_pool(300).unwrap_or_default();
-        let online = !self.settings.offline;
-        let (tx, rx) = mpsc::channel();
-        self.radio = Some(rx);
-        std::thread::spawn(move || {
-            let ticket = rillune_core::work::Ticket::detached();
-            let _ = tx.send(rillune_core::recommend::autoplay(&listening, &pool, online, &ticket));
-        });
     }
 
     /// Discord shows the song that plays, the same as from the full player.
@@ -968,6 +942,20 @@ impl ApplicationHandler<()> for Lite {
                 }
                 self.redraw();
             }
+            WindowEvent::ModifiersChanged(m) => self.mods = m.state(),
+            // A Mac's own keys: Command Q and W end it as closing does, Command M puts it away.
+            WindowEvent::KeyboardInput { event, .. }
+                if cfg!(target_os = "macos") && event.state == ElementState::Pressed && self.mods.super_key() && matches!(event.logical_key.as_ref(), Key::Character("q" | "w" | "m")) =>
+            {
+                if event.logical_key.as_ref() == Key::Character("m") {
+                    if let Some(w) = &self.window {
+                        w.set_minimized(true);
+                    }
+                } else {
+                    self.save();
+                    event_loop.exit();
+                }
+            }
             WindowEvent::KeyboardInput { event, .. } if event.state == ElementState::Pressed => {
                 let pos = self.state.position;
                 // While a song is being looked for, the keys spell its name.
@@ -1070,7 +1058,7 @@ impl ApplicationHandler<()> for Lite {
             || self.bars.iter().any(|b| *b > 0.01);
         let interval = if spectrum {
             Some(Duration::from_millis(66))
-        } else if self.state.playing || self.radio.is_some() {
+        } else if self.state.playing || self.refill.busy() {
             Some(Duration::from_millis(250))
         } else {
             None

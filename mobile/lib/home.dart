@@ -40,6 +40,7 @@ class _HomeState extends State<HomeScreen> {
   void initState() {
     super.initState();
     load();
+    App.it.onFront = lookForUpdate;
     App.it.addListener(changed);
     current.addListener(moved);
   }
@@ -96,7 +97,7 @@ class _HomeState extends State<HomeScreen> {
   Future<void> load() async {
     // What is on the phone shows at once; the services' part follows.
     await front();
-    unawaited(lookForUpdate());
+    unawaited(lookForUpdate(true));
     unawaited(today());
     failed = '';
     try {
@@ -108,10 +109,11 @@ class _HomeState extends State<HomeScreen> {
     if (mounted) setState(() => ready = true);
   }
 
-  /// Twice a day at most, and only a line at the bottom when there is one.
-  Future<void> lookForUpdate() async {
+  /// When it is due by the clock: at the start, and each time the app comes back to the front.
+  /// Only a line at the bottom when there is one.
+  Future<void> lookForUpdate([bool starting = false]) async {
     try {
-      if (await App.it.ask('update_due') != true) return;
+      if (await App.it.ask('update_due', {'starting': starting}) != true) return;
       final got = await App.it.ask('update') as Map;
       if (got['found'] != null) App.it.say('Rillune ${got['found']['version']} is out', 'Show', () => App.it.open(const AboutScreen()));
     } catch (_) {}

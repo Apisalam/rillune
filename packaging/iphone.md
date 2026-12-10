@@ -16,7 +16,7 @@ Music of your own goes into Files, On My iPhone, Rillune.
 
 ## CarPlay
 
-Without anything more a car shows what plays, the cover and the buttons.
+There is nothing to turn on: when the iPhone is connected to a car with CarPlay, by cable or without, Rillune is on the car's screen by itself, among the apps and under Now Playing. Without anything more a car shows what plays, the cover and the buttons.
 
 Rillune's own lists on the car's screen are finished and tried in the simulator. On a real iPhone iOS shows them only when the app is signed with Apple's CarPlay entitlement:
 

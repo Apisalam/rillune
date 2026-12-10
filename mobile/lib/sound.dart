@@ -780,6 +780,14 @@ class _PlayOnState extends State<_PlayOn> {
               device('bluetooth', 'Another output', Platform.isIOS ? 'AirPlay, headphones and Bluetooth' : 'Headphones, speakers and Bluetooth, in Android\'s list', '', () async {
                 if (await App.it.here('outputs') != true) App.it.say('There is no list of outputs here.');
               }),
+              // An iPhone looks on the network only with a permission Apple gives; what it has
+              // instead is AirPlay, above, and the car.
+              if (Platform.isIOS) ...[
+                Padding(padding: const EdgeInsets.fromLTRB(22, 12, 22, 2), child: Text('Televisions and speakers', style: t.h3)),
+                Padding(padding: const EdgeInsets.fromLTRB(22, 6, 22, 4), child: Text('Those with AirPlay are under Another output. Others on your network, with DLNA or Google Cast, need a permission from Apple that this version does not have yet.', style: t.t2)),
+                Padding(padding: const EdgeInsets.fromLTRB(22, 14, 22, 2), child: Text('In the car', style: t.h3)),
+                Padding(padding: const EdgeInsets.fromLTRB(22, 6, 22, 4), child: Text('CarPlay shows Rillune by itself when this iPhone is connected to the car, by cable or without: what plays, with its buttons. Rillune’s own lists come there once Apple has given CarPlay to whoever signed the app.', style: t.t2)),
+              ] else ...[
               Padding(
                 padding: const EdgeInsets.fromLTRB(22, 12, 22, 2),
                 child: Row(children: [Expanded(child: Text('On your network', style: t.h3)), if (looking) ...[const Phases(size: 10, many: 3), const SizedBox(width: 10), Text('Looking', style: t.t2)]]),
@@ -791,6 +799,7 @@ class _PlayOnState extends State<_PlayOn> {
                 }),
               if (found.isEmpty && !looking) Padding(padding: const EdgeInsets.fromLTRB(22, 8, 22, 4), child: Text('No television or speaker answered. They have to be on, and on the same Wi-Fi as this phone.', style: t.t2)),
               Padding(padding: const EdgeInsets.fromLTRB(22, 10, 22, 0), child: Text('Televisions and speakers are experimental.', style: t.t2)),
+              ],
             ]),
           );
         },

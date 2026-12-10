@@ -17,6 +17,18 @@ import UIKit
     AppDelegate.engine.run()
     GeneratedPluginRegistrant.register(with: AppDelegate.engine)
     Phone.shared.attach(AppDelegate.engine.binaryMessenger)
+    // Headphones taken off: the sound pauses there, as in every player on an iPhone, and the
+    // output is opened anew on the speaker, so that the next play is heard. Before, the old
+    // output stayed and the song stood still "loading" until the app was closed.
+    NotificationCenter.default.addObserver(forName: AVAudioSession.routeChangeNotification, object: nil, queue: .main) { note in
+      guard let raw = note.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt,
+            let reason = AVAudioSession.RouteChangeReason(rawValue: raw) else { return }
+      switch reason {
+      case .oldDeviceUnavailable: Phone.shared.ask("route", "gone") { _ in }
+      case .newDeviceAvailable, .override, .routeConfigurationChange: Phone.shared.ask("route", "new") { _ in }
+      default: break
+      }
+    }
     return super.application(application, didFinishLaunchingWithOptions: launchOptions)
   }
 

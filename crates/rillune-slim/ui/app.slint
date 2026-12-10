@@ -16,7 +16,7 @@ import { Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Pla
 import { Sidebar, TopBar, NowPlayingPanel, PlayBar } from "shell.slint";
 import { HomePage, SearchPage, LibraryPage, CollectionPage, StatsPage, QueuePage, LyricsPage } from "pages.slint";
 import { SettingsLayer } from "settings.slint";
-import { WindowButtons, MenuLayer, NameLayer, Clipboard, TipLayer, ToastLayer } from "popups.slint";
+import { WindowButtons, MacLights, MenuLayer, NameLayer, Clipboard, TipLayer, ToastLayer } from "popups.slint";
 import { SoundLayer, SleepLayer } from "sound.slint";
 import { ImportLayer } from "import.slint";
 import { MiniPlayer } from "mini.slint";
@@ -123,6 +123,11 @@ export component AppWindow inherits Window {
         width: root.width;
         height: root.height;
         key-pressed(e) => {
+            // A Mac's own keys (Slint names Command "control" there, and Control "meta").
+            if (Nav.apple && e.modifiers.control && e.modifiers.meta && e.text == "f") { Nav.window("maximize"); return accept; }
+            if (Nav.apple && e.modifiers.control && e.text == "q") { Nav.window("quit"); return accept; }
+            if (Nav.apple && e.modifiers.control && e.text == "w") { Nav.window("close"); return accept; }
+            if (Nav.apple && e.modifiers.control && e.text == "m") { Nav.window("minimize"); return accept; }
             if (e.modifiers.control && (e.text == "f" || e.text == "k")) {
                 Nav.navigate(Page.search);
                 Lists.focus-search += 1;
@@ -289,7 +294,12 @@ export component AppWindow inherits Window {
         if Welcome.shown: WelcomeLayer { width: root.width; height: root.height; }
         Clipboard { }
         if Nav.mini: MiniPlayer { width: root.width; height: root.height; }
-        if root.frameless && !Nav.mini: WindowButtons {
+        // A Mac's three lights at the left, centred on the bar; elsewhere Rillune's own at the right.
+        if root.frameless && !Nav.mini && Nav.apple: MacLights {
+            x: Nav.sidebar-expanded && Nav.page != Page.lyrics ? 20px : 8px + (Metrics.rail - self.width) / 2;
+            y: (64px - self.height) / 2;
+        }
+        if root.frameless && !Nav.mini && !Nav.apple: WindowButtons {
             ink: Nav.page == Page.lyrics ? Player.ink : Theme.muted;
             x: root.width - self.width - 10px;
             y: 16px;

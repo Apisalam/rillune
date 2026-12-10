@@ -357,7 +357,7 @@ impl Owner {
     }
     /// The loudness the slider asks for. Ears hear loudness on a log scale, so a
     /// slider that set the gain directly was already loud a few steps from the left.
-    /// A cubic curve, as most desktop mixers use, puts half way at about -18 dB.
+    /// A curve a little below a cube puts half way at about -15 dB.
     fn gain(&self) -> f32 {
         // A device has a volume of its own, and gets the sound as loud as it is.
         if self.remote.is_some() { 1. } else { perceived(self.settings.volume) }
@@ -1630,7 +1630,9 @@ pub fn perceived(volume: f32) -> f32 {
     if *QUIET.get_or_init(|| std::env::var_os("RILLUNE_MUTE").is_some()) {
         return 0.;
     }
-    volume.clamp(0., 1.).powi(3)
+    // Between a mixer's cube and a square: half way is -15 dB, a little louder than the cube
+    // gave, and still quiet at the left end.
+    volume.clamp(0., 1.).powf(2.5)
 }
 
 #[cfg(test)]
@@ -1643,8 +1645,8 @@ mod curve_tests {
         assert_eq!(perceived(1.), 1.);
         // Half way is about -18 dB, a tenth is about -60 dB: quiet at the left end.
         let half = 20. * perceived(0.5).log10();
-        assert!((-19. ..-17.).contains(&half), "{half}");
-        assert!(perceived(0.1) <= 0.001 + f32::EPSILON);
+        assert!((-16. ..-14.).contains(&half), "{half}");
+        assert!(perceived(0.1) <= 0.004);
     }
 }
 

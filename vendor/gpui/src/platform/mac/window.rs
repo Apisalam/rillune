@@ -240,6 +240,13 @@ unsafe fn build_classes() {
                     do_command_by_selector as extern "C" fn(&Object, Sel, Sel),
                 );
 
+                // Rillune: the top of the window is not a title bar that moves it, so that a
+                // slider there can be dragged. The places that move it say so themselves.
+                decl.add_method(
+                    sel!(mouseDownCanMoveWindow),
+                    mouse_down_cannot_move_window as extern "C" fn(&Object, Sel) -> BOOL,
+                );
+
                 decl.add_method(
                     sel!(acceptsFirstMouse:),
                     accepts_first_mouse as extern "C" fn(&Object, Sel, id) -> BOOL,
@@ -1356,6 +1363,18 @@ impl PlatformWindow for MacWindow {
         }
     }
 
+    /// Rillune: a press on a place that moves the window moves it, as a title bar would.
+    fn start_window_move(&self) {
+        let window = self.0.lock().native_window;
+        unsafe {
+            let app: id = msg_send![class!(NSApplication), sharedApplication];
+            let event: id = msg_send![app, currentEvent];
+            if event != nil {
+                let _: () = msg_send![window, performWindowDragWithEvent: event];
+            }
+        }
+    }
+
     fn zoom(&self) {
         let this = self.0.lock();
         let window = this.native_window;
@@ -2350,6 +2369,10 @@ extern "C" fn view_did_change_effective_appearance(this: &Object, _: Sel) {
             state.lock().appearance_changed_callback = Some(callback);
         }
     }
+}
+
+extern "C" fn mouse_down_cannot_move_window(_: &Object, _: Sel) -> BOOL {
+    NO
 }
 
 extern "C" fn accepts_first_mouse(this: &Object, _: Sel, _: id) -> BOOL {

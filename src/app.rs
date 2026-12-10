@@ -307,6 +307,8 @@ pub struct PlayerApp {
     art_version: u64,
     tools_setup: crate::tools::Shared,
     tool_worker: Worker<Tools>,
+    /// Autoplay: what plays after the list, as in every edition.
+    refill: crate::recommend::Refill,
     tool_results: mpsc::Receiver<(u64, Result<(), String>)>,
     tool_version: u64,
     /// The classic skin's own switches: the equaliser strip, the playlist editor, the
@@ -393,9 +395,6 @@ pub struct PlayerApp {
     session: Vec<(Track, bool)>,
     /// The song Smart Shuffle last topped up its picks for, so one song asks once.
     smart_for: String,
-    // The song the library radio was last stretched for, so one song gets one run of
-    // suggestions rather than a new one every frame.
-    radio_local_for: Option<String>,
     right_panel: bool,
     lyrics_panel: bool,
     /// Riff's mini player: the same window shrunk to a card, with the size it
@@ -1065,6 +1064,7 @@ impl PlayerApp {
             art_version: 0,
             tools_setup,
             tool_worker,
+            refill: Default::default(),
             tool_results,
             tool_version: 0,
             // The classic skin starts as little as it can be: the player and its
@@ -1137,7 +1137,6 @@ impl PlayerApp {
             radio_for: String::new(),
             session: Vec::new(),
             smart_for: String::new(),
-            radio_local_for: None,
             right_panel: true,
             lyrics_panel: true,
             karaoke_customise: false,
@@ -2450,35 +2449,14 @@ impl PlayerApp {
                         self.refresh();
                     }
                 }
-                // A queue with five songs left asks for more. When the music comes
-                // from files rather than a service, the library itself decides what
-                // comes next, through the same engine, so a listener who pressed play
-                // on one song gets a night rather than silence.
-                let left = self
-                    .state
-                    .queue
-                    .tracks
-                    .len()
-                    .saturating_sub(self.state.queue.current.unwrap_or(0) + 1);
-                if self.settings.autoplay
-                    && !self.system.sleep.at_end_of_queue()
-                    && self.state.queue.repeat == 0
-                    && (self.settings.offline || self.source == "Local")
-                    && left <= crate::recommend::REFILL_AT
-                    && self.radio_local_for.as_deref() != Some(track.id.as_str())
+                // Autoplay, as in every edition: as soon as a song is chosen and five or
+                // fewer are left, from the services or, offline, from the library, and asked
+                // again if nothing came, so a listener who pressed play on one song gets a
+                // night rather than silence.
+                if let Some(add) = self.refill.step(&self.state, &self.store, &self.session, &self.settings, self.system.sleep.at_end_of_queue())
+                    && self.append_radio(add) > 0
                 {
-                    self.radio_local_for = Some(track.id.clone());
-                    let pool = self.store.radio_pool(300).unwrap_or_default();
-                    let listening = self.listening();
-                    let extra = crate::recommend::autoplay(
-                        &listening,
-                        &pool,
-                        false,
-                        &crate::work::Ticket::detached(),
-                    );
-                    if self.append_radio(extra) > 0 {
-                        self.audio_pending = true;
-                    }
+                    self.audio_pending = true;
                 }
                 // Smart Shuffle keeps a pick coming every few songs as the list plays.
                 if self.state.queue.smart
@@ -2490,20 +2468,6 @@ impl PlayerApp {
                     if !picks.is_empty() {
                         let _ = self.engine.send(Command::Suggest(picks));
                     }
-                }
-                // Online, the service's own radio for the song playing keeps the queue
-                // going: asked for once per song when three or fewer remain, and not at
-                // all while repeat is on, since the listener asked for the list again.
-                if self.settings.autoplay
-                    && !self.system.sleep.at_end_of_queue()
-                    && !self.settings.offline
-                    && self.source != "Local"
-                    && self.state.queue.repeat == 0
-                    && left <= crate::recommend::REFILL_AT
-                    && self.radio_for != track.id
-                    && !self.radio_loading
-                {
-                    self.start_radio(track.clone());
                 }
             }
             changed |= visible;
@@ -2524,6 +2488,7 @@ impl PlayerApp {
             || self.searching
             || self.home_loading
             || self.radio_loading
+            || self.refill.busy()
             || self.importing
             || self.lyric_loading
             || self.translating
@@ -4057,6 +4022,7 @@ pub fn run() -> anyhow::Result<()> {
                 eprintln!("Rillune could not register its own fonts: {e}");
             }
             cx.bind_keys(keys::bindings());
+            cx.bind_keys(keys::mac_bindings());
             Theme::change(ThemeMode::Dark, None, cx);
             let saved = Store::open(&store::data_dir().join("library.sqlite"))
                 .and_then(|s| s.state::<Settings>("settings"))

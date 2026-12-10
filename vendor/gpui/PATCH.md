@@ -3,6 +3,12 @@
 `gpui 0.2.2`, unchanged except for the fixes below: two in `src/elements/text.rs` and one in
 `src/platform/windows/direct_write.rs`.
 
+## Also: moving the window on a Mac
+
+`src/platform/mac/window.rs`: the view says `mouseDownCanMoveWindow` NO, so that a press at the top of the
+window (a slider in a bar there) does not move it, and `start_window_move` moves it with
+`performWindowDragWithEvent:` where the app asks for it, as on Windows and Linux.
+
 ## The bug
 
 A text element measures itself through `request_measured_layout`. When the text

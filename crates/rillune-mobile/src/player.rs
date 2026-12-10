@@ -190,6 +190,9 @@ impl Player {
         let mut settings: Settings = store.state("settings").unwrap_or_default();
         // AAC plays without FFmpeg, whose own process costs a phone more.
         settings.quality = "Medium".into();
+        // A phone has a volume of its own, which is the one that is set; the player gives it
+        // the song as loud as it is. (It played at a third of that, quieter than other apps.)
+        settings.volume = 1.;
         let mut queue: Queue = store.state("queue").unwrap_or_default();
         queue.tracks.truncate(5000);
         queue.current = queue.current.filter(|i| *i < queue.tracks.len());
@@ -572,17 +575,18 @@ impl Player {
             }
             // ---- updates
             "update" => {
+                let found = update::latest();
                 let now = {
                     let mut s = hold(&p.settings);
-                    s.update_checked = unix_now();
+                    s.update_looked(found.is_ok(), unix_now());
                     s.clone()
                 };
                 hold(&p.store).save_state("settings", &now)?;
-                Ok(json!({"running": update::current(), "found": update::latest()?.map(|r| json!({"version": r.version, "notes": r.notes, "page": r.page, "file": r.here()}))}))
+                Ok(json!({"running": update::current(), "found": found?.map(|r| json!({"version": r.version, "notes": r.notes, "page": r.page, "file": r.here()}))}))
             }
             "update_due" => {
                 let s = hold(&p.settings);
-                Ok(json!(s.auto_update && !s.offline && update::due(s.update_checked, unix_now())))
+                Ok(json!(s.auto_update && !s.offline && s.update_due(unix_now(), v["starting"].as_bool().unwrap_or(false))))
             }
             "update_get" => {
                 let found = update::latest()?.context("Rillune is up to date.")?;
@@ -692,7 +696,7 @@ fn keep(p: &Inner) {
     let mut seen = 0;
     // Coming back to the song it was closed on is not another play of it.
     let mut played = p.engine.state().queue.current().map(|t| t.id.clone()).unwrap_or_default();
-    let mut asked = String::new();
+    let mut refill = recommend::Refill::default();
     let mut saved = Instant::now();
     let mut scale = 1f32;
     let mut clock = lastfm::Clock::default();
@@ -737,29 +741,16 @@ fn keep(p: &Inner) {
                     let _ = p.engine.send(Command::Suggest(picks));
                 }
             }
-            let left = st.queue.tracks.len().saturating_sub(st.queue.current.unwrap_or(0) + 1);
             let settings = hold(&p.settings).clone();
             let ends = hold(&p.sleep).at_end_of_queue();
-            if !ends && settings.autoplay && st.playing && st.queue.repeat == 0 && left <= recommend::REFILL_AT && asked != track.id {
-                asked = track.id.clone();
-                let (listening, pool) = {
-                    let store = hold(&p.store);
-                    let session = hold(&p.session);
-                    (
-                        recommend::Listening::from_store(&store, &st.queue, &session, &settings),
-                        store.radio_pool(300).unwrap_or_default(),
-                    )
-                };
-                let have: std::collections::HashSet<String> = st.queue.tracks.iter().map(|t| t.id.clone()).collect();
-                let add: Vec<Track> = recommend::autoplay(&listening, &pool, !settings.offline, &Ticket::detached())
-                    .into_iter()
-                    .filter(|t| !have.contains(&t.id))
-                    .take(20)
-                    .collect();
-                if !add.is_empty() {
-                    let _ = hold(&p.store).ingest_all(&add);
-                    let _ = p.engine.send(Command::Continue(add));
-                }
+            // Autoplay, as in every edition: at once when a song is chosen, and again if nothing came.
+            let add = {
+                let session = hold(&p.session).clone();
+                let store = hold(&p.store);
+                refill.step(&st, &store, &session, &settings, ends)
+            };
+            if let Some(add) = add {
+                let _ = p.engine.send(Command::Continue(add));
             }
             let step = {
                 let mut sleep = hold(&p.sleep);

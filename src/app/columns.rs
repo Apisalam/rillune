@@ -610,6 +610,29 @@ impl PlayerApp {
             }
         };
         let playing = self.state.playing;
+        // On a Mac its three lights begin the toolbar, and Rillune's own buttons at the end go.
+        let mac = cfg!(target_os = "macos");
+        let lights = mac.then(|| self.mac_lights(cx));
+        let ends: Vec<AnyElement> = if mac {
+            Vec::new()
+        } else {
+            vec![
+                self.col_tool("col-min", "minimize", "Minimize", false)
+                    .on_click(cx.listener(|t, _, window, _| {
+                        t.minimise_requests += 1;
+                        window.minimize_window();
+                    }))
+                    .into_any_element(),
+                self.col_tool("col-max", "maximize", "Maximize", false).on_click(|_, w, _| w.zoom_window()).into_any_element(),
+                self.col_tool("col-close", "close", "Close", false)
+                    .on_click(cx.listener(|t, _, window, cx| {
+                        if t.close_requested(window, cx) {
+                            cx.quit();
+                        }
+                    }))
+                    .into_any_element(),
+            ]
+        };
         div()
             .h(px(40.))
             .flex_shrink_0()
@@ -620,6 +643,7 @@ impl PlayerApp {
             .border_b_1()
             .border_color(p.border)
             .bg(p.bg)
+            .children(lights)
             .child(self.col_tool("col-stop", "stop", "Stop", false).on_click(cx.listener(|t, _, _, cx| t.command(Command::Stop, cx))))
             .child(
                 self.col_tool("col-play", if playing { "pause" } else { "play" }, "Play or pause", playing)
@@ -743,16 +767,43 @@ impl PlayerApp {
                 t.toggle_settings();
                 cx.notify();
             })))
-            .child(self.col_tool("col-min", "minimize", "Minimize", false).on_click(cx.listener(|t, _, window, _| {
-                t.minimise_requests += 1;
-                window.minimize_window();
-            })))
-            .child(self.col_tool("col-max", "maximize", "Maximize", false).on_click(|_, w, _| w.zoom_window()))
-            .child(self.col_tool("col-close", "close", "Close", false).on_click(cx.listener(|t, _, window, cx| {
+            .children(ends)
+            .into_any_element()
+    }
+
+    /// A Mac's three lights: close, minimise, and the screen to itself, with their marks when
+    /// the pointer is over them, as a Mac draws them.
+    fn mac_lights(&self, cx: &mut Context<Self>) -> AnyElement {
+        let light = |id: &'static str, colour: u32, glyph: &'static str| {
+            div()
+                .id(id)
+                .size(px(12.))
+                .flex_none()
+                .rounded_full()
+                .bg(rgb(colour))
+                .flex()
+                .items_center()
+                .justify_center()
+                .cursor_pointer()
+                .child(div().flex().invisible().group_hover("mac-lights", |s| s.visible()).child(icon(glyph).size(px(8.)).text_color(rgba(0x0000_0099))))
+        };
+        div()
+            .group("mac-lights")
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(8.))
+            .pr(px(12.))
+            .child(light("mac-close", 0xff5f57, "close").on_click(cx.listener(|t, _, window, cx| {
                 if t.close_requested(window, cx) {
                     cx.quit();
                 }
             })))
+            .child(light("mac-min", 0xfebc2e, "minimize").on_click(cx.listener(|t, _, window, _| {
+                t.minimise_requests += 1;
+                window.minimize_window();
+            })))
+            .child(light("mac-full", 0x28c840, "maximize").on_click(|_, w, _| w.toggle_fullscreen()))
             .into_any_element()
     }
 

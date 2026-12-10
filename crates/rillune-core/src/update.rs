@@ -16,7 +16,7 @@ use std::time::Duration;
 /// The public repository releases are published to.
 pub const REPO: &str = "Apisalam/rillune";
 /// How long between two automatic looks.
-pub const EVERY: Duration = Duration::from_secs(12 * 60 * 60);
+pub const EVERY: Duration = Duration::from_secs(6 * 60 * 60);
 /// No installer is larger than this; anything bigger is refused.
 const MOST: u64 = 200 * 1024 * 1024;
 
@@ -322,9 +322,20 @@ pub fn download_dir() -> PathBuf {
     crate::store::data_dir().join("update")
 }
 
-/// Whether an automatic look is due, given the Unix second of the last one.
-pub fn due(last_checked: i64, now: i64) -> bool {
-    now.saturating_sub(last_checked) >= EVERY.as_secs() as i64 || now < last_checked
+/// Whether an automatic look is due. It goes by the clock, not by how long Rillune has been
+/// open, so a computer that slept or an app that was closed for a week looks at once. Only a
+/// look that GitHub answered counts; one that failed is tried again after a quarter of an hour,
+/// an hour, and then every three hours. Just opened, an hour since the last look is enough.
+pub fn due(checked: i64, tried: i64, misses: u32, now: i64, starting: bool) -> bool {
+    if now < checked || now < tried {
+        // A clock set back.
+        return true;
+    }
+    if misses > 0 {
+        let wait = [15 * 60, 60 * 60, 3 * 60 * 60][(misses as usize - 1).min(2)];
+        return now - tried >= wait;
+    }
+    now - checked >= if starting { 60 * 60 } else { EVERY.as_secs() as i64 }
 }
 
 #[cfg(test)]
@@ -407,12 +418,18 @@ mod tests {
     }
 
     #[test]
-    fn a_look_is_due_twice_a_day() {
-        let day = 24 * 60 * 60;
-        assert!(due(0, day));
-        assert!(!due(day, day + 60));
-        assert!(due(day, day + day / 2));
-        assert!(due(day * 2, day), "a clock set back still checks");
+    fn no_update_is_missed() {
+        let (hour, day) = (60 * 60, 24 * 60 * 60);
+        assert!(due(0, 0, 0, day, false), "never looked");
+        assert!(!due(day, day, 0, day + 60, false) && !due(day, day, 0, day + 60, true));
+        assert!(!due(day, day, 0, day + 5 * hour, false) && due(day, day, 0, day + 6 * hour, false), "every six hours while open");
+        assert!(due(day, day, 0, day + hour, true), "an hour is enough at a start");
+        assert!(due(day, day, 0, day * 9, false), "closed for a week, or asleep");
+        assert!(due(day * 2, day * 2, 0, day, false), "a clock set back still looks");
+        // GitHub did not answer: soon again, then less often.
+        assert!(!due(day, day + 60, 1, day + 60 + 14 * 60, false) && due(day, day + 60, 1, day + 60 + 15 * 60, false));
+        assert!(!due(day, day + 60, 2, day + 60 + 59 * 60, false) && due(day, day + 60, 2, day + 60 + hour, false));
+        assert!(!due(day, day + 60, 7, day + 60 + 2 * hour, false) && due(day, day + 60, 7, day + 60 + 3 * hour, true));
     }
 }
 

@@ -262,7 +262,8 @@ mod tests {
     fn no_page_has_a_colour_of_its_own() {
         // The two reds are the window's close button, as the system has it; the green is the
         // Classic design's, in its small picture.
-        let allowed = ["#6dd58c", "#a51f1f", "#c42b2b", "#00000085", "#00000000", "#00000080", "#ffffff", "#000000", "#0f0f1185"];
+        // A Mac's three lights are its own colours, as the close button's red is Windows's.
+        let allowed = ["#ff5f57", "#febc2e", "#28c840", "#6dd58c", "#a51f1f", "#c42b2b", "#00000085", "#00000000", "#00000080", "#ffffff", "#000000", "#0f0f1185"];
         for (name, text) in [
             ("app", include_str!("../ui/app.slint")),
             ("pages", include_str!("../ui/pages.slint")),

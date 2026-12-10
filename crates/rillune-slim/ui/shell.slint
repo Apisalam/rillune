@@ -658,10 +658,11 @@ export component TopBar inherits Rectangle {
         HorizontalLayout {
             width: Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail;
             spacing: 10px;
-            // Over the rail the mark stands in its middle.
-            padding-left: Nav.sidebar-expanded ? 8px : (Metrics.rail - 40px) / 2;
+            // Over the rail the mark stands in its middle. On a Mac the three lights are at the
+            // left: the mark follows them, and over the rail they take its place.
+            padding-left: Nav.apple ? 80px : Nav.sidebar-expanded ? 8px : (Metrics.rail - 40px) / 2;
             alignment: start;
-            Rectangle {
+            if !Nav.apple || Nav.sidebar-expanded: Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: 40px;
                 height: self.width;
@@ -708,9 +709,9 @@ export component TopBar inherits Rectangle {
     // Between the arrows and the window's own buttons, in the middle of the window wherever
     // there is room for it.
     property <length> before: 8px + (Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail) + 2 * 44px + 16px;
-    property <length> room: root.width - root.before - 146px;
+    property <length> room: root.width - root.before - (Nav.apple ? 16px : 146px);
     middle := HorizontalLayout {
-        x: max(root.before, min((root.width - self.width) / 2, root.width - 146px - self.width));
+        x: max(root.before, min((root.width - self.width) / 2, root.width - (Nav.apple ? 16px : 146px) - self.width));
         y: 0;
         width: self.preferred-width;
         height: root.height;

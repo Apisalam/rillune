@@ -190,8 +190,8 @@ struct App {
     played: String,
     session: Vec<(Track, bool)>,
     /// The song autoplay was last asked about, and its answer on the way.
-    radio_for: String,
-    radio: Option<mpsc::Receiver<Vec<Track>>>,
+    /// Autoplay: what plays after the list, as in every edition.
+    refill: rillune_core::recommend::Refill,
     last_queue: Option<Arc<Queue>>,
     system_dark: bool,
     /// The colour of the cover on show, for the lyrics wash.
@@ -345,21 +345,8 @@ impl App {
     /// The music keeps going past the end of the list, through the same engine as the
     /// other windows: asked once per song, when only a few are left.
     fn autoplay(&mut self, st: &State) {
-        if let Some(rx) = &self.radio {
-            match rx.try_recv() {
-                Ok(list) => {
-                    self.radio = None;
-                    let have: HashSet<&str> = st.queue.tracks.iter().map(|t| t.id.as_str()).collect();
-                    let add: Vec<Track> =
-                        list.into_iter().filter(|t| !have.contains(t.id.as_str())).take(20).collect();
-                    if !add.is_empty() {
-                        let _ = self.store.ingest_all(&add);
-                        let _ = self.engine.send(Command::Continue(add));
-                    }
-                }
-                Err(mpsc::TryRecvError::Disconnected) => self.radio = None,
-                Err(mpsc::TryRecvError::Empty) => {}
-            }
+        if let Some(add) = self.refill.step(st, &self.store, &self.session, &self.settings, self.desk.sleep.at_end_of_queue()) {
+            let _ = self.engine.send(Command::Continue(add));
         }
         let Some(track) = st.queue.current().cloned() else { return };
         if st.position >= 1. && self.played != track.id {
@@ -371,28 +358,6 @@ impl App {
             }
             self.tiles_stale = true;
         }
-        let left = st.queue.tracks.len().saturating_sub(st.queue.current.unwrap_or(0) + 1);
-        if self.desk.sleep.at_end_of_queue() {
-            return;
-        }
-        if !self.settings.autoplay
-            || st.queue.repeat != 0
-            || left > rillune_core::recommend::REFILL_AT
-            || self.radio_for == track.id
-            || self.radio.is_some()
-        {
-            return;
-        }
-        self.radio_for = track.id.clone();
-        let listening = rillune_core::recommend::Listening::from_store(&self.store, &st.queue, &self.session, &self.settings);
-        let pool = self.store.radio_pool(300).unwrap_or_default();
-        let online = !self.settings.offline;
-        let (tx, rx) = mpsc::channel();
-        self.radio = Some(rx);
-        std::thread::spawn(move || {
-            let ticket = Ticket::detached();
-            let _ = tx.send(rillune_core::recommend::autoplay(&listening, &pool, online, &ticket));
-        });
     }
 
     /// Flip a song's heart in the library and in every list that shows it.
@@ -1545,7 +1510,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     rillune_core::musicbrainz::allow();
     slint::Timer::single_shot(Duration::from_secs(25), || rillune_core::musicbrainz::start(rillune_core::store::data_dir().join("library.sqlite")));
     ui.set_frameless(true);
-    ui.global::<Nav>().set_apple(cfg!(target_os = "macos"));
+    ui.global::<Nav>().set_apple(cfg!(target_os = "macos") || std::env::var_os("RILLUNE_LOOK_MAC").is_some());
     let held = Rc::new(RefCell::new(Covers::default()));
     held.borrow_mut().set_scale(ui.window().scale_factor());
     held.borrow_mut().dir = data.join("covers");
@@ -1609,8 +1574,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         last_made: Default::default(),
         played: String::new(),
         session: Vec::new(),
-        radio_for: String::new(),
-        radio: None,
+        refill: Default::default(),
         last_queue: None,
         system_dark: ui.get_system_dark(),
         cover_rgb: None,
@@ -1730,7 +1694,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
             told(&app);
         }
         rest(&ui, &mut app);
-        let busy = app.search_pending.is_some() || app.searching || app.art.busy() || app.imports.is_some() || app.prefs.moving();
+        let busy = app.search_pending.is_some() || app.searching || app.refill.busy() || app.art.busy() || app.imports.is_some() || app.prefs.moving();
         let pace = if app.sound.open {
             40
         } else if sweeping || app.words.dancing {
@@ -1764,7 +1728,23 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         }
     });
 
-    updating::check_soon(&mut app.borrow_mut());
+    updating::check_soon(&mut app.borrow_mut(), true);
+    // What streams and downloads need, fetched by itself the first time and kept up to date.
+    {
+        let mut app = app.borrow_mut();
+        if !app.settings.offline && std::env::var_os("RILLUNE_NO_SYSTEM").is_none() {
+            let tools = app.tools();
+            if tools.available() {
+                // yt-dlp has to keep up with the services: once a day, quietly.
+                app.prefs.away(move || {
+                    rillune_core::tools::update_if_managed(&tools);
+                    Box::new(|_, _| {})
+                });
+            } else {
+                prefs::fetch_tools(&mut app, false);
+            }
+        }
+    }
 
     let _soak = shots::soak(&ui).or_else(|| shots::monkey(&ui));
     let _tour = std::env::var_os("RILLUNE_SLIM_SHOTS").map(|dir| shots::tour(&ui, PathBuf::from(dir)));
@@ -2190,6 +2170,10 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             "maximize" if ui.global::<Nav>().get_mini() => ui.global::<Nav>().invoke_mini_player(),
             "maximize" if ui.global::<Nav>().get_page() == Page::Lyrics => ui.window().set_fullscreen(!ui.window().is_fullscreen()),
             "maximize" => frame::toggle_maximized(&ui),
+            "quit" => {
+                a.borrow().save();
+                let _ = slint::quit_event_loop();
+            }
             _ => {
                 let app = a.borrow();
                 if app.settings.keep_in_tray && app.desk.tray.is_some() {

@@ -552,8 +552,46 @@ fn percent_of(done: u64, total: u64) -> u8 {
         0
     }
 }
+/// A Mac's FFmpeg: the builds yt-dlp's project makes are for Windows and Linux only, so for a
+/// Mac they come from Martin Riedl's builds, for Apple's own chips and for Intel, each with a
+/// checksum beside it. The app brings its own; this is for when it is not there.
+const MAC_FF_BASE: &str = "https://ffmpeg.martin-riedl.de/redirect/latest/macos";
+
+fn install_mac_ffmpeg(progress: &mut dyn FnMut(u8)) -> Result<()> {
+    let arch = if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" };
+    let directory = bin_dir();
+    std::fs::create_dir_all(&directory)?;
+    for (n, name) in [FF_NAME, FFPROBE_NAME].into_iter().enumerate() {
+        // The address of the latest is a redirect to one of a version, whose checksum sits beside it.
+        let found = client()?.head(format!("{MAC_FF_BASE}/{arch}/release/{name}.zip")).send()?.error_for_status()?;
+        let at = found.url().clone();
+        anyhow::ensure!(at.scheme() == "https" && at.host_str() == Some("ffmpeg.martin-riedl.de"), "FFmpeg was offered from somewhere else: {at}");
+        let want = expected_hash(&get_text(&format!("{at}.sha256"))?, &format!("{name}.zip")).with_context(|| format!("No checksum published for {name}"))?;
+        let archive = std::env::temp_dir().join(format!("rillune-mac-{name}-{}.zip", std::process::id()));
+        let work = std::env::temp_dir().join(format!("rillune-mac-{name}-{}", std::process::id()));
+        let result = (|| -> Result<()> {
+            download(at.as_str(), &archive, &mut |done, total| progress((n as u8) * 50 + percent_of(done, total) / 2))?;
+            verified(&archive, &want)?;
+            extract(&archive, &work)?;
+            let source = find_file(&work, name, 0).with_context(|| format!("{name} was not inside the archive"))?;
+            let target = directory.join(name);
+            std::fs::copy(&source, &target).with_context(|| format!("Install {name}"))?;
+            make_executable(&target);
+            Ok(())
+        })();
+        let _ = std::fs::remove_dir_all(&work);
+        let _ = std::fs::remove_file(&archive);
+        result?;
+    }
+    progress(100);
+    Ok(())
+}
+
 pub fn install_ffmpeg(progress: &mut dyn FnMut(u8)) -> Result<()> {
-    let asset = ffmpeg_asset().context("FFmpeg comes with Rillune on this system. Install Rillune again, and it is there.")?;
+    if cfg!(target_os = "macos") {
+        return install_mac_ffmpeg(progress);
+    }
+    let asset = ffmpeg_asset().context("FFmpeg cannot be fetched for this system. Choose a copy of your own in Settings.")?;
     let sums = get_text(&format!("{FF_BASE}/checksums.sha256"))?;
     let want = expected_hash(&sums, asset)
         .with_context(|| format!("No checksum published for {asset}"))?;

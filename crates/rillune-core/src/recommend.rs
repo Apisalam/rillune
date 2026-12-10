@@ -4,9 +4,10 @@
 //! the top songs of artists related to the one playing, the listener's history and
 //! their likes. Each is scored against a taste profile built from this session and
 //! the history behind it (recency, plays and likes count for a song or an artist,
-//! skips count against), then picked under three rules: nothing played recently,
-//! never the same artist twice within five songs, and about six new songs to every
-//! four familiar ones. The network half (`gather_online`) is kept apart from the
+//! skips count against), then picked under four rules: nothing played in the past week or
+//! among the last hundred and fifty songs, never the same artist twice within five songs nor
+//! more than twice in one batch, and mostly songs the listener has never heard: eight new
+//! to two familiar, as a radio does it. The network half (`gather_online`) is kept apart from the
 //! scoring half (`recommend`), which is pure and takes a seed, so the scoring can be
 //! tested exactly.
 
@@ -23,10 +24,12 @@ pub const BATCH: usize = 10;
 /// One artist at most once inside any run of this many songs.
 pub const ARTIST_GAP: usize = 5;
 /// A song played within `RECENT_HOURS`, or among the last `RECENT_SONGS` played in the
-/// past week, is not offered. Older history is fair game: that is what familiar means.
-pub const RECENT_SONGS: usize = 30;
-pub const RECENT_HOURS: i64 = 48;
-const WEEK: i64 = 7 * 86_400;
+/// past month, is not offered. Older history is fair game: that is what familiar means.
+pub const RECENT_SONGS: usize = 150;
+pub const RECENT_HOURS: i64 = 7 * 24;
+const WEEK: i64 = 30 * 86_400;
+/// One artist at most this many times in one batch.
+pub const ARTIST_BATCH: usize = 2;
 /// How many of the last songs seed the service radio.
 pub const SEEDS: usize = 3;
 
@@ -75,6 +78,10 @@ pub struct Listening {
     /// `Balanced`, `Familiar` or `Discovery`.
     pub mode: String,
     pub now: i64,
+    /// How far the rule against what was heard lately is let go, when keeping it leaves
+    /// nothing to play: 0 a week and a hundred and fifty songs, 1 two days and thirty, 2 only
+    /// what is queued and what was skipped tonight.
+    pub relax: u8,
 }
 
 impl Listening {
@@ -94,12 +101,21 @@ impl Listening {
             blocked_artists: settings.blocked_artists.clone(),
             mode: settings.recommendation.clone(),
             now: now(),
+            relax: 0,
         }
     }
-    /// The songs that seed the radio: the one playing and the few before it.
+    /// The songs that seed the radio: the one playing, and two more out of the last ten, a
+    /// different two each time, so that the radio does not offer the same songs again.
     pub fn seeds(&self) -> Vec<Track> {
         let end = self.current.map_or(self.queue.len(), |i| (i + 1).min(self.queue.len()));
-        self.queue[..end].iter().rev().take(SEEDS).cloned().collect()
+        let mut back: Vec<Track> = self.queue[..end].iter().rev().take(10).cloned().collect();
+        if back.len() <= SEEDS {
+            return back;
+        }
+        let first = back.remove(0);
+        let mut rng = fastrand::Rng::with_seed(self.now as u64 ^ self.queue.len() as u64);
+        rng.shuffle(&mut back);
+        std::iter::once(first).chain(back.into_iter().take(SEEDS - 1)).collect()
     }
     /// Whether the songs left after the one playing are few enough to refill.
     pub fn wants_more(&self) -> bool {
@@ -108,9 +124,9 @@ impl Listening {
     }
     fn familiar_share(&self) -> f64 {
         match self.mode.as_str() {
-            "Familiar" => 0.6,
-            "Discovery" => 0.2,
-            _ => 0.4,
+            "Familiar" => 0.45,
+            "Discovery" => 0.05,
+            _ => 0.2,
         }
     }
 }
@@ -135,7 +151,33 @@ fn artist_key(name: &str) -> String {
 }
 /// Two uploads of one recording share a title and an artist, not an id.
 pub(crate) fn song_key(track: &Track) -> String {
-    format!("{}\u{1}{}", source::norm(&track.title), source::norm(&track.artist))
+    format!("{}\u{1}{}", source::norm(&bare_title(&track.title)), source::norm(first_artist(&track.artist)))
+}
+
+/// A title without what only tells one version from another: "(Radio Edit)", "[Remastered]",
+/// "- Live", "feat. Somebody". Autoplay does not play the same song twice under two names.
+fn bare_title(title: &str) -> String {
+    let mut out = String::new();
+    let mut depth = 0usize;
+    for c in title.chars() {
+        match c {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' => depth = depth.saturating_sub(1),
+            _ if depth == 0 => out.push(c),
+            _ => {}
+        }
+    }
+    let lower = out.to_lowercase();
+    let cut = [" - ", " feat.", " feat ", " ft.", " ft "].iter().filter_map(|w| lower.find(w)).min().unwrap_or(out.len());
+    let bare = out.get(..cut).unwrap_or(&out).trim();
+    if bare.is_empty() { title.trim().to_owned() } else { bare.to_owned() }
+}
+
+/// The first of several artists, so "A, B" and "A & B" and "A" are one.
+fn first_artist(artist: &str) -> &str {
+    let lower = artist.to_lowercase();
+    let cut = [",", " & ", " x ", " feat", " ft.", " and "].iter().filter_map(|w| lower.find(w)).min().unwrap_or(artist.len());
+    artist.get(..cut).unwrap_or(artist).trim()
 }
 
 /// The session's taste: a weight for each artist and each song the listener has met.
@@ -224,7 +266,12 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
     let mut banned_songs: HashSet<String> = listening.queue.iter().map(song_key).collect();
     for (i, heard) in listening.heard.iter().enumerate() {
         let age = listening.now - heard.at;
-        if age < RECENT_HOURS * 3600 || (i < RECENT_SONGS && age < WEEK) {
+        let (hours, songs, within) = match listening.relax {
+            0 => (RECENT_HOURS, RECENT_SONGS, WEEK),
+            1 => (48, 30, 7 * 86_400),
+            _ => (0, 0, 0),
+        };
+        if age < hours * 3600 || (i < songs && age < within) {
             banned.insert(heard.track.id.clone());
             banned_songs.insert(song_key(&heard.track));
         }
@@ -272,7 +319,8 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
         if taste.song(&candidate.track.id) < -1. || taste.artist(&candidate.track.artist) < -2. {
             continue;
         }
-        let value = score(&candidate, &taste, votes[&key]) + rng.f64() * 0.15;
+        // Enough chance that the radio's few surest songs do not come first every time.
+        let value = score(&candidate, &taste, votes[&key]) + rng.f64() * 0.35;
         let is_known = known.contains(candidate.track.id.as_str()) || known_songs.contains(&key);
         if is_known { &mut familiar } else { &mut fresh }.push((value, candidate.track));
     }
@@ -299,7 +347,7 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
         let want_familiar = (taken_familiar as f64) < share * (out.len() + 1) as f64 - 0.5 + f64::EPSILON;
         let fits = |t: &Track| {
             let a = artist_key(&t.artist);
-            a.is_empty() || !recent.iter().rev().take(ARTIST_GAP - 1).any(|r| *r == a)
+            a.is_empty() || (!recent.iter().rev().take(ARTIST_GAP - 1).any(|r| *r == a) && out.iter().filter(|o| artist_key(&o.artist) == a).count() < ARTIST_BATCH)
         };
         let from_fresh = fresh.iter().position(|(_, t)| fits(t));
         let from_familiar = familiar.iter().position(|(_, t)| fits(t));
@@ -476,10 +524,22 @@ pub fn gather_local(listening: &Listening, pool: &[Track]) -> Vec<Candidate> {
 fn seed_of(listening: &Listening) -> u64 {
     listening.now as u64 ^ listening.queue.len() as u64
 }
+/// The picks out of `candidates`, letting the rule against what was heard lately go step by
+/// step when keeping it would leave too little: the music must never stop for it.
+fn pick_loosening(candidates: &[Candidate], listening: &Listening) -> Vec<Track> {
+    let mut picks = Vec::new();
+    for relax in 0..3 {
+        let l = Listening { relax, ..listening.clone() };
+        picks = recommend(candidates.to_vec(), &l, BATCH, seed_of(listening));
+        if picks.len() >= 3 {
+            break;
+        }
+    }
+    picks
+}
 pub fn autoplay(listening: &Listening, pool: &[Track], online: bool, ticket: &Ticket) -> Vec<Track> {
-    let seed = seed_of(listening);
     if online {
-        let picks = recommend(gather_online(listening, ticket), listening, BATCH, seed);
+        let picks = pick_loosening(&gather_online(listening, ticket), listening);
         if !picks.is_empty() {
             return picks;
         }
@@ -488,18 +548,128 @@ pub fn autoplay(listening: &Listening, pool: &[Track], online: bool, ticket: &Ti
             && let Ok(found) = crate::source::ytm::search(&format!("{} music mix", seed.artist), crate::source::Filter::Songs, ticket)
         {
             let found = found.tracks.into_iter().enumerate().map(|(rank, track)| Candidate { track, origin: Origin::Related, rank }).collect();
-            let picks = recommend(found, listening, BATCH, seed_of(listening));
+            let found: Vec<Candidate> = found;
+            let picks = pick_loosening(&found, listening);
             if !picks.is_empty() {
                 return picks;
             }
         }
     }
-    recommend(gather_local(listening, pool), listening, BATCH, seed)
+    pick_loosening(&gather_local(listening, pool), listening)
+}
+
+/// Autoplay as every edition does it, in one place: asked for as soon as a song is chosen and
+/// five or fewer are left after it (playing or still loading), on its own thread, and asked
+/// again if the answer was empty, a little later each time, so the music never just stops.
+#[derive(Default)]
+pub struct Refill {
+    asked_for: String,
+    waiting: Option<std::sync::mpsc::Receiver<Vec<Track>>>,
+    again_at: Option<std::time::Instant>,
+    misses: u32,
+}
+
+impl Refill {
+    /// Call it as often as the edition looks at the player. What it returns goes to the end
+    /// of the queue as autoplay's (`Command::Continue`). `ends`: the sleep timer stops the
+    /// music at the end of the list.
+    pub fn step(&mut self, st: &crate::audio::State, store: &crate::store::Store, session: &[(Track, bool)], settings: &crate::model::Settings, ends: bool) -> Option<Vec<Track>> {
+        let mut got = None;
+        if let Some(rx) = &self.waiting {
+            match rx.try_recv() {
+                Ok(list) => {
+                    self.waiting = None;
+                    let have: HashSet<&str> = st.queue.tracks.iter().map(|t| t.id.as_str()).collect();
+                    let add: Vec<Track> = list.into_iter().filter(|t| !have.contains(t.id.as_str())).take(20).collect();
+                    if add.is_empty() {
+                        // Nothing came: ask again soon, then less often.
+                        self.misses += 1;
+                        self.again_at = Some(std::time::Instant::now() + std::time::Duration::from_secs([10, 30, 90][(self.misses as usize - 1).min(2)]));
+                    } else {
+                        self.misses = 0;
+                        self.again_at = None;
+                        let _ = store.ingest_all(&add);
+                        got = Some(add);
+                    }
+                }
+                Err(std::sync::mpsc::TryRecvError::Disconnected) => self.waiting = None,
+                Err(std::sync::mpsc::TryRecvError::Empty) => return None,
+            }
+        }
+        let track = st.queue.current()?;
+        let left = st.queue.tracks.len().saturating_sub(st.queue.current.unwrap_or(0) + 1);
+        let again = self.again_at.is_some_and(|at| std::time::Instant::now() >= at);
+        if !settings.autoplay || ends || st.queue.repeat != 0 || left > REFILL_AT || got.is_some() || (self.asked_for == track.id && !again) {
+            return got;
+        }
+        self.asked_for = track.id.clone();
+        self.again_at = None;
+        let listening = Listening::from_store(store, &st.queue, session, settings);
+        let pool = store.radio_pool(300).unwrap_or_default();
+        let online = !settings.offline;
+        let (tx, rx) = std::sync::mpsc::channel();
+        self.waiting = Some(rx);
+        let _ = std::thread::Builder::new().name("rillune-autoplay".into()).spawn(move || {
+            let _ = tx.send(autoplay(&listening, &pool, online, &Ticket::detached()));
+        });
+        got
+    }
+    /// Whether an answer is on its way, for an edition that sleeps when nothing moves.
+    pub fn busy(&self) -> bool {
+        self.waiting.is_some() || self.again_at.is_some()
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// One song chosen from the service: what follows it is there within seconds, and none of
+    /// it twice. Muted; `cargo test -- --ignored live_one_song`.
+    #[test]
+    #[ignore = "reaches music.youtube.com"]
+    fn live_one_song_and_the_night_follows() {
+        let dir = std::env::temp_dir().join(format!("rillune-refill-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::open(&dir.join("library.sqlite")).unwrap();
+        let found = ytm::search("Daft Punk Get Lucky", source::Filter::Songs, &Ticket::detached()).unwrap();
+        let first = found.tracks[0].clone();
+        let mut queue = crate::model::Queue { tracks: vec![first.clone()], current: Some(0), ..Default::default() };
+        let settings = crate::model::Settings::default();
+        assert!(settings.autoplay, "autoplay is on unless the listener turned it off");
+        let st = |q: &crate::model::Queue| crate::audio::State { queue: std::sync::Arc::new(q.clone()), ..Default::default() };
+        let mut refill = Refill::default();
+        let began = std::time::Instant::now();
+        let mut got = None;
+        while began.elapsed().as_secs() < 40 && got.is_none() {
+            got = refill.step(&st(&queue), &store, &[], &settings, false);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let add = got.expect("autoplay brought nothing");
+        println!("{} songs after {:?}: {}", add.len(), began.elapsed(), add.iter().map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>().join(" | "));
+        assert!(add.len() >= 5);
+        let keys: HashSet<String> = add.iter().map(song_key).collect();
+        assert_eq!(keys.len(), add.len(), "no song twice");
+        assert!(!keys.contains(&song_key(&first)), "not the song itself");
+        let mut artists: HashMap<String, usize> = HashMap::new();
+        for t in &add {
+            *artists.entry(artist_key(&t.artist)).or_default() += 1;
+        }
+        assert!(artists.values().all(|n| *n <= ARTIST_BATCH), "{artists:?}");
+        // The next batch, for the end of these: other songs again.
+        queue.tracks.extend(add.clone());
+        queue.current = Some(queue.tracks.len() - 1);
+        let mut more = None;
+        let began = std::time::Instant::now();
+        while began.elapsed().as_secs() < 40 && more.is_none() {
+            more = refill.step(&st(&queue), &store, &[], &settings, false);
+            std::thread::sleep(std::time::Duration::from_millis(100));
+        }
+        let more = more.expect("the second batch brought nothing");
+        println!("then {}: {}", more.len(), more.iter().map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>().join(" | "));
+        assert!(more.iter().all(|t| !keys.contains(&song_key(t))), "nothing of the first batch again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
 
     fn song(id: &str, artist: &str) -> Track {
         Track {
@@ -583,19 +753,19 @@ mod tests {
         }
     }
 
-    /// Recent is two days, or the last thirty plays of the past week; a song from a
-    /// month ago is what familiar means and may come back.
+    /// Recent is a week, or the last hundred and fifty plays of the past month; a song from
+    /// two months ago is what familiar means and may come back.
     #[test]
     fn recent_means_days_not_forever() {
         let mut l = listening(vec![song("q", "Queue")]);
         l.heard = vec![
             heard("yesterday", "A1", 1, 3, 0),
             heard("this-week", "A2", 4, 3, 0),
-            heard("last-month", "A3", 30, 3, 0),
+            heard("long-ago", "A3", 60, 3, 0),
         ];
-        let c = radio(&[("yesterday", "A1"), ("this-week", "A2"), ("last-month", "A3")]);
+        let c = radio(&[("yesterday", "A1"), ("this-week", "A2"), ("long-ago", "A3")]);
         let picks: Vec<String> = recommend(c, &l, 3, 1).into_iter().map(|t| t.id).collect();
-        assert_eq!(picks, vec!["last-month".to_string()]);
+        assert_eq!(picks, vec!["long-ago".to_string()]);
     }
 
     #[test]
@@ -618,7 +788,7 @@ mod tests {
     }
 
     #[test]
-    fn about_six_new_songs_to_four_familiar() {
+    fn mostly_new_songs_and_a_few_familiar() {
         let (l, c) = field();
         let mut familiar = 0;
         let mut total = 0;
@@ -627,10 +797,10 @@ mod tests {
             total += picks.len();
             familiar += picks.iter().filter(|t| t.id.starts_with("old")).count();
             let mine = picks.iter().filter(|t| t.id.starts_with("old")).count();
-            assert!((3..=5).contains(&mine), "{mine} familiar in ten (seed {seed})");
+            assert!((1..=3).contains(&mine), "{mine} familiar in ten (seed {seed})");
         }
         let share = familiar as f64 / total as f64;
-        assert!((share - 0.4).abs() < 0.05, "familiar share {share:.2}");
+        assert!((share - 0.2).abs() < 0.05, "familiar share {share:.2}");
         // Discovery leans new, Familiar leans known.
         let mut d = l.clone();
         d.mode = "Discovery".into();
@@ -638,7 +808,7 @@ mod tests {
         assert!(known(&recommend(c.clone(), &d, 10, 1)) <= 2);
         let mut f = l.clone();
         f.mode = "Familiar".into();
-        assert!(known(&recommend(c.clone(), &f, 10, 1)) >= 6);
+        assert!(known(&recommend(c.clone(), &f, 10, 1)) >= 4);
     }
 
     #[test]
@@ -667,6 +837,32 @@ mod tests {
     }
 
     #[test]
+    fn one_song_under_two_names_is_one_song() {
+        let t = |title: &str, artist: &str| Track { title: title.into(), artist: artist.into(), ..Track::default() };
+        let get = song_key(&t("Get Lucky", "Daft Punk"));
+        for other in [
+            t("Get Lucky (Radio Edit - feat. Pharrell Williams and Nile Rodgers)", "Daft Punk, Pharrell Williams, Nile Rodgers"),
+            t("Get Lucky [Remastered]", "Daft Punk & Pharrell Williams"),
+            t("Get Lucky - Live", "Daft Punk"),
+            t("Get Lucky feat. Pharrell", "Daft Punk"),
+        ] {
+            assert_eq!(song_key(&other), get, "{other:?}");
+        }
+        assert_ne!(song_key(&t("Lose Yourself to Dance", "Daft Punk")), get);
+        assert_eq!(bare_title("(Untitled)"), "(Untitled)", "a title of only brackets stays");
+    }
+
+    /// Everything there is was heard lately: the rule gives way rather than the music stopping.
+    #[test]
+    fn the_music_never_stops_for_the_rule_against_repeats() {
+        let mut l = listening(vec![song("q", "Queue")]);
+        l.heard = (0..6).map(|i| heard(&format!("h{i}"), &format!("A{i}"), 1, 2, 0)).collect();
+        let c: Vec<Candidate> = (0..6).map(|i| Candidate { track: song(&format!("h{i}"), &format!("A{i}")), origin: Origin::Radio, rank: i }).collect();
+        assert!(recommend(c.clone(), &l, BATCH, 1).is_empty(), "kept strictly, there is nothing");
+        assert!(pick_loosening(&c, &l).len() >= 3, "loosened, the music goes on");
+    }
+
+    #[test]
     fn hidden_artists_and_hidden_songs_stay_out() {
         let (mut l, mut c) = field();
         l.blocked_artists = vec!["fresh 1".into()];
@@ -685,7 +881,10 @@ mod tests {
         assert!(!l.wants_more(), "six left");
         l.current = Some(4);
         assert!(l.wants_more(), "five left is early enough to refill");
-        assert_eq!(l.seeds().iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), vec!["s4", "s3", "s2"]);
+        // The one playing, and two others of the ten before it, not always the same two.
+        let seeds: Vec<String> = l.seeds().into_iter().map(|t| t.id).collect();
+        assert_eq!((seeds.len(), seeds[0].as_str()), (3, "s4"));
+        assert!(seeds[1..].iter().all(|s| ["s0", "s1", "s2", "s3"].contains(&s.as_str())) && seeds[1] != seeds[2]);
     }
 
     #[test]

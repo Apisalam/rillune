@@ -352,7 +352,10 @@ impl Inner {
     }
     /// The colour of a cover, for an app that may wear it.
     fn accent_of(&self, t: &Track) -> Option<u32> {
-        let file = t.cover.clone().filter(|c| c.is_file()).or_else(|| library::kept_thumbnail(t, &self.data.join("covers")))?;
+        let dir = self.data.join("covers");
+        // A streamed song's cover is drawn by the app from its address and never kept here:
+        // it is fetched for this, once.
+        let file = t.cover.clone().filter(|c| c.is_file()).or_else(|| library::kept_thumbnail(t, &dir)).or_else(|| library::thumbnail(t, &dir, &rillune_core::work::Ticket::detached()).ok().flatten())?;
         library::cover_vivid(&file)
     }
     fn shelf_of(cards: Vec<Card>, title: &str) -> Shelf {
