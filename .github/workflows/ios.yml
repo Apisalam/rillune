@@ -44,7 +44,7 @@ jobs:
         run: brew install cliclick
       - name: Look at it
         if: matrix.kind == 'simulator'
-        timeout-minutes: 15
+        timeout-minutes: 25
         run: bash .github/look/look-ios.sh mobile/build/ios/iphonesimulator/Runner.app "$PWD/look"
       - uses: actions/upload-artifact@v4
         if: always()

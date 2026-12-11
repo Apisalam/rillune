@@ -408,7 +408,7 @@ class _PlayerState extends State<PlayerScreen> {
       Tap('chevron-down', 'Close', () => Navigator.pop(context), size: 26),
       Expanded(
         child: Row(mainAxisAlignment: MainAxisAlignment.center, spacing: 8, children: [
-          Container(width: 8, height: 8, decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle)),
+          if (s.source == 'TIDAL') Glyph('tidal', size: 16, color: t.accent) else Container(width: 8, height: 8, decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle)),
           Flexible(child: Text(s.place, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontSize: 14))),
           if (s.quality.isNotEmpty)
             Container(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2), decoration: BoxDecoration(color: t.box, borderRadius: BorderRadius.circular(10)), child: Text(s.quality, textScaler: TextScaler.noScaling, style: t.h3.copyWith(fontSize: 11, height: 1.3, fontWeight: FontWeight.w700, color: t.onBox))),

@@ -54,8 +54,13 @@ pub struct Progress {
     /// Where the finished file ends up.
     pub done_path: PathBuf,
     abandoned: AtomicBool,
+    /// Held only in memory, never on the disk (TIDAL's songs), and let go with the song.
+    memory: Option<Mutex<Vec<u8>>>,
 }
 impl Progress {
+    pub fn in_memory(&self) -> bool {
+        self.memory.is_some()
+    }
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
     }
@@ -141,6 +146,7 @@ pub fn fetch(stream: &Stream, path: &Path) -> Arc<Progress> {
         part: path.with_extension("part"),
         done_path: path.to_owned(),
         abandoned: AtomicBool::new(false),
+        memory: None,
     });
     map.insert(path.to_owned(), progress.clone());
     drop(map);
@@ -181,6 +187,7 @@ pub fn fetch_segments(urls: &[String], path: &Path) -> Arc<Progress> {
         part: path.with_extension("part"),
         done_path: path.to_owned(),
         abandoned: AtomicBool::new(false),
+        memory: None,
     });
     map.insert(path.to_owned(), progress.clone());
     drop(map);
@@ -200,6 +207,75 @@ pub fn fetch_segments(urls: &[String], path: &Path) -> Arc<Progress> {
         });
     if let Err(e) = spawned {
         progress.update(|i| i.error = Some(format!("Could not start the download: {e}")));
+    }
+    progress
+}
+
+/// The pieces of a song held in memory only: nothing of it touches the disk, and it is
+/// gone when the last reader lets go of it. For songs that may not be kept (TIDAL).
+/// Each piece, as it arrives, may be turned into what is kept: its place in the order, and
+/// its bytes.
+pub type Unwrap = fn(usize, Vec<u8>) -> Result<Vec<u8>>;
+
+pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>) -> Arc<Progress> {
+    let progress = Arc::new(Progress {
+        inner: Mutex::new(Inner::default()),
+        moved: Condvar::new(),
+        part: PathBuf::new(),
+        done_path: PathBuf::new(),
+        abandoned: AtomicBool::new(false),
+        memory: Some(Mutex::new(Vec::new())),
+    });
+    let job = Arc::downgrade(&progress);
+    let urls = urls.to_vec();
+    let spawned = std::thread::Builder::new().name("rillune-memory".into()).spawn(move || {
+        let result = (|| -> Result<u64> {
+            let mut offset = 0u64;
+            let count = urls.len();
+            for (first, some) in urls.chunks(AT_ONCE).enumerate() {
+                // Nobody holds the song any more: stop fetching it.
+                let Some(progress) = job.upgrade() else { anyhow::bail!("Canceled") };
+                let pieces: Vec<Result<Option<Vec<u8>>>> = std::thread::scope(|scope| {
+                    let jobs: Vec<_> = some
+                        .iter()
+                        .enumerate()
+                        .map(|(i, url)| {
+                            let index = first * AT_ONCE + i;
+                            let progress = &progress;
+                            scope.spawn(move || piece(url, index > 1 && index + 1 == count, progress))
+                        })
+                        .collect();
+                    jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The stream broke off.")))).collect()
+                });
+                for (i, bytes) in pieces.into_iter().enumerate() {
+                    let Some(bytes) = bytes? else { break };
+                    let bytes = match unwrap {
+                        Some(unwrap) => unwrap(first * AT_ONCE + i, bytes)?,
+                        None => bytes,
+                    };
+                    offset += bytes.len() as u64;
+                    anyhow::ensure!(offset <= MAX_BYTES, "This recording is larger than Rillune will hold.");
+                    if let Some(m) = &progress.memory {
+                        m.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(&bytes);
+                    }
+                    progress.update(|i| i.written = offset);
+                }
+            }
+            anyhow::ensure!(offset > 0, "No audio was returned");
+            Ok(offset)
+        })();
+        if let Some(progress) = job.upgrade() {
+            match result {
+                Ok(total) => progress.update(|i| {
+                    i.done = true;
+                    i.total = Some(total);
+                }),
+                Err(e) => progress.update(|i| i.error = Some(e.to_string())),
+            }
+        }
+    });
+    if let Err(e) = spawned {
+        progress.update(|i| i.error = Some(format!("Could not start the stream: {e}")));
     }
     progress
 }
@@ -384,13 +460,14 @@ fn download(stream: &Stream, progress: &Progress) -> Result<()> {
 /// A file that is still being written, read as if it were whole: a read past what
 /// has arrived waits for it.
 pub struct Growing {
-    file: File,
+    /// No file when the song is held in memory.
+    file: Option<File>,
     pos: u64,
     progress: Arc<Progress>,
 }
 impl Growing {
     pub fn open(progress: Arc<Progress>) -> io::Result<Self> {
-        let file = File::open(&progress.part).or_else(|_| File::open(&progress.done_path))?;
+        let file = if progress.in_memory() { None } else { Some(File::open(&progress.part).or_else(|_| File::open(&progress.done_path))?) };
         Ok(Self {
             file,
             pos: 0,
@@ -409,8 +486,20 @@ impl Read for Growing {
             if self.pos < inner.written {
                 let n = ((inner.written - self.pos) as usize).min(buf.len());
                 drop(inner);
-                self.file.seek(SeekFrom::Start(self.pos))?;
-                let got = self.file.read(&mut buf[..n])?;
+                let got = match (&mut self.file, &self.progress.memory) {
+                    (Some(file), _) => {
+                        file.seek(SeekFrom::Start(self.pos))?;
+                        file.read(&mut buf[..n])?
+                    }
+                    (None, Some(memory)) => {
+                        let held = memory.lock().unwrap_or_else(|p| p.into_inner());
+                        let from = self.pos as usize;
+                        let n = n.min(held.len().saturating_sub(from));
+                        buf[..n].copy_from_slice(&held[from..from + n]);
+                        n
+                    }
+                    (None, None) => 0,
+                };
                 self.pos += got as u64;
                 return Ok(got);
             }
@@ -667,6 +756,7 @@ mod tests {
             part: done.with_extension("part"),
             done_path: done.clone(),
             abandoned: AtomicBool::new(false),
+            memory: None,
         });
         std::fs::write(&progress.part, b"abcd").unwrap();
         progress.update(|i| i.written = 4);
@@ -698,6 +788,41 @@ mod tests {
     }
 
     #[test]
+    fn a_song_in_memory_is_read_and_sought_without_a_file() {
+        let progress = Arc::new(Progress {
+            inner: Mutex::new(Inner::default()),
+            moved: Condvar::new(),
+            part: PathBuf::new(),
+            done_path: PathBuf::new(),
+            abandoned: AtomicBool::new(false),
+            memory: Some(Mutex::new(Vec::new())),
+        });
+        let writer = progress.clone();
+        let t = std::thread::spawn(move || {
+            for chunk in [b"abcd".as_slice(), b"efgh"] {
+                std::thread::sleep(Duration::from_millis(30));
+                writer.memory.as_ref().unwrap().lock().unwrap().extend_from_slice(chunk);
+                let len = writer.memory.as_ref().unwrap().lock().unwrap().len() as u64;
+                writer.update(|i| i.written = len);
+            }
+            writer.update(|i| {
+                i.done = true;
+                i.total = Some(8);
+            });
+        });
+        let mut r = Growing::open(progress.clone()).unwrap();
+        let mut all = Vec::new();
+        r.read_to_end(&mut all).unwrap();
+        assert_eq!(all, b"abcdefgh");
+        r.seek(SeekFrom::Start(5)).unwrap();
+        let mut two = [0u8; 2];
+        r.read_exact(&mut two).unwrap();
+        assert_eq!(&two, b"fg");
+        t.join().unwrap();
+        assert!(progress.in_memory() && progress.part.as_os_str().is_empty());
+    }
+
+    #[test]
     fn a_failed_download_is_reported_to_the_reader() {
         let progress = Arc::new(Progress {
             inner: Mutex::new(Inner::default()),
@@ -705,6 +830,7 @@ mod tests {
             part: PathBuf::from("unused.part"),
             done_path: PathBuf::from("unused.audio"),
             abandoned: AtomicBool::new(false),
+            memory: None,
         });
         progress.update(|i| i.error = Some("refused".into()));
         let waited = progress.wait_for(10, Duration::from_secs(1), || false);

@@ -263,7 +263,7 @@ impl Default for SavedTheme {
         Self {
             name: "Theme".into(),
             color_mode: "Dark".into(),
-            accent: "#B69DF8".into(),
+            accent: "#5247D1".into(),
             palette_style: "classic".into(),
             intensity: 85,
             brightness: 20,
@@ -327,7 +327,7 @@ pub fn built_in_themes() -> Vec<SavedTheme> {
         }
     }
     vec![
-        t("Rillune Night", "Dark", "#B69DF8", "classic", 85, 20, "", "", ""),
+        t("Rillune Night", "Dark", "#5247D1", "classic", 85, 20, "", "", ""),
         t("Paper", "Light", "#5247D1", "tonal-spot", 70, 60, "", "", ""),
         t("Pure Black", "Dark", "#8AB4F8", "neutral", 40, 0, "#000000", "#0B0B0D", "#EDEDED"),
         t("Arctic", "Dark", "#88C0D0", "classic", 60, 20, "#2E3440", "#3B4252", "#ECEFF4"),
@@ -448,6 +448,8 @@ pub struct Settings {
     pub quality: String,
     pub device: String,
     pub autoplay: bool,
+    /// Rillune on a phone on this network may steer this computer, once allowed with a code.
+    pub remote_host: bool,
     pub offline: bool,
     pub recommendation: String,
     pub yt_dlp: String,
@@ -519,6 +521,10 @@ pub struct Settings {
     /// data folder, not here.
     pub lastfm_key: String,
     pub lastfm_secret: String,
+    /// A client ID of one's own from developer.tidal.com, for a build without Rillune's.
+    /// Not a secret: TIDAL's sign-in for apps has none.
+    #[serde(default)]
+    pub tidal_client: String,
     #[serde(default = "shown_by_default")]
     pub lastfm_scrobble: bool,
     /// Closing the window leaves the player in the tray. Riff does this on Windows.
@@ -583,6 +589,7 @@ impl Default for Settings {
             quality: "Medium".into(),
             device: String::new(),
             autoplay: true,
+            remote_host: false,
             offline: false,
             recommendation: "Balanced".into(),
             yt_dlp: String::new(),
@@ -626,6 +633,7 @@ impl Default for Settings {
             update_misses: 0,
             update_skipped: String::new(),
             lastfm_key: String::new(),
+            tidal_client: String::new(),
             lastfm_secret: String::new(),
             lastfm_scrobble: true,
             keep_in_tray: false,
@@ -1338,15 +1346,22 @@ impl Queue {
 }
 
 /// The format of a song as a badge: "FLAC 24/96", "OPUS 160".
+/// Kilobits a second: tags store those, some tools bits a second.
+fn kbps(bitrate: u32) -> u32 {
+    if bitrate >= 10_000 { bitrate / 1000 } else { bitrate }
+}
+
+/// How a song sounds, in one short line: "OPUS 133 kbps", "FLAC 24/96 · 2304 kbps".
 pub fn sound_badge(t: &Track) -> String {
     let codec = t.codec.to_ascii_uppercase();
     match (t.bit_depth, t.sample_rate) {
         (bits, rate) if bits > 0 && rate > 0 => {
             let khz = f64::from(rate) / 1000.;
             let khz = if (khz - khz.round()).abs() < 0.05 { format!("{}", khz.round()) } else { format!("{khz:.1}") };
-            format!("{codec} {bits}/{khz}").trim().to_owned()
+            let rate = if t.bitrate > 0 { format!(" · {} kbps", kbps(t.bitrate)) } else { String::new() };
+            format!("{codec} {bits}/{khz}{rate}").trim().to_owned()
         }
-        _ if !codec.is_empty() && t.bitrate > 0 && codec != "FLAC" => format!("{codec} {}", t.bitrate),
+        _ if !codec.is_empty() && t.bitrate > 0 => format!("{codec} {} kbps", kbps(t.bitrate)),
         _ => codec,
     }
 }
@@ -1354,6 +1369,16 @@ pub fn sound_badge(t: &Track) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_song_says_its_quality_and_bitrate() {
+        let t = |codec: &str, bitrate, rate, bits| sound_badge(&Track { codec: codec.into(), bitrate, sample_rate: rate, bit_depth: bits, ..Track::default() });
+        assert_eq!(t("opus", 133, 48_000, 0), "OPUS 133 kbps");
+        assert_eq!(t("FLAC", 0, 96_000, 24), "FLAC 24/96");
+        assert_eq!(t("FLAC", 1411, 44_100, 16), "FLAC 16/44.1 · 1411 kbps");
+        assert_eq!(t("AAC", 256_000, 44_100, 0), "AAC 256 kbps");
+        assert_eq!(t("FLAC", 0, 0, 0), "FLAC");
+    }
 
     #[test]
     fn dressed_up_letters_are_the_letters_they_are() {

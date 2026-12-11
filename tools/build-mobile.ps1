@@ -27,12 +27,21 @@ try {
     $wanted = (Select-String -Path 'packaging/ffmpeg-android.sha256' -Pattern "^([0-9a-f]{64})  $Abi/").Matches[0].Groups[1].Value
     if ((Get-FileHash $ffmpeg -Algorithm SHA256).Hash -ne $wanted) { throw "$ffmpeg is not the one this version was made with." }
     Copy-Item $ffmpeg "mobile/android/app/src/main/jniLibs/$Abi/libffmpeg.so" -Force
-    Push-Location mobile
+    # Dart keeps the full path of one generated file in the app. Built through a drive letter
+    # of its own, it says R:/mobile/... and not where this checkout happens to be.
+    $drive = $null
+    if ($root.Length -gt 3) {
+        $drive = @('R:', 'Q:', 'P:', 'O:') | Where-Object { -not (Test-Path "$_\") } | Select-Object -First 1
+        if ($drive) { & subst $drive $root | Out-Null }
+    }
+    Push-Location $(if ($drive) { "$drive\mobile" } else { 'mobile' })
     # The names only a debugger reads stay here, beside the package.
     $kind = if ($Debug) { '--debug' } else { '--release --split-debug-info=build/symbols' }
-    & cmd /c "flutter build apk $kind --target-platform $target"
+    # Kotlin's incremental caches cannot span two drives (the packages stay where they are).
+    & cmd /c "flutter build apk $kind --target-platform $target --android-project-arg=kotlin.incremental=false"
     $code = $LASTEXITCODE
     Pop-Location
+    if ($drive) { & subst $drive /d | Out-Null }
     if ($code -ne 0) { throw 'The app did not build.' }
     # A package for the release, only when it is signed with the publisher's own key.
     if (-not $Debug -and $Abi -eq 'arm64-v8a' -and (Test-Path mobile/android/key.properties) -and -not (Select-String -Quiet -Path mobile/android/key.properties -Pattern '^kind=development')) {

@@ -33,7 +33,13 @@ class _SearchState extends State<SearchScreen> {
   void initState() {
     super.initState();
     if (widget.opened) WidgetsBinding.instance.addPostFrameCallback((_) => focus.requestFocus());
+    // TIDAL is a filter of its own once the listener is signed in to it.
+    App.it.ask('accounts').then((a) {
+      if (mounted && a is Map && (a['tidal'] as Map?)?['in'] == true) setState(() => tidal = true);
+    }, onError: (_) {});
   }
+
+  bool tidal = false;
 
   @override
   void dispose() {
@@ -340,7 +346,7 @@ class _SearchState extends State<SearchScreen> {
               ),
             ]),
           ),
-          if (field.text.trim().isNotEmpty) choices(const ['All', 'Songs', 'SoundCloud', 'Albums', 'Artists', 'Playlists', 'Yours', 'Archive'], filter, (f) => setState(() {
+          if (field.text.trim().isNotEmpty) choices(['All', 'Songs', if (tidal) 'TIDAL', 'SoundCloud', 'Albums', 'Artists', 'Playlists', 'Yours', 'Archive'], filter, (f) => setState(() {
                 filter = f;
                 run();
               })),

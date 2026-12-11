@@ -38,7 +38,8 @@ pub fn is_youtube(source: &str) -> bool {
 }
 /// The source a stored value means now: plain YouTube is YouTube Music.
 pub fn current_source(source: &str) -> &str {
-    if source == LEGACY_YOUTUBE || source == "TIDAL" { MUSIC } else { source }
+    // TIDAL, as an earlier version kept it, was only ever a name; signed in, it is TIDAL.
+    if source == LEGACY_YOUTUBE || source == "TIDAL" && !crate::source::tidal::signed_in() { MUSIC } else { source }
 }
 /// The Music address for a video id.
 pub fn music_link(video: &str) -> String {
@@ -49,7 +50,7 @@ pub fn music_link(video: &str) -> String {
 /// still find it. Returns whether anything changed.
 pub fn migrate_track(t: &mut Track) -> bool {
     // A song kept from TIDAL in an earlier version is found by its name.
-    if t.source == "TIDAL" {
+    if t.source == "TIDAL" && !t.id.starts_with("tidal:") {
         t.source = "TIDAL import".into();
         t.location = format!("ytsearch1:{} {}", t.artist, t.title);
         return true;
@@ -538,6 +539,10 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
         }
         return crate::plugin::manager().search(info.id, &query, ticket);
     }
+    if source == crate::source::tidal::SOURCE {
+        let account = crate::source::tidal::fresh(&crate::store::data_dir())?;
+        return crate::source::tidal::search(&account, &query);
+    }
     if source == crate::source::subsonic::SOURCE {
         return crate::source::subsonic::search(&query, ticket);
     }
@@ -885,6 +890,40 @@ fn plain(t: &Track, s: &crate::source::Stream, file: &Path, canceled: &dyn Fn() 
     Ok(Ready { track: t.clone(), path: progress.part.clone(), progress: Some(progress), mime: s.mime.clone(), stream: None })
 }
 
+thread_local! {
+    /// Set while a song from elsewhere is being played from its better copy.
+    static SWAPPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// A TIDAL song, from the listener's own subscription, held in memory only.
+fn tidal(t: &Track, quality: crate::source::Quality, canceled: &dyn Fn() -> bool) -> Result<Ready> {
+    use crate::source::tidal;
+    let account = tidal::fresh(&crate::store::data_dir())?;
+    // The listener's own plan decides; Max asks for the highest it has. A preview only for a
+    // song asked for from TIDAL itself, never in place of one from elsewhere.
+    let m = tidal::manifest(&account, &t.source_id, quality, !SWAPPING.with(std::cell::Cell::get))?;
+    let mpd = if m.mpd.is_empty() { crate::source::http::client().get(&m.uri).send()?.error_for_status()?.text()? } else { m.mpd.clone() };
+    let base = if m.mpd.is_empty() { m.uri.rsplit_once('/').map_or("", |(b, _)| b) } else { "" };
+    let urls = tidal::segments(&mpd, base)?;
+    let sound = tidal::sound_of(&mpd);
+    let flac = mpd.contains("codecs=\"flac\"");
+    let progress = crate::stream::fetch_segments_in_memory(&urls, flac.then_some(tidal::flac_of_piece as crate::stream::Unwrap));
+    // A little of it before the player begins, as with every stream.
+    if let Err(e) = progress.wait_for(64 * 1024, Duration::from_secs(30), canceled) {
+        progress.abandon();
+        return Err(e);
+    }
+    let codec = if flac { "FLAC" } else { "AAC" };
+    let mut track = Track { codec: codec.into(), sample_rate: sound.sample_rate, bit_depth: sound.bit_depth, bitrate: sound.kbps, ..t.clone() };
+    if m.preview.is_some() {
+        // Said where it plays, and as long as it is.
+        track.quality = "PREVIEW".into();
+        if sound.seconds > 0. {
+            track.duration = sound.seconds;
+        }
+    }
+    Ok(Ready { track, path: PathBuf::new(), progress: Some(progress), mime: if flac { "audio/flac" } else { "audio/mp4" }.into(), stream: None })
+}
 
 /// A song that comes in pieces, which are joined. It plays once they are all here, a
 /// second or two later: how long it is, is not known before.
@@ -980,6 +1019,11 @@ pub fn prepare(
     if t.is_local() {
         return Ok(Ready::file(t.clone(), PathBuf::from(&t.location)));
     }
+    // TIDAL's songs are played from memory and never cached, kept or found elsewhere.
+    if crate::source::tidal::is_tidal(t) {
+        anyhow::ensure!(!offline, "TIDAL songs play only online, and are never kept.");
+        return tidal(t, quality, canceled);
+    }
     // A song from an attached source: an address FFmpeg plays, or a file. Nothing of it
     // is copied into the cache.
     let sources = crate::plugin::manager();
@@ -1006,7 +1050,10 @@ pub fn prepare(
     std::fs::create_dir_all(cache)?;
     // The best copy of the song first; if that one fails, the one that was asked for.
     if let Some(better) = crate::better::find(t, offline) {
-        match prepare(tools, &better, cache, offline, quality, canceled) {
+        SWAPPING.with(|s| s.set(true));
+        let tried = prepare(tools, &better, cache, offline, quality, canceled);
+        SWAPPING.with(|s| s.set(false));
+        match tried {
             Ok(mut ready) => {
                 let played = std::mem::replace(&mut ready.track, t.clone());
                 ready.track.plays_from = played.source;

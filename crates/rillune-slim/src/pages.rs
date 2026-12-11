@@ -8,7 +8,7 @@ use rillune_core::{
     source::{Card, Filter, Kind, Page, Shelf, ytm},
     work::Ticket,
 };
-use slint::{ComponentHandle, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, VecModel};
 
 /// How many cards a shelf has; the rest is a press on "Show all" away.
 const SHOWN: usize = 20;
@@ -140,6 +140,12 @@ pub(crate) fn clear(ui: &AppWindow, app: &mut App) {
     app.found.query.clear();
     app.found.cards = Vec::new();
     ui.global::<Lists>().set_found_cards(ModelRc::default());
+}
+/// The search is shown again: its cards are made again if they were let go of at rest.
+pub(crate) fn shown(ui: &AppWindow, app: &mut App) {
+    if !app.found.cards.is_empty() && ui.global::<Lists>().get_found_cards().row_count() == 0 {
+        refresh(ui, app);
+    }
 }
 /// The cards a search found, drawn again as their pictures come.
 pub(crate) fn refresh(ui: &AppWindow, app: &mut App) {

@@ -833,6 +833,12 @@ impl Inner {
             let all = hold(&self.store).page(query, "", "Title", 0, 60)?;
             return Ok(json!({"tracks": all, "mine": [], "lists": listed, "albums": [], "artists": [], "playlists": []}));
         }
+        // The listener's own TIDAL, as their subscription has it.
+        if filter == rillune_core::source::tidal::SOURCE {
+            let account = rillune_core::source::tidal::fresh(&self.data)?;
+            let found = rillune_core::source::tidal::search(&account, query)?;
+            return Ok(json!({"tracks": self.known(found), "mine": [], "lists": [], "albums": [], "artists": [], "playlists": [], "tidal": true}));
+        }
         if filter == soundcloud::SOURCE {
             let found = soundcloud::search(query, ticket)?;
             let _ = hold(&self.store).ingest_all(&found);
@@ -918,6 +924,31 @@ mod tests {
     fn call(p: &Player, v: Value) -> Value {
         p.call(&v).unwrap_or_else(|e| json!({"error": e.to_string()}))
     }
+    #[test]
+    #[ignore = "reaches TIDAL with the account signed in on this computer"]
+    fn live_the_phone_shows_your_tidal() {
+        let dir = std::env::temp_dir().join(format!("rillune-phone-tidal-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let signed = std::path::Path::new(&std::env::var("LOCALAPPDATA").unwrap()).join("Rillune-GPUI").join("tidal.json");
+        std::fs::copy(signed, dir.join("tidal.json")).unwrap();
+        let p = Player::start(dir.clone()).unwrap();
+        let home = call(&p, json!({"do": "home"}));
+        let first = &home[0];
+        println!("first on Home: {} with {} cards, the first {} ({})", first["title"], first["cards"].as_array().map_or(0, Vec::len), first["cards"][0]["title"], first["cards"][0]["subtitle"]);
+        assert_eq!((first["title"].as_str(), first["cards"][0]["id"].as_str(), first["more"].as_str()), (Some("Your collection"), Some("tidal:favourites"), Some("tidal:collection")));
+        assert_eq!(home.as_array().unwrap().iter().filter(|s| s["more"].as_str().is_some_and(|m| m.starts_with("tidal:"))).count(), 1, "one row");
+        let found = call(&p, json!({"do": "find", "query": "sweater weather", "filter": "TIDAL"}));
+        assert_eq!(found["tidal"], true);
+        assert_eq!(found["tracks"][0]["source"], "TIDAL", "{found}");
+        let page = call(&p, json!({"do": "page", "id": "tidal:collection"}));
+        assert!(page["shelves"].as_array().is_some_and(|s| !s.is_empty()), "the playlists and albums are on it");
+        println!("favourites: {} songs; search: {}", page["tracks"].as_array().map_or(0, Vec::len), found["tracks"][0]["title"]);
+        assert!(page["tracks"].as_array().is_some_and(|t| !t.is_empty()));
+        drop(p);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn the_pages_of_the_phone_are_answered() {
         let dir = std::env::temp_dir().join(format!("rillune-more-{}", std::process::id()));

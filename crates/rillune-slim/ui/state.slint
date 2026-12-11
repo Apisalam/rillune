@@ -29,6 +29,7 @@ export struct Tile {
     current: bool,  // holds the song playing now
     progress: float, // how far the listener got in it
     round: bool,    // an artist of the service
+    badge: bool,    // of the listener's TIDAL: its small mark on the cover
 }
 
 // A row of cards on Home.
@@ -222,6 +223,33 @@ export global Tip {
 }
 
 // A menu: of a song, a playlist, an album or an artist.
+// A service to play from, as the picker at the top shows it.
+export struct SourceRow {
+    name: string,   // as the settings know it
+    note: string,   // what it is, in a few words
+    chosen: bool,
+}
+// One step of sound quality, as the chosen service calls it.
+export struct QualityRow {
+    key: string,    // Low, Medium, High, Max
+    name: string,
+    note: string,
+    chosen: bool,
+}
+
+// Where songs come from, and how good they sound: the pill beside the search.
+export global Sources {
+    in-out property <bool> shown;
+    in-out property <length> x;
+    in-out property <length> y;
+    in property <[SourceRow]> rows;
+    in property <[QualityRow]> qualities;
+    in property <string> badge;     // the quality, in one word, on the pill
+    in property <string> about;     // what the chosen service asks to be said
+    callback pick-source(string);
+    callback pick-quality(string);
+}
+
 export struct MenuEntry {
     icon: string,
     text: string,
@@ -319,6 +347,10 @@ export global Lists {
     callback mend(string);  // what an empty or failed page offers to do
     in property <[HomeShelf]> found-cards;
     callback by();          // to who made the record that is open
+    // An artist page: whether it can be followed, whether it is, and the button.
+    in property <bool> can-follow;
+    in property <bool> following;
+    callback follow();
     callback everything();  // all the service has by the artist that is open
     in property <string> header-note;
     callback resume(int);
@@ -368,6 +400,8 @@ export global Lists {
     // A playlist's page: finding in it and for it, several songs at once, their order.
     in property <string> page-kind;
     in property <string> page-key;
+    // A page of the listener's TIDAL: played, never saved or downloaded.
+    in property <bool> page-tidal;
     in-out property <string> find;
     in property <[Song]> ideas;
     in property <string> ideas-title: "Recommended";
@@ -607,6 +641,13 @@ export global Updater {
 }
 
 // The first launch, and what is new after an update.
+// A phone that wants to steer this computer, and the code to type on it.
+export global Pair {
+    in-out property <bool> shown;
+    in property <string> phone;
+    in property <string> code;
+}
+
 export global Welcome {
     in-out property <bool> shown;
     in-out property <bool> news;

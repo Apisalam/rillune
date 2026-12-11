@@ -19,7 +19,12 @@ void main() {
     expect([plural(1, 'song'), plural(2, 'song')], ['1 song', '2 songs']);
     expect(<String, dynamic>{'codec': 'FLAC', 'bit_depth': 24, 'sample_rate': 96000}.quality, 'FLAC 24/96');
     expect(<String, dynamic>{'codec': 'FLAC', 'bit_depth': 16, 'sample_rate': 44100}.quality, 'FLAC 16/44.1');
-    expect(<String, dynamic>{'codec': 'AAC', 'bitrate': 130}.quality, 'AAC 130');
+    expect(<String, dynamic>{'codec': 'AAC', 'bitrate': 130}.quality, 'AAC 130 kbps');
+    expect(<String, dynamic>{'codec': 'FLAC', 'bit_depth': 16, 'sample_rate': 44100, 'bitrate': 1411}.quality, 'FLAC 16/44.1 · 1411 kbps');
+    expect(<String, dynamic>{'codec': 'OPUS', 'bitrate': 133000}.quality, 'OPUS 133 kbps');
+    expect(<String, dynamic>{'source': 'TIDAL', 'quality': 'LOSSLESS HIRES_LOSSLESS'}.quality, 'HiRes');
+    const preview = <String, dynamic>{'source': 'TIDAL', 'codec': 'FLAC', 'bit_depth': 16, 'sample_rate': 44100, 'bitrate': 939, 'quality': 'PREVIEW'};
+    expect([preview.preview, preview.place, preview.quality], [true, 'TIDAL · 30-second preview', 'FLAC 16/44.1 · 939 kbps']);
     expect(<String, dynamic>{}.quality, '');
     expect(<String, dynamic>{'thumbnail': '', 'cover': '/a.jpg'}.art, '/a.jpg');
     expect(<String, dynamic>{'thumbnail': 'https://x/a', 'cover': '/a.jpg'}.art, 'https://x/a');

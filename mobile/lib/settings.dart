@@ -492,6 +492,17 @@ class _ServicesState extends State<ServicesScreen> {
         App.it.changed();
       });
 
+  /// TIDAL's own page, in the browser; it sends the listener back to the app, which finishes it.
+  Future<void> tidalIn() async {
+    if (accounts['tidal']?['ready'] != true) {
+      await _form(context, 'TIDAL client ID', const [('Client ID', '')], 'From developer.tidal.com, for a build of your own. There is no secret.', start: ['${App.it.settings['tidal_client'] ?? ''}'], (f) => App.it.ask('set', {'values': {'tidal_client': f[0].trim()}}));
+      await read();
+      if (accounts['tidal']?['ready'] != true) return;
+    }
+    final url = await App.it.ask('tidal');
+    if (url is String && url.isNotEmpty) await App.it.here('open', url);
+  }
+
   Future<void> lastfm() => _form(context, 'Last.fm', const [('API key', ''), ('Shared secret', '')], 'From your own API account at last.fm/api. They stay on this phone.', start: ['${App.it.settings['lastfm_key'] ?? ''}'], (f) async {
         await App.it.ask('set', {
           'values': {'lastfm_key': f[0], 'lastfm_secret': f[1]}
@@ -515,10 +526,12 @@ class _ServicesState extends State<ServicesScreen> {
 
   @override
   Widget build(BuildContext context) => _Page('Music and services', (context, t) {
-        final server_ = accounts['server'] as Map?, fm = accounts['lastfm'] as Map? ?? const {};
+        final server_ = accounts['server'] as Map?, fm = accounts['lastfm'] as Map? ?? const {}, tidal = accounts['tidal'] as Map? ?? const {};
         Widget button(String label, bool strong, VoidCallback tap) => Choice(label, on: strong, onTap: tap, height: 40);
         return [
           Group([
+            if (tidal['offered'] == true)
+              Entry('TIDAL', icon: 'server', note: tidal['in'] == true ? '${tidal['about']}' : tidal['ready'] == true ? 'With your own subscription, in its full quality' : 'Needs a client ID from developer.tidal.com', end: button(tidal['in'] == true ? 'Sign out' : 'Sign in', tidal['in'] != true, tidal['in'] == true ? () => out('tidal_out') : tidalIn)),
             Entry('Music server', icon: 'server', note: server_ == null ? 'Navidrome, Jellyfin, Subsonic' : '${server_['user']} on ${server_['server']}', end: button(server_ == null ? 'Sign in' : 'Sign out', server_ == null, server_ == null ? server : () => out('server_out'))),
             Entry('Last.fm', icon: 'stats', note: fm['user'] == null ? ('${fm['note'] ?? ''}'.isEmpty ? 'Counts what you listen to' : '${fm['note']}') : '${fm['user']}', end: button(fm['user'] == null ? 'Connect' : 'Disconnect', fm['user'] == null, fm['user'] == null ? lastfm : () => out('lastfm_out'))),
             if (fm['user'] != null) flag('lastfm_scrobble', 'Scrobble', 'Tell Last.fm what plays'),

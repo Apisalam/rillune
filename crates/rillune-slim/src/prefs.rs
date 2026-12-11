@@ -66,6 +66,8 @@ pub(crate) struct Panel {
     devices_open: bool,
     server_busy: bool,
     server_note: String,
+    tidal_busy: bool,
+    tidal_note: String,
     pub update: Update,
     said: HashMap<&'static str, String>,
     waits: HashMap<&'static str, Arc<AtomicU64>>,
@@ -87,6 +89,8 @@ impl Default for Panel {
             devices_open: false,
             server_busy: false,
             server_note: String::new(),
+            tidal_busy: false,
+            tidal_note: String::new(),
             update: Update::default(),
             said: HashMap::new(),
             waits: HashMap::new(),
@@ -101,7 +105,7 @@ impl Default for Panel {
 impl Panel {
     /// Whether something in Settings moves by itself just now.
     pub fn moving(&self) -> bool {
-        self.update.moving() || self.server_busy || !self.waits.is_empty()
+        self.update.moving() || self.server_busy || self.tidal_busy || !self.waits.is_empty()
     }
     /// A line for the window, from something that is over.
     pub fn done_say(&self, ui: &AppWindow, text: &str) {
@@ -253,6 +257,8 @@ fn sound_page(app: &App) -> Groups {
         }));
     }
     playing.extend(exclusive(app));
+    let reach = crate::steer::address(app).map(|a| format!(" An iPhone reaches it at {a}.")).unwrap_or_default();
+    playing.push(switch("remote_host", "Your phone may steer this computer", format!("Rillune on a phone on the same Wi-Fi plays, skips and picks songs here, after you allow it once with a code this computer shows.{reach}"), s.remote_host));
     let source = lyrics::Provider::from_key(&s.lyrics_source).map_or(lyrics::AUTO, lyrics::Provider::key);
     vec![
         group("Playing", playing),
@@ -320,10 +326,27 @@ fn music_page(app: &App, more: bool) -> Groups {
             ..row("server", "server", "Your music server", if p.server_note.is_empty() { "From Navidrome, Jellyfin or any Subsonic server." } else { &p.server_note })
         },
     });
+    let tidal_in = source::tidal::signed_in();
+    let tidal_note = match () {
+        _ if p.tidal_busy => "Finish signing in on TIDAL's page in your browser.".to_owned(),
+        _ if !p.tidal_note.is_empty() => p.tidal_note.clone(),
+        _ if tidal_in => format!("Signed in. {}", source::tidal::ABOUT),
+        _ if source::tidal::client_id(&s.tidal_client).is_none() => "Needs a client ID from developer.tidal.com, under More.".to_owned(),
+        _ => "With your own TIDAL subscription, in its full quality.".to_owned(),
+    };
+    if source::tidal::OFFERED {
+        place.push(Pref {
+            on: p.tidal_busy,
+            ..button("tidal", "TIDAL", tidal_note, if p.tidal_busy { "Waiting" } else if tidal_in { "Sign out" } else { "Sign in" }, false)
+        });
+    }
     let attached = plugin::manager().sources();
     let mut sources: Vec<(&str, &str)> = vec![(provider::MUSIC, provider::MUSIC)];
     if source::subsonic::signed_in() {
         sources.push((source::subsonic::SOURCE, source::subsonic::SOURCE));
+    }
+    if tidal_in {
+        sources.push((source::tidal::SOURCE, source::tidal::SOURCE));
     }
     sources.extend([(source::archive::SOURCE, source::archive::SOURCE), ("SoundCloud", "SoundCloud")]);
     sources.extend(attached.iter().filter(|i| i.id != "local").map(|i| (i.name, i.name)));
@@ -415,7 +438,10 @@ fn music_page(app: &App, more: bool) -> Groups {
                 field("lastfm_key", "Last.fm API key", "From last.fm/api/account/create.", "API key", &s.lastfm_key, false),
                 field("lastfm_secret", "Last.fm shared secret", "", "Shared secret", &s.lastfm_secret, true),
                 switch("lastfm_scrobble", "Scrobble to Last.fm", "", s.lastfm_scrobble),
-            ],
+            ]
+            .into_iter()
+            .chain(source::tidal::OFFERED.then(|| field("tidal_client", "TIDAL client ID", "Only for a build of your own: from developer.tidal.com. There is no secret.", "Client ID", &s.tidal_client, false)))
+            .collect(),
         ));
     }
     out
@@ -655,8 +681,76 @@ pub(crate) fn basics(ui: &AppWindow, app: &App) {
 pub(crate) fn sources(ui: &AppWindow, app: &App) {
     let lists = ui.global::<Lists>();
     lists.set_primary(shared(&app.settings.music_source));
-    lists.set_source(shared(&app.searched()));
+    let searched = app.searched();
+    lists.set_source(shared(&searched));
     lists.set_other(shared(if app.swapped { &app.settings.music_source } else { app.other() }));
+    // The picker beside the search: the services there are, and the quality as the one
+    // searched calls it.
+    let tidal = source::tidal::SOURCE;
+    let mut names: Vec<&str> = vec![provider::MUSIC, source::soundcloud::SOURCE];
+    if source::tidal::signed_in() {
+        names.push(tidal);
+    }
+    let rows: Vec<crate::SourceRow> = names
+        .iter()
+        .map(|&name| crate::SourceRow {
+            name: name.into(),
+            note: match name {
+                n if n == tidal && source::tidal::previews_only() => "30-second previews, for now",
+                n if n == tidal => "Lossless and HiRes, with your subscription",
+                n if n == source::soundcloud::SOURCE => "Everything artists put up themselves",
+                _ => "Every song there is, Opus and AAC",
+            }
+            .into(),
+            chosen: name == searched,
+        })
+        .collect();
+    let chosen = source::Quality::from_setting(&app.settings.quality);
+    let steps = [source::Quality::Low, source::Quality::Medium, source::Quality::High, source::Quality::Max];
+    let named = |q: source::Quality| -> (&'static str, &'static str, &'static str) {
+        if searched == tidal {
+            let (name, note) = source::tidal::quality_names(q);
+            let badge = match q {
+                source::Quality::Max => "HiRes",
+                source::Quality::High => "Lossless",
+                source::Quality::Medium => "AAC 320",
+                source::Quality::Low => "AAC 96",
+            };
+            (name, note, badge)
+        } else if searched == source::soundcloud::SOURCE {
+            match q {
+                source::Quality::Low => ("Low", "The smallest stream", "Low"),
+                _ => ("Best", "The best SoundCloud sends", "Best"),
+            }
+        } else {
+            match q {
+                source::Quality::Low => ("Low", "Opus 50 kbps", "Opus 50"),
+                source::Quality::Medium => ("Normal", "AAC 128 kbps", "AAC 128"),
+                source::Quality::High => ("High", "Opus 160 kbps", "Opus 160"),
+                source::Quality::Max => ("Max", "The best there is", "Max"),
+            }
+        }
+    };
+    // SoundCloud has two steps: the rest of them are its best.
+    let qualities: Vec<crate::QualityRow> = steps
+        .iter()
+        .filter(|&&q| searched != source::soundcloud::SOURCE || matches!(q, source::Quality::Low | source::Quality::High))
+        .map(|&q| {
+            let (name, note, _) = named(q);
+            let is = if searched == source::soundcloud::SOURCE { (q == source::Quality::Low) == (chosen == source::Quality::Low) } else { q == chosen };
+            crate::QualityRow { key: format!("{q:?}").into(), name: name.into(), note: note.into(), chosen: is }
+        })
+        .collect();
+    let picker = ui.global::<crate::Sources>();
+    picker.set_rows(ModelRc::new(VecModel::from(rows)));
+    picker.set_qualities(ModelRc::new(VecModel::from(qualities)));
+    let previews = searched == tidal && source::tidal::previews_only();
+    picker.set_badge(shared(if previews { "Preview" } else { named(chosen).2 }));
+    picker.set_about(shared(match () {
+        _ if previews => "TIDAL gives Rillune's app 30-second previews for now, whatever your plan. Whole songs play here as soon as TIDAL opens them to Rillune. TIDAL is TIDAL's service; Rillune keeps no copy of it.",
+        _ if searched == tidal => source::tidal::ABOUT,
+        _ => "",
+    }));
 }
 
 pub(crate) fn open(ui: &AppWindow, app: &mut App, shown: bool) {
@@ -856,6 +950,7 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
             app.prefs.devices_open = false;
             engine = true;
         }
+        "remote_host" => s.remote_host = on,
         "exclusive" => {
             s.exclusive = on;
             engine = true;
@@ -949,6 +1044,11 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
             crate::configure_discord(app);
         }
         "lastfm_connect" => desk::lastfm_press(app),
+        "tidal" => {
+            tidal(ui, app);
+            return;
+        }
+        "tidal_client" => s.tidal_client = value.trim().into(),
         "lastfm_scrobble" => s.lastfm_scrobble = on,
         "lastfm_key" | "lastfm_secret" => {
             *(if key == "lastfm_key" { &mut s.lastfm_key } else { &mut s.lastfm_secret }) = value.trim().into();
@@ -999,6 +1099,10 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
             crate::home::load(ui, app);
         }
     }
+    if key == "remote_host" {
+        // The way for phones opens or closes with it.
+        crate::steer::apply(ui, app);
+    }
     if engine {
         rillune_core::better::set(app.settings.best_copy);
         let _ = app.engine.send(Command::Settings(app.settings.clone()));
@@ -1024,6 +1128,43 @@ pub(crate) fn server(ui: &AppWindow, app: &mut App, url: &str, user: &str, passw
                 Ok(_) => say(ui, "Your music server is connected."),
                 Err(e) => app.prefs.server_note = e,
             }
+        })
+    });
+    fill(ui, app);
+}
+
+/// Signing in to TIDAL on its own page, or out of it.
+fn tidal(ui: &AppWindow, app: &mut App) {
+    if app.prefs.tidal_busy {
+        return;
+    }
+    app.prefs.tidal_note.clear();
+    let data = rillune_core::store::data_dir();
+    if source::tidal::signed_in() {
+        source::tidal::Account::forget(&data);
+        if app.settings.music_source == source::tidal::SOURCE {
+            app.settings.music_source = rillune_core::provider::MUSIC.into();
+            app.save();
+        }
+        say(ui, "Signed out of TIDAL.");
+        fill(ui, app);
+        return;
+    }
+    let Some(client) = source::tidal::client_id(&app.settings.tidal_client) else {
+        app.prefs.tidal_note = "This build has no TIDAL client ID. Put yours under More, Accounts.".into();
+        fill(ui, app);
+        return;
+    };
+    app.prefs.tidal_busy = true;
+    app.prefs.away(move || {
+        let answer = source::tidal::sign_in_here(&client, &data, |url| crate::outside::open(url)).map_err(|e| e.to_string());
+        Box::new(move |ui, app| {
+            app.prefs.tidal_busy = false;
+            match answer {
+                Ok(_) => say(ui, "Signed in to TIDAL."),
+                Err(e) => app.prefs.tidal_note = e,
+            }
+            fill(ui, app);
         })
     });
     fill(ui, app);
