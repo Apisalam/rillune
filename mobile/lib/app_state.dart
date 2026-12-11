@@ -3,6 +3,7 @@ import 'dart:convert';
 
 import 'package:audio_service/audio_service.dart';
 import 'package:audio_session/audio_session.dart';
+import 'steer.dart';
 import 'dart:io' show Platform;
 import 'package:flutter/services.dart';
 import 'package:flutter/widgets.dart';
@@ -30,18 +31,31 @@ extension TrackWords on Track {
   bool get local => source == 'Local';
   double get seconds => (this['duration'] as num? ?? 0).toDouble();
 
-  /// What the sound is: "FLAC 24/96", "AAC 131".
+  /// What the sound is, as the computer says it: "FLAC 16/44.1 · 1411 kbps", "AAC 131 kbps".
+  /// A TIDAL song not played yet says what TIDAL has it in.
   String get quality {
-    final codec = '${this['codec'] ?? ''}';
-    if (codec.isEmpty) return '';
+    final codec = '${this['codec'] ?? ''}'.toUpperCase();
+    if (codec.isEmpty) {
+      final tags = '${this['quality'] ?? ''}'.toUpperCase();
+      if (source != 'TIDAL') return '';
+      return tags.contains('HIRES') ? 'HiRes' : tags.contains('LOSSLESS') ? 'Lossless' : '';
+    }
+    var kbps = (this['bitrate'] as num? ?? 0).toInt();
+    if (kbps >= 10000) kbps ~/= 1000;
     final bits = (this['bit_depth'] as num? ?? 0).toInt(), rate = (this['sample_rate'] as num? ?? 0) / 1000;
-    if (bits > 0 && rate > 0) return '$codec $bits/${rate % 1 == 0 ? rate.toInt() : rate}';
-    final kbps = (this['bitrate'] as num? ?? 0).toInt();
-    return kbps > 0 ? '$codec $kbps' : codec;
+    if (bits > 0 && rate > 0) {
+      final khz = (rate - rate.round()).abs() < 0.05 ? '${rate.round()}' : rate.toStringAsFixed(1);
+      return '$codec $bits/$khz${kbps > 0 ? ' · $kbps kbps' : ''}';
+    }
+    return kbps > 0 ? '$codec $kbps kbps' : codec;
   }
 
   /// Where it plays from, as a listener names it.
+  /// TIDAL gives Rillune's app 30-second previews until it opens whole songs to it.
+  bool get preview => '${this['quality'] ?? ''}' == 'PREVIEW';
+
   String get place {
+    if (preview) return 'TIDAL · 30-second preview';
     final from = '${this['plays_from'] ?? ''}';
     final s = from.isEmpty ? source : from;
     return s == 'Local' ? 'On this phone' : s.isEmpty ? 'Rillune' : s;
@@ -94,6 +108,8 @@ class Playing extends ChangeNotifier {
   int? get sleepLeft => (_s['sleep_left'] as num?)?.toInt();
   int? get sleepWhole => (_s['sleep_whole'] as num?)?.toInt();
   String get status => '${_s['status'] ?? ''}';
+  int get djSaid => (_s['dj_said'] as num? ?? 0).toInt();
+  String get djLine => '${_s['dj_line'] ?? ''}';
   Map? get elsewhere => _s['elsewhere'] as Map?;
 
   /// Downloads that run or wait, and how much of them is done.
@@ -199,7 +215,17 @@ class App extends ChangeNotifier {
     var was = false;
     playing.addListener(() {
       if (playing.playing && !was) session.setActive(true);
+      if (!playing.playing && was) _quietSince = DateTime.now();
+      if (playing.playing) _quietSince = null;
       was = playing.playing;
+    });
+    // The DJ's words: each new line said once, by the phone's own voice.
+    var said = playing.djSaid;
+    playing.addListener(() {
+      if (playing.djSaid > said) {
+        said = playing.djSaid;
+        if (playing.djLine.isNotEmpty) here('speak', playing.djLine);
+      }
     });
     var on = '', count = 0;
     playing.addListener(() {
@@ -362,6 +388,8 @@ class App extends ChangeNotifier {
   /// Do something whose only answer worth telling is that it failed.
   /// The sound was taken by another app (iPhone) and may not have been given back.
   bool _stale = false;
+  /// Since when nothing has been heard (iPhone).
+  DateTime? _quietSince = DateTime.now();
   static const _sounding = {'toggle', 'resume', 'play', 'select', 'next', 'previous'};
 
   Future<dynamic> act(String what, [Map<String, dynamic> more = const {}]) async {
@@ -369,8 +397,13 @@ class App extends ChangeNotifier {
       if (what == 'download') await here('store');
       // Before anything is to be heard again: the session taken back, the output opened anew.
       // Without it a song stood still after a video had played in another app.
-      if (_stale && _sounding.contains(what)) {
+      // The same after a long pause: iOS lets the session go while nothing plays, and
+      // another app may have taken it without a word, so a press on the lock screen or in
+      // Control Centre found a dead output.
+      final idle = Platform.isIOS && !playing.playing && _quietSince != null && DateTime.now().difference(_quietSince!) > const Duration(seconds: 20);
+      if ((_stale || idle) && _sounding.contains(what)) {
         _stale = false;
+        _quietSince = null;
         await (await AudioSession.instance).setActive(true);
         await Core.it.call('renew', const {});
       }
@@ -382,8 +415,10 @@ class App extends ChangeNotifier {
   }
 
   /// Play songs, and remember what they are played from.
-  Future<void> play(List<Track> tracks, [int index = 0, (String kind, String key, String title, String art)? from]) =>
-      act('play', {'tracks': tracks, 'index': index, if (from != null) 'from': {'kind': from.$1, 'key': from.$2, 'title': from.$3, 'art': from.$4}});
+  Future<void> play(List<Track> tracks, [int index = 0, (String kind, String key, String title, String art)? from]) => steering.value != null
+      // A computer is steered from here: what is chosen plays there.
+      ? act('steer_do', {'ask': {'do': 'play', 'tracks': tracks, 'index': index}})
+      : act('play', {'tracks': tracks, 'index': index, if (from != null) 'from': {'kind': from.$1, 'key': from.$2, 'title': from.$3, 'art': from.$4}});
 
   Future<void> like(Track t) async {
     final liked = await act('like', {'track': t});

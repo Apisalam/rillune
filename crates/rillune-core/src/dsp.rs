@@ -71,8 +71,24 @@ pub struct Clock {
     /// Frames of silence handed on while the song waited for data: heard, but no part
     /// of the song, so they do not move its place.
     silent: Arc<std::sync::atomic::AtomicU64>,
+    /// A place the song is to be moved to when its sound is next taken, in microseconds
+    /// and one more, or nothing (0). The output moves it there: nobody waits for that.
+    wanted: Arc<std::sync::atomic::AtomicU64>,
+    /// Why the last such move could not be made.
+    failed: Arc<Mutex<Option<String>>>,
 }
 impl Clock {
+    /// Move the song to a place, as soon as its sound is next taken. Its place is said to
+    /// be there at once.
+    pub fn move_to(&self, seconds: f64) {
+        let seconds = seconds.max(0.);
+        self.set(seconds);
+        self.wanted.store((seconds * 1e6) as u64 + 1, std::sync::atomic::Ordering::Release);
+    }
+    /// Why the song could not be moved where it was asked to, once.
+    pub fn failed(&self) -> Option<String> {
+        self.failed.lock().unwrap_or_else(|p| p.into_inner()).take()
+    }
     pub fn seconds(&self) -> f32 {
         f64::from_bits(self.at.load(std::sync::atomic::Ordering::Relaxed)) as f32
     }
@@ -764,6 +780,10 @@ impl<S: Source> Effects<S> {
     /// The place in the song being heard: what has been taken in, less what the
     /// shifter still holds.
     fn tell_the_time(&self) {
+        // The place asked for is the place, until the song is moved there.
+        if self.clock.wanted.load(std::sync::atomic::Ordering::Acquire) != 0 {
+            return;
+        }
         let rate = f64::from(self.inner.sample_rate().get());
         let held = if self.shifter.active() {
             self.shifter.latency() as f64 * self.varispeed.speed
@@ -797,6 +817,12 @@ impl<S: Source> Iterator for Effects<S> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
         self.started.store(true, std::sync::atomic::Ordering::Release);
+        let wanted = self.clock.wanted.swap(0, std::sync::atomic::Ordering::AcqRel);
+        if wanted != 0
+            && let Err(e) = self.try_seek(Duration::from_micros(wanted - 1))
+        {
+            *self.clock.failed.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
+        }
         let sample = self.shape()?;
         let channel = self.heard % self.history.len();
         let mut gain = self.faded()?;

@@ -458,6 +458,23 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         }
     });
     let (a, weak) = (app.clone(), ui.as_weak());
+    {
+        let a = app.clone();
+        let weak = ui.as_weak();
+        lists.on_follow(move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let mut app = a.borrow_mut();
+            let lists = ui.global::<Lists>();
+            let (kind, key) = (lists.get_page_kind().to_string(), lists.get_page_key().to_string());
+            let (id, name) = if kind == "remote" { (key, lists.get_header_title().to_string()) } else { (String::new(), key) };
+            let on = !app.home.kept.follows(&id, &name);
+            let artist = rillune_core::mixes::Followed { id, name: name.clone(), since: rillune_core::integrations::unix_now(), ..Default::default() };
+            app.home.kept.follow(artist, on);
+            app.home.kept.save(&app.data);
+            lists.set_following(on);
+            ui.global::<crate::Nav>().invoke_say(crate::shared(&if on { format!("Following {name}. Their new songs come first.") } else { format!("No longer following {name}.") }));
+        });
+    }
     lists.on_everything(move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();

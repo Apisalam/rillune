@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -344,11 +345,13 @@ class CardOf extends StatelessWidget {
 
 /// A card of the service: a song plays, anything else opens.
 Widget serviceCard(BuildContext context, Map c, List<Track> songs, {double width = 146}) {
-  final kind = '${c['kind']}', track = (c['track'] as Map?)?.cast<String, dynamic>(), round = kind == 'Artist';
+  final kind = '${c['kind']}', track = (c['track'] as Map?)?.cast<String, dynamic>(), round = kind == 'Artist', id = '${c['id']}';
+  final cover = id == 'tidal:favourites' ? Favourites(size: width) : Cover('${c['thumbnail']}', size: width, radius: 20, round: round, icon: round ? 'artist' : 'note');
   return CardOf(
     '${c['title']}',
     '${c['subtitle'] ?? ''}'.isEmpty ? kind : '${c['subtitle']}',
-    Cover('${c['thumbnail']}', size: width, radius: 20, round: round, icon: round ? 'artist' : 'note'),
+    // Where it comes from, as TIDAL asks: its mark, small, on the cover.
+    id.startsWith('tidal:') ? Stack(children: [cover, Positioned(left: 8, bottom: 8, child: TidalMark(size: math.max(20, width * .15), onCover: true))]) : cover,
     () => openCard(context, c, songs),
     width: width,
     middle: round,
@@ -360,7 +363,9 @@ void openCard(BuildContext context, Map c, List<Track> songs) {
   final track = (c['track'] as Map?)?.cast<String, dynamic>();
   if (track != null) {
     final at = songs.indexWhere((t) => t.id == track.id);
-    at >= 0 && App.it.settings['autoplay'] == false ? App.it.play(songs, at) : App.it.play([track]);
+    // The listener's own TIDAL plays on through the rest of it.
+    final own = track.source == 'TIDAL';
+    at >= 0 && (own || App.it.settings['autoplay'] == false) ? App.it.play(songs, at) : App.it.play([track]);
   } else {
     Navigator.of(context).push(page(Place.remote('${c['id']}', '${c['title']}', round: c['kind'] == 'Artist')));
   }
@@ -369,12 +374,63 @@ void openCard(BuildContext context, Map c, List<Track> songs) {
 List<Track> songsOf(Iterable<Map> cards) => tracksOf([for (final c in cards) if (c['track'] != null) c['track']]);
 
 Widget serviceShelf(BuildContext context, Map s) {
-  final cards = mapsOf(s['cards']), songs = songsOf(cards);
+  final cards = mapsOf(s['cards']), songs = songsOf(cards), more = '${s['more'] ?? ''}';
   return Shelf(
     '${s['title']}',
     [for (final c in cards) serviceCard(context, c, songs)],
-    onMore: cards.length < 4 ? null : () => Navigator.of(context).push(page(AllCards('${s['title']}', cards))),
+    onMore: more.startsWith('tidal:')
+        ? () => Navigator.of(context).push(page(Place.remote(more, '${s['title']}')))
+        : cards.length < 4
+            ? null
+            : () => Navigator.of(context).push(page(AllCards('${s['title']}', cards))),
   );
+}
+
+/// TIDAL's own mark, on what comes from the listener's TIDAL: TIDAL's approval asks for it.
+/// On a cover it is white on dark glass, so that it reads on any picture.
+class TidalMark extends StatelessWidget {
+  const TidalMark({super.key, this.size = 30, this.onCover = false});
+  final double size;
+  final bool onCover;
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    return Semantics(
+      label: 'TIDAL',
+      child: Container(
+        width: size,
+        height: size,
+        alignment: Alignment.center,
+        decoration: BoxDecoration(color: onCover ? const Color(0xB8000000) : t.box, borderRadius: BorderRadius.circular(size * .3)),
+        child: Glyph('tidal', size: size * .62, color: onCover ? const Color(0xFFFFFFFF) : t.onBox),
+      ),
+    );
+  }
+}
+
+/// Favourites on TIDAL has no picture of its own: Rillune draws it, a heart on the accent.
+class Favourites extends StatelessWidget {
+  const Favourites({super.key, required this.size});
+  final double size;
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    final a = HSLColor.fromColor(t.accent);
+    return Container(
+      width: size,
+      height: size,
+      alignment: Alignment.center,
+      decoration: BoxDecoration(
+        borderRadius: BorderRadius.circular(20),
+        gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [
+          a.withLightness((a.lightness + .12).clamp(0, 1)).toColor(),
+          t.accent,
+          a.withLightness((a.lightness - .3).clamp(0, 1)).toColor(),
+        ]),
+      ),
+      child: Glyph('liked', size: size * .3, color: t.onAccent),
+    );
+  }
 }
 
 /// A whole shelf, as a grid.

@@ -11,6 +11,7 @@ pub mod http;
 pub mod soundcloud;
 pub mod spotify;
 pub mod subsonic;
+pub mod tidal;
 pub mod ytm;
 
 use crate::model::Track;

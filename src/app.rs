@@ -309,6 +309,8 @@ pub struct PlayerApp {
     tool_worker: Worker<Tools>,
     /// Autoplay: what plays after the list, as in every edition.
     refill: crate::recommend::Refill,
+    /// Phones that steer this computer.
+    pub(super) steer_host: Option<(rillune_core::remote::Host, std::sync::mpsc::Receiver<rillune_core::remote::Event>)>,
     tool_results: mpsc::Receiver<(u64, Result<(), String>)>,
     tool_version: u64,
     /// The classic skin's own switches: the equaliser strip, the playlist editor, the
@@ -321,6 +323,8 @@ pub struct PlayerApp {
     amp_scroll: UniformListScrollHandle,
     /// The service page on show, once it has arrived, and the id it was asked for.
     remote: Option<crate::source::Page>,
+    /// The artists the listener follows, as the mixes keep them.
+    followed: Vec<rillune_core::mixes::Followed>,
     remote_for: String,
     remote_loading: bool,
     remote_error: String,
@@ -964,6 +968,7 @@ impl PlayerApp {
                 || stored == "Local"
                 || stored == crate::source::archive::SOURCE
                 || (stored == crate::source::subsonic::SOURCE && crate::source::subsonic::signed_in())
+                || (stored == rillune_core::source::tidal::SOURCE && rillune_core::source::tidal::signed_in())
             {
                 stored
             } else {
@@ -1065,6 +1070,7 @@ impl PlayerApp {
             tools_setup,
             tool_worker,
             refill: Default::default(),
+            steer_host: None,
             tool_results,
             tool_version: 0,
             // The classic skin starts as little as it can be: the player and its
@@ -1075,6 +1081,7 @@ impl PlayerApp {
             amp_selected: None,
             amp_scroll: UniformListScrollHandle::new(),
             remote: None,
+            followed: rillune_core::mixes::Kept::load(&store::data_dir()).followed,
             remote_for: String::new(),
             remote_loading: false,
             remote_error: String::new(),
@@ -1703,6 +1710,52 @@ impl PlayerApp {
             app.say(message, ToastKind::Info, cx);
         }
         app
+    }
+    /// Open or close the way for phones, as the setting says.
+    pub(super) fn apply_steer(&mut self, cx: &mut Context<Self>) {
+        let wanted = self.settings.remote_host && std::env::var_os("RILLUNE_NO_SYSTEM").is_none();
+        if wanted && self.steer_host.is_none() {
+            let (tx, rx) = std::sync::mpsc::channel();
+            match rillune_core::remote::Host::start(&rillune_core::remote::computer_name(), &self.data, tx) {
+                Ok(host) => {
+                    self.steer_host = Some((host, rx));
+                    // Looked at twice a second, also when nothing plays: a phone may ask any time.
+                    cx.spawn(async move |this, cx| loop {
+                        cx.background_executor().timer(Duration::from_millis(500)).await;
+                        let going = this.update(cx, |app, cx| {
+                            app.steer_step(cx);
+                            app.steer_host.is_some()
+                        });
+                        if !matches!(going, Ok(true)) {
+                            return;
+                        }
+                    })
+                    .detach();
+                }
+                Err(e) => self.say(e.to_string(), ToastKind::Error, cx),
+            }
+        } else if !wanted {
+            self.steer_host = None;
+        }
+    }
+    /// What the phones are told, and what they asked.
+    fn steer_step(&mut self, cx: &mut Context<Self>) {
+        let Some((host, events)) = &self.steer_host else { return };
+        host.publish(rillune_core::remote::now_of(&self.state, self.settings.volume));
+        let asked: Vec<rillune_core::remote::Event> = events.try_iter().collect();
+        for e in asked {
+            use rillune_core::remote::Event;
+            match e {
+                Event::Code { phone, code } => self.say(format!("{phone} asks to steer this computer. Type {} {} on it.", &code[..3], &code[3..]), ToastKind::Info, cx),
+                Event::Paired { phone } => self.say(format!("{phone} may steer this computer now."), ToastKind::Success, cx),
+                Event::CodeGone => {}
+                Event::Asked(ask) => {
+                    if let Some(command) = rillune_core::remote::command_for(ask, &self.state.queue, &self.store, &mut self.settings) {
+                        let _ = self.engine.send(command);
+                    }
+                }
+            }
+        }
     }
     fn tools(&self) -> Tools {
         Tools::discover(&self.settings.yt_dlp, &self.settings.ffmpeg)

@@ -204,6 +204,12 @@ final class Phone {
     network.start(queue: DispatchQueue(label: "app.rillune.network"))
   }
 
+  /// What the app was opened for before Dart was there to hear it.
+  private var first = ""
+  func opened(_ what: String) {
+    if started { channel?.invokeMethod("open", arguments: what) } else { first = what }
+  }
+
   /// Something the Dart side is asked for, answered on the main thread. Nothing, as long as
   /// it has not started.
   func ask(_ what: String, _ with: String, _ done: @escaping (Any?) -> Void) {
@@ -236,7 +242,8 @@ final class Phone {
       result(Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "")
     case "start":
       started = true
-      result(["wifi": last == "wifi", "folder": Phone.documents.path, "open": ""])
+      result(["wifi": last == "wifi", "folder": Phone.documents.path, "open": first])
+      first = ""
     case "open":
       guard let link = with as? String, let url = URL(string: link) else { return result(false) }
       UIApplication.shared.open(url) { result($0) }
@@ -254,6 +261,12 @@ final class Phone {
       result(output())
     case "outputs":
       result(outputs())
+    case "speak":
+      // The DJ's words, in the phone's own voice, over the music the player has turned down.
+      let words = AVSpeechUtterance(string: with as? String ?? "")
+      words.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
+      voice.speak(words)
+      result(true)
     case "volume", "multicast", "outside", "mix":
       // The volume is the system's alone, and there is nothing outside the app yet.
       result(true)
@@ -261,6 +274,8 @@ final class Phone {
       result(FlutterMethodNotImplemented)
     }
   }
+
+  private let voice = AVSpeechSynthesizer()
 
   private func output() -> [String: Any] {
     let session = AVAudioSession.sharedInstance()

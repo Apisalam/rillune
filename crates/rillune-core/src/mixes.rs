@@ -49,6 +49,22 @@ pub struct Release {
     pub title: String,
     pub artist: String,
     pub thumbnail: String,
+    /// By an artist the listener follows.
+    pub followed: bool,
+    /// The day it was first seen, counted from 1970; new until it is opened.
+    pub found: i64,
+    pub opened: bool,
+}
+
+/// An artist the listener follows: by the service's id, so that two of one name are not one.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Followed {
+    pub id: String,
+    pub name: String,
+    pub thumbnail: String,
+    /// Unix second.
+    pub since: i64,
 }
 
 /// What is kept from day to day.
@@ -63,6 +79,9 @@ pub struct Kept {
     pub not_artists: Vec<String>,
     /// Artists they picked when they began.
     pub picked: Vec<String>,
+    /// Artists they follow, newest first: their new records come first, and some of their
+    /// songs are in every mix.
+    pub followed: Vec<Followed>,
     /// How old a mix of the week is: the day it was made, so it lasts until Monday.
     pub online: bool,
 }
@@ -85,6 +104,28 @@ impl Kept {
     /// made without the internet are made again when it is there.
     pub fn due(&self, local: i64, online: bool) -> bool {
         day_of(local) != self.day || online && !self.online || self.mixes.is_empty()
+    }
+    /// Whether an artist is followed, by id or, without one, by name.
+    pub fn follows(&self, id: &str, name: &str) -> bool {
+        Self::follows_in(&self.followed, id, name)
+    }
+    pub fn follows_in(followed: &[Followed], id: &str, name: &str) -> bool {
+        followed.iter().any(|f| (!id.is_empty() && f.id == id) || (id.is_empty() && norm(&f.name) == norm(name)))
+    }
+    /// Follow or stop following; what it is now.
+    pub fn follow(&mut self, artist: Followed, on: bool) -> bool {
+        self.followed.retain(|f| !((!artist.id.is_empty() && f.id == artist.id) || (artist.id.is_empty() && norm(&f.name) == norm(&artist.name))));
+        if on {
+            self.followed.insert(0, artist);
+            self.followed.truncate(2000);
+        }
+        on
+    }
+    /// A new record was opened: it is no longer new.
+    pub fn opened(&mut self, id: &str) {
+        for r in self.out.iter_mut().filter(|r| r.id == id) {
+            r.opened = true;
+        }
     }
     pub fn mix(&self, key: &str) -> Option<&Mix> {
         self.mixes.iter().find(|m| m.key == key)
@@ -193,7 +234,7 @@ impl Ask for Online {
             .take(1)
             .map(|c| {
                 let songs = ytm::page(&c.id, &ticket).map(|p| p.tracks).unwrap_or_default();
-                (Release { id: c.id.clone(), title: c.title.clone(), artist: track.artist.clone(), thumbnail: c.thumbnail.clone() }, songs.into_iter().take(2).collect())
+                (Release { id: c.id.clone(), title: c.title.clone(), artist: track.artist.clone(), thumbnail: c.thumbnail.clone(), ..Release::default() }, songs.into_iter().take(2).collect())
             })
             .collect()
     }
@@ -349,9 +390,13 @@ pub fn build(l: &Listener, kept: &Kept, ask: &dyn Ask) -> Kept {
     for list in songs.values_mut() {
         list.sort_by(|a, b| b.0.total_cmp(&a.0).then_with(|| a.1.id.cmp(&b.1.id)));
     }
+    // Who is followed counts as much as a favourite, always.
+    for f in &kept.followed {
+        *worth.entry(norm(&f.name)).or_default() += 1.5;
+    }
     // Who was picked at the beginning counts until there is something to go by.
     let mut first: Vec<String> = Vec::new();
-    for p in &kept.picked {
+    for p in kept.picked.iter().chain(kept.followed.iter().map(|f| &f.name)) {
         let a = norm(p);
         if !a.is_empty() {
             *worth.entry(a.clone()).or_default() += if l.heard.len() < 60 { 2.5 } else { 0.3 };
@@ -507,15 +552,31 @@ pub fn build(l: &Listener, kept: &Kept, ask: &dyn Ask) -> Kept {
     // Just out: by the artists that matter most.
     let mut releases: Vec<Release> = Vec::new();
     if ask.online() {
-        let who: Vec<Track> = artists.iter().take(14).filter_map(|(a, _)| songs.get(a)?.iter().map(|(_, t)| t).find(|t| !t.artist_id.is_empty()).cloned()).collect();
+        // Who is followed first, then the artists that matter most.
+        let mut who: Vec<Track> = kept.followed.iter().take(30).filter(|f| f.id.starts_with("UC")).map(|f| Track { artist: f.name.clone(), artist_id: f.id.clone(), ..Track::default() }).collect();
+        for t in artists.iter().take(14).filter_map(|(a, _)| songs.get(a)?.iter().map(|(_, t)| t).find(|t| !t.artist_id.is_empty()).cloned()) {
+            if !who.iter().any(|w| w.artist_id == t.artist_id) {
+                who.push(t);
+            }
+        }
         let found: Vec<Vec<(Release, Vec<Track>)>> = ask_all(&who, &|t: &Track| ask.releases(t));
         let mut tracks = Vec::new();
-        for (release, songs) in found.into_iter().flatten() {
+        for (mut release, songs) in found.into_iter().flatten() {
             if !releases.iter().any(|r| r.id == release.id) {
+                release.followed = kept.follows("", &release.artist) || who.iter().any(|w| norm(&w.artist) == norm(&release.artist) && kept.follows(&w.artist_id, &w.artist));
+                // What was seen before keeps the day it was first seen, and whether it was opened.
+                match kept.out.iter().find(|r| r.id == release.id) {
+                    Some(old) => {
+                        release.found = old.found;
+                        release.opened = old.opened;
+                    }
+                    None => release.found = day,
+                }
                 releases.push(release);
                 tracks.extend(songs);
             }
         }
+        releases.sort_by_key(|r| (!r.followed, r.opened, std::cmp::Reverse(r.found)));
         let (tracks, fresh) = m.weave(tracks, Vec::new(), ONE_ARTIST, false);
         if tracks.len() >= 5 {
             out.push(Mix { key: "out".into(), title: "Just out".into(), note: "New songs by artists you play".into(), why: "The newest records by the artists you play most.".into(), tracks, fresh, day });
@@ -698,6 +759,26 @@ mod tests {
         assert!(k.mix("mix-1").is_none());
         let later = build(&l, &k, &Fake);
         assert_ne!(later.mix("mix-1").unwrap().tracks[0].artist, lead);
+    }
+
+    #[test]
+    fn who_is_followed_is_in_the_mixes_and_their_records_come_first() {
+        let l = someone(6, 400);
+        let mut kept = Kept::default();
+        let night = Followed { id: "UC31".into(), name: "Artist 31".into(), ..Followed::default() };
+        assert!(kept.follow(night.clone(), true) && kept.follows("UC31", "") && !kept.follows("UCother", "Artist 31"));
+        assert!(!kept.follow(night.clone(), false) && !kept.follows("UC31", ""));
+        kept.follow(night, true);
+        kept.follow(Followed { name: "No Id".into(), ..Followed::default() }, true);
+        assert!(kept.follows("", "no id") && kept.followed.len() == 2);
+        let k = build(&l, &kept, &Fake);
+        let all: Vec<&Track> = k.mixes.iter().filter(|m| m.key.starts_with("mix-")).flat_map(|m| &m.tracks).collect();
+        assert!(all.iter().any(|t| t.artist == "Artist 31"), "someone followed is in the mixes even unheard");
+        let mut k = k;
+        if let Some(first) = k.out.first().cloned() {
+            k.opened(&first.id);
+            assert!(k.out.iter().any(|r| r.id == first.id && r.opened));
+        }
     }
 
     #[test]

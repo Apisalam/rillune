@@ -8,6 +8,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
 import 'lyrics.dart';
 import 'parts.dart';
+import 'steer.dart';
 import 'tone.dart';
 
 // -------------------------------------------------------------------- the Sound Lab
@@ -780,6 +781,7 @@ class _PlayOnState extends State<_PlayOn> {
               device('bluetooth', 'Another output', Platform.isIOS ? 'AirPlay, headphones and Bluetooth' : 'Headphones, speakers and Bluetooth, in Android\'s list', '', () async {
                 if (await App.it.here('outputs') != true) App.it.say('There is no list of outputs here.');
               }),
+              const Computers(),
               // An iPhone looks on the network only with a permission Apple gives; what it has
               // instead is AirPlay, above, and the car.
               if (Platform.isIOS) ...[

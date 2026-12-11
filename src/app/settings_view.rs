@@ -621,6 +621,10 @@ impl PlayerApp {
                 self.settings.normalize = on;
                 self.apply_audio(cx);
             }
+            "remote_host" => {
+                self.settings.remote_host = on;
+                self.apply_steer(cx);
+            }
             // The engine reopens the device and carries on from the same place.
             "exclusive" => {
                 self.settings.exclusive = on;
@@ -1209,6 +1213,14 @@ impl PlayerApp {
                         "Windows only. On Linux, choose an ALSA hw: device instead.".into()
                     }),
                     self.toggle("exclusive", self.settings.exclusive, cx),
+                ),
+                self.item(
+                    "Your phone may steer this computer",
+                    Some(match self.steer_host.as_ref().and_then(|(h, _)| rillune_core::remote::address(h.port)) {
+                        Some(at) => format!("Rillune on a phone on the same Wi-Fi plays and picks songs here, after you allow it once with a code. An iPhone reaches it at {at}.").into(),
+                        None => "Rillune on a phone on the same Wi-Fi plays and picks songs here, after you allow it once with a code.".into(),
+                    }),
+                    self.toggle("remote_host", self.settings.remote_host, cx),
                 ),
                 ]);
                 rows

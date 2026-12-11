@@ -20,6 +20,7 @@ import android.os.Environment
 import android.os.Handler
 import android.os.Looper
 import android.provider.Settings
+import android.speech.tts.TextToSpeech
 import android.view.WindowManager
 import androidx.core.content.FileProvider
 import com.ryanheise.audioservice.AudioServicePlugin
@@ -35,6 +36,7 @@ object Phone {
     private var screen: WeakReference<Activity>? = null
     private var asked: MethodChannel.Result? = null
     private var lock: WifiManager.MulticastLock? = null
+    private var voice: TextToSpeech? = null
     private var listening = false
     private var last = ""
     private val waiting = mutableListOf<Pair<String, Any>>()
@@ -178,6 +180,21 @@ object Phone {
                 screen?.get()?.window?.run {
                     if (with == true) addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
                     else clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
+                }
+                result.success(true)
+            }
+            // The DJ's words, in the phone's own voice.
+            "speak" -> {
+                val words = with as? String ?: ""
+                val ready = voice
+                if (ready != null) {
+                    ready.speak(words, TextToSpeech.QUEUE_FLUSH, null, "dj")
+                } else {
+                    var made: TextToSpeech? = null
+                    made = TextToSpeech(app) { status ->
+                        if (status == TextToSpeech.SUCCESS) made?.speak(words, TextToSpeech.QUEUE_FLUSH, null, "dj")
+                    }
+                    voice = made
                 }
                 result.success(true)
             }

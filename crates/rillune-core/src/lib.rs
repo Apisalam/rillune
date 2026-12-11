@@ -27,6 +27,8 @@ pub mod plugin;
 pub mod process;
 pub mod provider;
 pub mod recommend;
+pub mod dj;
+pub mod remote;
 pub mod render;
 pub mod seek;
 pub mod source;

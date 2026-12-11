@@ -150,6 +150,7 @@ pub fn artwork_host(host: &str) -> bool {
             | "i4.sndcdn.com"
             | "archive.org"
             | "coverartarchive.org"
+            | "resources.tidal.com"
     )
 }
 

@@ -496,7 +496,11 @@ fn tile_menu(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
     let tracks = songs(app, kind, key);
     let id: i64 = if kind == "playlist" { key.parse().unwrap_or_default() } else { 0 };
     let doubles = if kind == "playlist" { playlist::doubles(&tracks).len() } else { 0 };
-    let entries = tile_entries(kind, app.slim.pinned.contains(&id), tracks.is_empty(), app.slim.pictures.contains_key(&id), doubles);
+    let mut entries = tile_entries(kind, app.slim.pinned.contains(&id), tracks.is_empty(), app.slim.pictures.contains_key(&id), doubles);
+    // The listener's TIDAL is played, never saved: not as files, not as a playlist of Rillune's.
+    if key.starts_with("tidal:") {
+        entries.retain(|e| e.what != "download" && e.what != "save");
+    }
     if entries.is_empty() {
         return;
     }

@@ -2,6 +2,7 @@ import 'dart:convert';
 import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
@@ -29,7 +30,7 @@ class HomeScreen extends StatefulWidget {
 }
 
 class _HomeState extends State<HomeScreen> {
-  List<Map> jump = [], mixes = [], artists = [], out = [], shelves = [];
+  List<Map> jump = [], mixes = [], artists = [], out = [], shelves = [], dj = [];
   bool ready = false, making = false;
   String chip = 'All', failed = '';
   Timer? settle;
@@ -88,6 +89,7 @@ class _HomeState extends State<HomeScreen> {
     try {
       final got = await App.it.ask('mixes', {'offset': DateTime.now().timeZoneOffset.inSeconds});
       if (mounted && got is List) setState(() => mixes = mapsOf(got));
+      // The DJ is off until there is a voice worth hearing.
       if (mixes.isNotEmpty) App.it.here('mix', jsonEncode({'title': mixes.first['title'], 'art': MixArt.of(tracksOf(mixes.first['tracks'])).take(3).toList()}));
     } catch (_) {}
     if (mounted) setState(() => making = false);
@@ -239,6 +241,30 @@ class _HomeState extends State<HomeScreen> {
         ),
       );
 
+  /// The DJ at the top of Home: tonight's set, its words spoken between songs by the phone.
+  Widget _dj(Tone t, Map set) => Press(
+        onTap: () {
+          HapticFeedback.mediumImpact();
+          App.it.act('dj_play', {'key': '${set['key']}'});
+        },
+        label: 'Your DJ: ${set['title']}',
+        child: Container(
+          height: 200,
+          padding: const EdgeInsets.all(20),
+          decoration: BoxDecoration(borderRadius: t.r(26), gradient: LinearGradient(begin: Alignment.topLeft, end: Alignment.bottomRight, colors: [Color.alphaBlend(t.accent.withValues(alpha: .35), t.box), t.panel])),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            Row(spacing: 8, children: [
+              Container(padding: const EdgeInsets.symmetric(horizontal: 9, vertical: 2), decoration: BoxDecoration(color: t.accent, borderRadius: BorderRadius.circular(10)), child: Text('DJ', style: t.h3.copyWith(color: t.onAccent, fontWeight: FontWeight.w700))),
+              Text('Tonight, for you', style: t.t2),
+            ]),
+            const Spacer(),
+            Text('${set['title']}', maxLines: 2, overflow: TextOverflow.ellipsis, style: t.big(24)),
+            const SizedBox(height: 8),
+            Row(children: [Expanded(child: Text('Spoken in your phone’s own voice', style: t.t2)), Go('play-solid', 'Play', () => App.it.act('dj_play', {'key': '${set['key']}'}), box: 52, size: 22)]),
+          ]),
+        ),
+      );
+
   Widget _jump(Tone t) {
     final rest = jump.skip(1).take(wide(context) ? 6 : 4).toList();
     wantOutline(jump.first);
@@ -257,6 +283,10 @@ class _HomeState extends State<HomeScreen> {
 
   List<Widget> _part(Tone t, String key) => switch (key) {
         'jump' => [if (jump.isNotEmpty && chip != 'Artists') _jump(t)],
+        'dj' => [
+            if (dj.isNotEmpty && (chip == 'All' || chip == 'Made for you'))
+              Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 8), child: _dj(t, dj.first)),
+          ],
         'today' => [
             if (mixes.isNotEmpty && (chip == 'All' || chip == 'Made for you'))
               Shelf('Made for you today', width: 166, lines: 1, note: 'New at 4:00', [
@@ -271,7 +301,7 @@ class _HomeState extends State<HomeScreen> {
           ],
         'out' => [
             if (out.isNotEmpty && (chip == 'All' || chip == 'Albums'))
-              Shelf('New from your artists', [for (final r in out) CardOf('${r['title']}', '${r['artist']}', Cover('${r['thumbnail']}', size: 146, radius: 20, icon: 'albums'), () => Navigator.of(context).push(page(Place.remote('${r['id']}', '${r['title']}'))))])
+              Shelf(out.any((r) => r['followed'] == true) ? 'New from who you follow' : 'New from your artists', [for (final r in out) CardOf('${r['title']}', r['opened'] == true ? '${r['artist']}' : 'New · ${r['artist']}', Cover('${r['thumbnail']}', size: 146, radius: 20, icon: 'albums'), () => Navigator.of(context).push(page(Place.remote('${r['id']}', '${r['title']}'))))])
           ],
         'artists' => [
             if (artists.isNotEmpty && (chip == 'All' || chip == 'Artists'))

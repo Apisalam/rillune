@@ -18,6 +18,40 @@ use std::{
 };
 
 static ON: AtomicBool = AtomicBool::new(false);
+/// The service the listener chose at the top: its copy of a song comes first.
+static PREFER: Mutex<String> = Mutex::new(String::new());
+
+/// The service chosen to search first on. TIDAL and SoundCloud play their own copy of a
+/// song from elsewhere when they have the same recording.
+pub fn prefer(source: &str) {
+    if let Ok(mut p) = PREFER.lock()
+        && *p != source
+    {
+        *p = source.to_owned();
+        drop(p);
+        forget();
+    }
+}
+
+/// The same recording on the preferred service, if it is one that is asked.
+fn preferred(wanted: &Track, words: &str, ticket: &Ticket) -> Option<Track> {
+    let prefer = PREFER.lock().ok()?.clone();
+    if wanted.source == prefer {
+        return None;
+    }
+    let songs = if prefer == crate::source::tidal::SOURCE {
+        if !crate::source::tidal::signed_in() || !crate::source::tidal::plays() || crate::source::tidal::previews_only() {
+            return None;
+        }
+        let account = crate::source::tidal::fresh(&crate::store::data_dir()).ok()?;
+        crate::source::tidal::search(&account, words).ok()?
+    } else if prefer == crate::source::soundcloud::SOURCE {
+        crate::source::soundcloud::search(words, ticket).ok()?
+    } else {
+        return None;
+    };
+    songs.into_iter().find(|t| same(wanted, t))
+}
 /// What was found for a song this session, or that nothing was.
 static FOUND: Mutex<Option<HashMap<String, Option<Track>>>> = Mutex::new(None);
 
@@ -76,8 +110,11 @@ fn own(wanted: &Track, database: &Path) -> Option<Track> {
 pub fn find(wanted: &Track, offline: bool) -> Option<Track> {
     let streamed = provider::is_youtube(&wanted.source)
         || crate::imports::imported(&wanted.source)
-        || wanted.source == crate::source::spotify::SOURCE;
-    if !streamed || !ON.load(Ordering::Relaxed) {
+        || wanted.source == crate::source::spotify::SOURCE
+        || wanted.source == crate::source::soundcloud::SOURCE;
+    let own_first = ON.load(Ordering::Relaxed);
+    let chosen = PREFER.lock().map(|p| !p.is_empty() && *p != wanted.source && (*p == crate::source::tidal::SOURCE || *p == crate::source::soundcloud::SOURCE)).unwrap_or(false);
+    if !streamed || !(own_first || chosen) {
         return None;
     }
     if let Ok(found) = FOUND.lock()
@@ -87,11 +124,15 @@ pub fn find(wanted: &Track, offline: bool) -> Option<Track> {
     }
     let ticket = Ticket::detached();
     let words = format!("{} {}", wanted.artist.split(", ").next().unwrap_or_default(), wanted.title);
-    let best = own(wanted, &crate::store::data_dir().join("library.sqlite"))
+    // Your own file or server first, as always; then the service chosen at the top.
+    let best = own_first
+        .then(|| own(wanted, &crate::store::data_dir().join("library.sqlite")))
+        .flatten()
         .or_else(|| {
-            let songs = (!offline && subsonic::signed_in()).then(|| subsonic::search(&words, &ticket).ok())??;
+            let songs = (own_first && !offline && subsonic::signed_in()).then(|| subsonic::search(&words, &ticket).ok())??;
             songs.into_iter().filter(|t| same(wanted, t)).min_by_key(|t| t.bit_depth == 0)
-        });
+        })
+        .or_else(|| (!offline && chosen).then(|| preferred(wanted, &words, &ticket)).flatten());
     if !offline && let Ok(mut found) = FOUND.lock() {
         let found = found.get_or_insert_default();
         if found.len() > 2000 {
