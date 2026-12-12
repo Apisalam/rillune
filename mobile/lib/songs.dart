@@ -184,8 +184,10 @@ Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? 
           ),
           Act('new-playlist', 'Add to a playlist', () => addSheet(at, [s])),
           if (!s.local && App.it.settings['offline'] != true) Act('radio', 'Start radio', () => startRadio(s)),
-          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(Place.artist(s.artist.split(', ').first))),
-          if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(Place.album(s.album, s.artist))),
+          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(s.artistPage.isNotEmpty ? Place.remote(s.artistPage, s.artist.split(', ').first, round: true) : Place.artist(s.artist.split(', ').first))),
+          // The whole song plays in TIDAL's own app, with the listener's plan.
+          if (s.source == 'TIDAL' && '${s['location'] ?? ''}'.startsWith('https://tidal.com/')) Act('tidal', 'Open in TIDAL', () => App.it.here('open', '${s['location']}')),
+          if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(s.albumPage.isNotEmpty ? Place.remote(s.albumPage, s.album) : Place.album(s.album, s.artist))),
           Act('info', 'Song details', () => details(at, s), note: s.quality),
           Act('share', 'Share', () => shareSong(s)),
           if (list != null) ...[

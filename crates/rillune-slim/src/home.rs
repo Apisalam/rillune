@@ -565,6 +565,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
         _ if !tidal => p.kind.label(),
         _ if key == "tidal:favourites" || key == "tidal:collection" => "TIDAL",
         Kind::Album => "TIDAL album",
+        Kind::Artist => "TIDAL artist",
         _ => "TIDAL playlist",
     }));
     lists.set_header_title(shared(&p.title));

@@ -1,5 +1,5 @@
-# Proves that Rillune updates itself on macOS and Linux: a copy that says it is 0.3.0 is
-# installed, "Update now" is pressed, and the public release has to be there afterwards.
+# Proves that Rillune updates itself on Windows, macOS and Linux: a copy that says it is 0.3.0
+# is installed, "Update now" is pressed, and the newest public release has to be there afterwards.
 name: Update
 
 on:
@@ -107,4 +107,6 @@ jobs:
           $v = (Get-Item $exe).VersionInfo.ProductVersion
           "version: $v"
           Get-Process Rillune | Stop-Process -Force
-          if ($v -notlike '0.3.1*') { exit 1 }
+          $latest = (Invoke-RestMethod https://api.github.com/repos/Apisalam/rillune/releases/latest).tag_name.TrimStart('v')
+          "latest release: $latest"
+          if ($v -notlike "$latest*") { exit 1 }

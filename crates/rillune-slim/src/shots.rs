@@ -346,6 +346,29 @@ fn steps() -> Vec<Step> {
                 all.push(("unrail", Box::new(|_| {})));
             }
             all.push(("tidal-collection", Box::new(|_| {})));
+            // A search on TIDAL: its songs, and its artists, records and playlists below.
+            let q = query.clone();
+            all.push((
+                "unrail",
+                Box::new(move |ui| {
+                    ui.global::<crate::Sources>().invoke_pick_source(rillune_core::source::tidal::SOURCE.into());
+                    let lists = ui.global::<Lists>();
+                    lists.set_query(q.as_str().into());
+                    lists.invoke_search(q.as_str().into());
+                    ui.global::<Nav>().invoke_navigate(Page::Search);
+                }),
+            ));
+            for _ in 0..5 {
+                all.push(("unrail", Box::new(|_| {})));
+            }
+            all.push(("tidal-search", Box::new(|_| {})));
+            // An artist as TIDAL has them.
+            all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_open("remote".into(), "tidal:artist:5048458".into()))));
+            for _ in 0..4 {
+                all.push(("unrail", Box::new(|_| {})));
+            }
+            all.push(("tidal-artist", Box::new(|_| {})));
+            all.push(("unrail", Box::new(|ui| ui.global::<crate::Sources>().invoke_pick_source(rillune_core::provider::MUSIC.into()))));
         }
         all.push((
             "mini",

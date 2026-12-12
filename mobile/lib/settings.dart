@@ -755,7 +755,8 @@ class _AboutState extends State<AboutScreen> {
   }
 
   Future<void> fetch() async {
-    if (update!['file'] != true) return App.it.say(Platform.isIOS ? 'AltStore brings the new version, or the latest release on GitHub.' : 'Its package for phones is still being made. Try again in half an hour.');
+    if (Platform.isIOS) return onIphone();
+    if (update!['file'] != true) return App.it.say('Its package for phones is still being made. Try again in half an hour.');
     setState(() => fetching = 0);
     again = Timer.periodic(const Duration(milliseconds: 400), (_) async {
       final so = await App.it.ask('update_progress');
@@ -765,6 +766,20 @@ class _AboutState extends State<AboutScreen> {
     again?.cancel();
     if (mounted) setState(() => fetching = null);
     if (file is String && !await App.it.install(file)) App.it.say('Android did not open the update.');
+  }
+
+  /// An iPhone installs nothing by itself: the new package goes to AltStore or SideStore,
+  /// which put it over this one with everything in it kept. Without either, the release page.
+  Future<void> onIphone() async {
+    final url = '${update!['url'] ?? ''}', page = '${update!['page'] ?? ''}';
+    if (update!['file'] == true && url.isNotEmpty) {
+      final at = Uri.encodeComponent(url);
+      for (final store in ['altstore', 'sidestore']) {
+        if (await App.it.here('open', '$store://install?url=$at') == true) return;
+      }
+    }
+    if (page.isNotEmpty && await App.it.here('open', page) == true) return App.it.say('Install it with AltStore or SideStore, as the first time.');
+    App.it.say('Rillune ${update!['version']} is on GitHub, under Releases.');
   }
 
   @override

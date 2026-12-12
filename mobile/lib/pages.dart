@@ -201,6 +201,18 @@ class _PlaceState extends State<Place> {
   /// A page of the listener's TIDAL: played, never kept, as TIDAL's approval asks.
   bool get tidal => widget.id.startsWith('tidal:');
 
+  /// Who made the record: their page on TIDAL for a record of TIDAL's, otherwise found by name.
+  Place get artistPlace {
+    final name = artist.split(', ').first, first = tracks?.firstOrNull;
+    return tidal && first != null && first.artistPage.isNotEmpty ? Place.remote(first.artistPage, name, round: true) : Place.artist(name);
+  }
+
+  /// The page on TIDAL itself, for a record, a playlist or an artist of TIDAL's.
+  String get onTidal {
+    final p = widget.id.split(':');
+    return p.length == 3 && const ['album', 'playlist', 'artist'].contains(p[1]) ? 'https://tidal.com/browse/${p[1]}/${p[2]}' : '';
+  }
+
   Future<void> menu() => sheet<void>(context, title: name, (c) {
         final songs = tracks ?? const <Track>[];
         return acts([
@@ -215,8 +227,9 @@ class _PlaceState extends State<Place> {
           if (!mine && !mix && !tidal && from != null) ...[
             Act('pin', pinned ? 'Unpin from Your Library' : 'Pin to Your Library', pin),
           ],
-          if (isAlbum && artist.isNotEmpty) Act('artist', 'Go to ${artist.split(', ').first}', () => App.it.open(Place.artist(artist.split(', ').first))),
+          if (isAlbum && artist.isNotEmpty) Act('artist', 'Go to ${artist.split(', ').first}', () => App.it.open(artistPlace)),
           if (isArtist && songs.isNotEmpty) Act('radio', 'Start radio', () => startRadio(songs.first)),
+          if (onTidal.isNotEmpty) Act('tidal', 'Open in TIDAL', () => App.it.here('open', onTidal)),
           if (mine) ...[
             Act('pin', pinned ? 'Unpin' : 'Pin to the top', pin),
             Act('rename', 'Rename', rename),
@@ -441,7 +454,7 @@ class _PlaceState extends State<Place> {
           child: Semantics(header: true, child: Text(name, textAlign: TextAlign.center, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.big(name.length > 22 ? 27 : 35))),
         ),
         const SizedBox(height: 4),
-        if (isAlbum && artist.isNotEmpty) Press(onTap: () => Navigator.of(context).push(page(Place.artist(artist.split(', ').first))), child: Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(artist, style: t.t1))),
+        if (isAlbum && artist.isNotEmpty) Press(onTap: () => Navigator.of(context).push(page(artistPlace)), child: Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(artist, style: t.t1))),
         Text(words, textAlign: TextAlign.center, style: t.t2),
       ]),
     );

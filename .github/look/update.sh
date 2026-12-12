@@ -45,5 +45,8 @@ sleep 12; shot 9-after
 } 2>&1 | tee -a "$out/said.txt"
 tail -n 5 "$out/app.log"
 kill "$now"; sleep 1
-case $kind in appimage) want=Rillune/0.3.1 ;; *) want=0.3.1 ;; esac
+# Whatever everybody gets now: the newest release.
+latest=$(curl -s https://api.github.com/repos/Apisalam/rillune/releases/latest | grep -oE '"tag_name": *"v[0-9.]+"' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+echo "latest release: $latest" | tee -a "$out/said.txt"
+case $kind in appimage) want=Rillune/$latest ;; *) want=$latest ;; esac
 [ "$(version)" = "$want" ] && [ -n "$now" ] && [ "$now" != "$first" ]
