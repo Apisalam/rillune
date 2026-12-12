@@ -82,6 +82,8 @@ pub struct Listening {
     /// nothing to play: 0 a week and a hundred and fifty songs, 1 two days and thirty, 2 only
     /// what is queued and what was skipped tonight.
     pub relax: u8,
+    /// Artists the listener follows: they count for, as a favourite does.
+    pub followed: Vec<String>,
 }
 
 impl Listening {
@@ -102,6 +104,7 @@ impl Listening {
             mode: settings.recommendation.clone(),
             now: now(),
             relax: 0,
+            followed: crate::mixes::Kept::load(&crate::store::data_dir()).followed.into_iter().map(|f| f.name).collect(),
         }
     }
     /// The songs that seed the radio: the one playing, and two more out of the last ten, a
@@ -208,6 +211,9 @@ impl Taste {
         }
         for track in &listening.liked {
             add(&mut taste, track, 1.5, 2.);
+        }
+        for name in &listening.followed {
+            *taste.artists.entry(artist_key(name)).or_default() += 1.5;
         }
         // This session leans hardest: the last song finished or skipped says most.
         for (i, (track, skipped)) in listening.session.iter().enumerate() {

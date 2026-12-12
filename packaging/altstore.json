@@ -14,18 +14,18 @@
       "iconURL": "https://raw.githubusercontent.com/Apisalam/rillune/main/assets/hicolor/256x256/apps/rillune.png",
       "tintColor": "#5247d1",
       "category": "entertainment",
-      "version": "0.4.0",
-      "versionDate": "2026-12-01",
-      "downloadURL": "https://github.com/Apisalam/rillune/releases/download/v0.4.0/Rillune-0.4.0.ipa",
-      "size": 17277475,
+      "version": "0.5.0",
+      "versionDate": "2026-12-12",
+      "downloadURL": "https://github.com/Apisalam/rillune/releases/download/v0.5.0/Rillune-0.5.0.ipa",
+      "size": 17477808,
       "minOSVersion": "15.0",
       "versions": [
         {
-          "version": "0.4.0",
-          "date": "2026-12-01",
-          "localizedDescription": "See the notes of 0.4.0.",
-          "downloadURL": "https://github.com/Apisalam/rillune/releases/download/v0.4.0/Rillune-0.4.0.ipa",
-          "size": 17277475,
+          "version": "0.5.0",
+          "date": "2026-12-12",
+          "localizedDescription": "See the notes of 0.5.0.",
+          "downloadURL": "https://github.com/Apisalam/rillune/releases/download/v0.5.0/Rillune-0.5.0.ipa",
+          "size": 17477808,
           "minOSVersion": "15.0"
         }
       ],

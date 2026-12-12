@@ -60,6 +60,7 @@ const glyphs = <String, (double, List<(String, bool, bool, double)>)>{
   'sun': (24.0, [(r'M8.0 12.0a4.0 4.0 0 1 0 8.0 0a4.0 4.0 0 1 0 -8.0 0Z', false, true, 2.0), (r'M12 2v2M12 20v2M4.9 4.9l1.4 1.4M17.7 17.7l1.4 1.4M2 12h2M20 12h2M4.9 19.1l1.4-1.4M17.7 6.3l1.4-1.4', false, true, 2.0)]),
   'sync': (24.0, [(r'M4 7h11', false, true, 2.0), (r'M4 12h7', false, true, 2.0), (r'M4 17h5', false, true, 2.0), (r'M12.0 16.0a5.0 5.0 0 1 0 10.0 0a5.0 5.0 0 1 0 -10.0 0Z', false, true, 2.0), (r'M17 13.6V16l1.6 1', false, true, 2.0)]),
   'thumbs-down': (24.0, [(r'M10 15v4a3 3 0 0 0 3 3l4-9V2H5.72a2 2 0 0 0-2 1.7l-1.38 9a2 2 0 0 0 2 2.3zm7-13h2.67A2.31 2.31 0 0 1 22 4v7a2.31 2.31 0 0 1-2.33 2H17', false, true, 2.0)]),
+  'tidal': (24.0, [(r'M1.75 9l3.5-3.5 3.5 3.5-3.5 3.5zM8.25 9l3.5-3.5 3.5 3.5-3.5 3.5zM14.75 9l3.5-3.5 3.5 3.5-3.5 3.5zM8.25 15.5l3.5-3.5 3.5 3.5-3.5 3.5z', true, false, 0.0)]),
   'timer': (24.0, [(r'M21 12.79A9 9 0 1 1 11.21 3 7 7 0 0 0 21 12.79z', false, true, 2.0)]),
   'toast-error': (24.0, [(r'M12.0 5.0L12.0 14.0', false, true, 2.6), (r'M12.0 19.0L12.01 19.0', false, true, 2.6)]),
   'translate': (24.0, [(r'm5 8 6 6', false, true, 2.0), (r'm4 14 6-6 2-3', false, true, 2.0), (r'M2 5h12', false, true, 2.0), (r'M7 2h1', false, true, 2.0), (r'm22 22-5-10-5 10', false, true, 2.0), (r'M14 18h6', false, true, 2.0)]),

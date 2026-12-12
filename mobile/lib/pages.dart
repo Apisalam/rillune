@@ -49,6 +49,8 @@ class _PlaceState extends State<Place> {
   List<Map> shelves = const [];
   String name = '', sub = '', detail = '', art = '', error = '', artist = '';
   bool isArtist = false, isAlbum = false, undo = false, finding = false;
+  /// An artist the listener follows; null until it is known.
+  bool? following;
   int version = -1;
   Set<int>? chosen;
   bool hid = false;
@@ -109,6 +111,7 @@ class _PlaceState extends State<Place> {
           art = '${got['thumbnail'] ?? ''}';
           shelves = mapsOf(got['shelves']);
           isArtist = got['kind'] == 'Artist';
+          if (got['following'] is bool) following = got['following'] as bool;
           isAlbum = got['kind'] == 'Album' || got['kind'] == 'Single';
         }
         if (mine && got is Map) {
@@ -120,6 +123,11 @@ class _PlaceState extends State<Place> {
         artist = isAlbum && tracks!.isNotEmpty ? tracks!.first.artist : '';
       });
       if (mine && ideas == null) unawaited(suggest());
+      // An artist of the phone's own, known by name.
+      if (isArtist && following == null) {
+        final f = await App.it.ask('following', {'id': widget.kind == 'remote' ? widget.id : '', 'name': name});
+        if (mounted && f is bool) setState(() => following = f);
+      }
     } catch (e) {
       if (mounted) setState(() => error = '$e');
     }
@@ -190,16 +198,21 @@ class _PlaceState extends State<Place> {
         for (final by in const ['Title', 'Artist', 'Album', 'Length', 'Turned round', 'Shuffled']) Act('sort', by, () => doing('playlist_sort', {'by': by}, 'Put in order')),
       ]));
 
+  /// A page of the listener's TIDAL: played, never kept, as TIDAL's approval asks.
+  bool get tidal => widget.id.startsWith('tidal:');
+
   Future<void> menu() => sheet<void>(context, title: name, (c) {
         final songs = tracks ?? const <Track>[];
         return acts([
           if (songs.isNotEmpty) ...[
             Act('next', 'Play next', () => queueNext(songs)),
             Act('queue', 'Add to the queue', () => queueLast(songs)),
-            Act('new-playlist', 'Add to a playlist', () => addSheet(context, songs)),
-            Act('download', 'Download', () => saveMany(context, songs)),
+            if (!tidal) ...[
+              Act('new-playlist', 'Add to a playlist', () => addSheet(context, songs)),
+              Act('download', 'Download', () => saveMany(context, songs)),
+            ],
           ],
-          if (!mine && !mix && from != null) ...[
+          if (!mine && !mix && !tidal && from != null) ...[
             Act('pin', pinned ? 'Unpin from Your Library' : 'Pin to Your Library', pin),
           ],
           if (isAlbum && artist.isNotEmpty) Act('artist', 'Go to ${artist.split(', ').first}', () => App.it.open(Place.artist(artist.split(', ').first))),
@@ -288,7 +301,7 @@ class _PlaceState extends State<Place> {
       child: Row(children: [
         act('queue', 'Queue', () => queueLast(picked)),
         act('new-playlist', 'Playlist', () => addSheet(context, picked)),
-        act('download', 'Download', () => saveMany(context, picked)),
+        if (!tidal) act('download', 'Download', () => saveMany(context, picked)),
         act('like', 'Like', () async {
           final songs = picked.where((s) => !s.liked).toList();
           for (final s in songs) {
@@ -306,14 +319,24 @@ class _PlaceState extends State<Place> {
     );
   }
 
+  /// Follow this artist, or stop: their new songs come first on Home and some are in every mix.
+  Future<void> follow() async {
+    HapticFeedback.selectionClick();
+    final on = await App.it.act('follow', {'id': widget.kind == 'remote' ? widget.id : '', 'name': name, 'thumbnail': art, 'on': following != true});
+    if (on is! bool || !mounted) return;
+    setState(() => following = on);
+    App.it.say(on ? 'Following $name' : 'No longer following $name');
+  }
+
   // ---- the heads
 
   Widget _buttons(Tone t, List<Track> songs) => Padding(
         padding: const EdgeInsets.fromLTRB(10, 14, 16, 8),
         child: Row(children: [
           if (mix) ...[Padding(padding: const EdgeInsets.only(left: 6, right: 4), child: Choice('Save', icon: 'pin', onTap: save, height: 42)), Tap('download', 'Download', () => saveMany(context, songs)), Tap('thumbs-down', 'Not for me', drop)],
-          if (!mix && widget.kind != 'history') Tap('download', 'Download', songs.isEmpty ? null : () => saveMany(context, songs)),
+          if (!mix && !tidal && widget.kind != 'history') Tap('download', 'Download', songs.isEmpty ? null : () => saveMany(context, songs)),
           if (mine) ...[Tap('sort', 'Order', songs.length < 2 ? null : order), Tap('search', 'Search in it', songs.length < 2 ? null : () => setState(() => finding = true))],
+          if (isArtist) Padding(padding: const EdgeInsets.only(left: 6, right: 4), child: Choice(following == true ? 'Following' : 'Follow', icon: following == true ? 'check' : 'add', on: following == true, onTap: follow, height: 42)),
           if (isArtist && songs.isNotEmpty) Tap('radio', 'Start radio', () => startRadio(songs.first)),
           if (!mine && !mix) Tap('new-playlist', 'Add to a playlist', songs.isEmpty ? null : () => addSheet(context, songs)),
           const Spacer(),

@@ -956,6 +956,34 @@ export component Card inherits Rectangle {
                 has-cover: root.tile.has-cover;
                 fallback: root.round ? Icons.headphones : root.tile.kind == "album" ? Icons.albums : root.tile.kind == "playlist" ? Icons.playlists : Icons.note;
             }
+            // Favourites on TIDAL has no picture of its own: Rillune draws it, a heart on the accent.
+            if root.tile.key == "tidal:favourites": Rectangle {
+                width: root.cover-size;
+                height: root.cover-size;
+                border-radius: min(12px * Theme.corner, 24px);
+                clip: true;
+                background: @linear-gradient(150deg, Theme.accent.brighter(18%) 0%, Theme.accent 55%, Theme.accent.darker(45%) 100%);
+                if Theme.rich: Rectangle {
+                    background: @radial-gradient(circle, Theme.on-accent.transparentize(0.75) 0%, Theme.on-accent.transparentize(1) 55%);
+                    x: parent.width * 0.35;
+                    y: -parent.height * 0.3;
+                    width: parent.width;
+                    height: parent.height;
+                }
+                Image { source: Icons.liked; width: root.cover-size * 0.3; height: root.cover-size * 0.3; colorize: Theme.on-accent; }
+            }
+            // Where it comes from, as TIDAL asks: its mark, small, on the cover.
+            if root.tile.badge: Rectangle {
+                x: 8px;
+                y: root.cover-size - self.height - 8px;
+                width: max(20px, root.cover-size * 0.15);
+                height: self.width;
+                border-radius: self.width * 0.3;
+                background: #000000b8;
+                accessible-role: image;
+                accessible-label: "TIDAL";
+                Image { source: Icons.tidal; width: parent.width * 0.62; height: parent.width * 0.62; colorize: #ffffff; }
+            }
             // A mix has its name on its picture.
             if root.tile.kind == "mix": Text {
                 x: 14px;

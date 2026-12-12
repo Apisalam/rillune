@@ -45,6 +45,7 @@ class MainActivity : AudioServiceActivity() {
             val text = intent.getStringExtra(Intent.EXTRA_TEXT) ?: return ""
             return Regex("https://\\S+").find(text)?.value ?: ""
         }
+        if (intent.action == Intent.ACTION_VIEW && intent.data?.scheme == "rillune" && intent.data?.host == "tidal") return intent.data.toString()
         if (intent.action == MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH) return "say " + (intent.getStringExtra(SearchManager.QUERY) ?: "")
         val what = intent.getStringExtra("open") ?: return ""
         return if (what.startsWith("http") || what.startsWith("say ")) "" else what

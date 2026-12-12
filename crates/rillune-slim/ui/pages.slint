@@ -218,10 +218,14 @@ export component HomePage inherits ScrollView {
             spacing: 14px;
             Section {
                 title: s.title;
-                action: s.key == "artists" ? s.note : "";
+                action: s.key == "artists" ? s.note : s.key == "tidal" ? "Show all" : "";
                 activated => {
-                    Lists.set-library-tab(2);
-                    Nav.navigate(Page.library);
+                    if s.key == "tidal" {
+                        Nav.open("remote", "tidal:collection");
+                    } else {
+                        Lists.set-library-tab(2);
+                        Nav.navigate(Page.library);
+                    }
                 }
             }
             Shelf { tiles: s.tiles; }
@@ -667,8 +671,9 @@ component ServicePage inherits ScrollView {
                             Menu.tile(Lists.page-kind, Lists.page-key);
                         }
                     }
-                    if Lists.songs.length > 0: Button { y: (parent.height - self.height) / 2; text: "Save as a playlist"; clicked => { Lists.mix("save"); } }
-                    if Lists.songs.length > 0: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Download"; clicked => { Lists.mix("download"); } }
+                    // TIDAL's songs are played, never kept or copied.
+                    if Lists.songs.length > 0 && !Lists.page-tidal: Button { y: (parent.height - self.height) / 2; text: "Save as a playlist"; clicked => { Lists.mix("save"); } }
+                    if Lists.songs.length > 0 && !Lists.page-tidal: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Download"; clicked => { Lists.mix("download"); } }
                 }
             }
         }
@@ -862,11 +867,19 @@ export component CollectionPage inherits Rectangle {
                     Menu.tile(Lists.page-kind, Lists.page-key);
                 }
             }
-            if (Lists.page-kind == "mix" || Lists.page-kind == "remote") && Nav.page == Page.collection && Lists.songs.length > 0 && Lists.chosen <= 1: HorizontalLayout {
+            if (Lists.page-kind == "mix" || Lists.page-kind == "remote") && !Lists.page-tidal && Nav.page == Page.collection && Lists.songs.length > 0 && Lists.chosen <= 1: HorizontalLayout {
                 spacing: 8px;
                 Button { y: (parent.height - self.height) / 2; text: "Save as a playlist"; clicked => { Lists.mix("save"); } }
                 Button { y: (parent.height - self.height) / 2; ghost: true; text: "Download"; clicked => { Lists.mix("download"); } }
                 if Lists.page-kind == "mix" && root.width > 820px: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Not for me"; clicked => { Lists.mix("refuse"); } }
+            }
+            if Lists.can-follow && Nav.page == Page.collection && Lists.chosen <= 1: Button {
+                y: (parent.height - self.height) / 2;
+                primary: Lists.following;
+                has-icon: Lists.following;
+                icon: Icons.check;
+                text: Lists.following ? "Following" : "Follow";
+                clicked => { Lists.follow(); }
             }
             if Lists.page-kind == "artist" && Nav.page == Page.collection && Lists.chosen <= 1 && Lists.primary == "YouTube Music": Button {
                 y: (parent.height - self.height) / 2;

@@ -12,6 +12,14 @@ say() { printf '\n\033[1m%s\033[0m\n' "$*"; }
 xcode-select -p >/dev/null 2>&1 || { echo "First: xcode-select --install (Apple's command line tools), then run this again."; exit 1; }
 command -v cargo >/dev/null || { echo "First: Rust, from https://rustup.rs (one command), then open a new Terminal and run this again."; exit 1; }
 command -v sqlite3 >/dev/null || { echo "sqlite3 is missing; it comes with macOS. Is PATH changed?"; exit 1; }
+# The window's shaders are compiled by Apple's Metal compiler, which comes with Xcode and not
+# with the command line tools alone; without it the build stops minutes in.
+xcrun --find metal >/dev/null 2>&1 || {
+  echo "First: Xcode, from the App Store, opened once; then in Terminal:"
+  echo "  sudo xcode-select -s /Applications/Xcode.app && xcodebuild -downloadComponent MetalToolchain"
+  echo "and run this again."
+  exit 1
+}
 
 out="$HOME/Desktop/rillune-mac-check"
 rm -rf "$out" && mkdir -p "$out"
@@ -22,7 +30,14 @@ rm -rf "$out" && mkdir -p "$out"
 
 say "1 of 3: building (the first time takes a while)"
 start=$(date +%s)
-cargo build --profile dist --locked 2>&1 | tail -3 | tee "$out/build.txt" || { echo "The build failed; it is in $out/build.txt"; exit 1; }
+cargo build --profile dist --locked > "$out/build-log.txt" 2>&1
+built=$?
+tail -3 "$out/build-log.txt" | tee "$out/build.txt"
+if [ "$built" != 0 ]; then
+  echo "The build failed; all of it is in $out/build-log.txt. The errors:"
+  grep -E -A12 "^error" "$out/build-log.txt" | head -60
+  exit 1
+fi
 echo "seconds: $(( $(date +%s) - start ))" >> "$out/build.txt"
 ls -l target/dist/rillune >> "$out/build.txt"
 # Without it macOS lets nobody look at the program's memory, not even its own user.

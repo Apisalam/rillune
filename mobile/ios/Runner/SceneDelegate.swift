@@ -12,5 +12,11 @@ class SceneDelegate: FlutterSceneDelegate {
       window.makeKeyAndVisible()
     }
     super.scene(scene, willConnectTo: session, options: connectionOptions)
+    if let url = connectionOptions.urlContexts.first?.url { Phone.shared.opened(url.absoluteString) }
+  }
+
+  /// TIDAL's sign-in page sends the listener back with rillune://tidal.
+  override func scene(_ scene: UIScene, openURLContexts contexts: Set<UIOpenURLContext>) {
+    for context in contexts where context.url.scheme == "rillune" { Phone.shared.opened(context.url.absoluteString) }
   }
 }

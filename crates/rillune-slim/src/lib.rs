@@ -30,6 +30,7 @@ mod updating;
 mod welcome;
 mod words;
 mod sound;
+mod steer;
 
 use covers::Covers;
 use rillune_core::{
@@ -192,6 +193,11 @@ struct App {
     /// The song autoplay was last asked about, and its answer on the way.
     /// Autoplay: what plays after the list, as in every edition.
     refill: rillune_core::recommend::Refill,
+    /// Phones that steer this computer.
+    steer: steer::Steer,
+    /// The DJ's sets for today, and the one that plays.
+    dj_sets: Vec<rillune_core::dj::Set>,
+    dj: rillune_core::dj::Playing,
     last_queue: Option<Arc<Queue>>,
     system_dark: bool,
     /// The colour of the cover on show, for the lyrics wash.
@@ -413,9 +419,28 @@ fn lossless(t: &Track) -> bool {
     matches!(t.codec.to_ascii_lowercase().as_str(), "flac" | "alac" | "wav" | "aiff" | "aif" | "ape" | "wv")
 }
 
+/// The source to search changed: what the other one found is not its answer.
+fn searched_anew(ui: &AppWindow, app: &mut App) -> String {
+    prefs::sources(ui, app);
+    let source = app.searched();
+    app.found_online.set(Vec::new());
+    pages::clear(ui, app);
+    let query = ui.global::<Lists>().get_query().to_string();
+    search_local(ui, app, &query);
+    slint::Timer::single_shot(SEARCH_SETTLE + Duration::from_millis(2), wake);
+    if !app.settings.offline {
+        app.seek.warm(&source);
+    }
+    query
+}
+
 /// The badge beside a lossless song: `FLAC 24/96`, or just the codec when the file
-/// does not say more.
+/// does not say more. A TIDAL song not yet played says what TIDAL has it in.
 fn quality_badge(t: &Track) -> String {
+    if t.codec.is_empty() && rillune_core::source::tidal::is_tidal(t) {
+        let tags = t.quality.to_ascii_uppercase();
+        return if tags.contains("HIRES") { "HiRes".into() } else if tags.contains("LOSSLESS") { "Lossless".into() } else { String::new() };
+    }
     if !lossless(t) {
         return String::new();
     }
@@ -451,6 +476,7 @@ fn tile_at(app: &App, title: &str, subtitle: &str, cover: Option<&std::path::Pat
         kind: shared(kind),
         key: shared(key),
         current: false,
+        badge: key.starts_with("tidal:"),
         ..Tile::default()
     }
 }
@@ -744,6 +770,7 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
         }
         Page::Stats => list::load_stats(ui, app),
         Page::Downloads => app.saving.fresh(),
+        Page::Search => pages::shown(ui, app),
         Page::Collection => {
             if let Some((kind, key)) = &view.collection {
                 load_collection(ui, app, kind, key);
@@ -758,6 +785,21 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
     };
     lists.set_page_kind(shared(&kind));
     lists.set_page_key(shared(&key));
+    lists.set_page_tidal(key.starts_with("tidal:"));
+    // An artist of the library by name, one of the service by its id.
+    let (can, id, name) = match kind.as_str() {
+        "artist" => (true, String::new(), key.clone()),
+        "remote" if key.starts_with("UC") => (true, key.clone(), String::new()),
+        _ => (false, String::new(), String::new()),
+    };
+    // A new record that is opened is no longer new.
+    if kind == "remote" && app.home.kept.out.iter().any(|r| r.id == key && !r.opened) {
+        app.home.kept.opened(&key);
+        app.home.kept.save(&app.data);
+        app.tiles_stale = true;
+    }
+    lists.set_can_follow(can);
+    lists.set_following(can && app.home.kept.follows(&id, &name));
     lists.set_chosen(app.songs.chosen().len() as i32);
     nav.set_selected_playlist(shared(&match (&view.page, &view.collection) {
         (Page::Liked, _) => "liked:liked".to_owned(),
@@ -906,6 +948,7 @@ fn quality(ui: &AppWindow, track: &Track) {
     player.set_from(shared(match () {
         _ if track.title.is_empty() => "",
         _ if track.is_local() => "Your files",
+        _ if track.quality == "PREVIEW" => "TIDAL · 30-second preview",
         _ => rillune_core::provider::current_source(from),
     }));
     player.set_technical(shared(&rillune_core::theme::technical(
@@ -925,6 +968,10 @@ fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
         player.set_has_cover(false);
         return;
     };
+    // The first preview TIDAL gives says so on the pill beside the search too.
+    if track.quality == "PREVIEW" && ui.global::<Sources>().get_badge() != "Preview" && app.searched() == rillune_core::source::tidal::SOURCE {
+        prefs::sources(ui, app);
+    }
     let track = app.with_cover(track);
     app.want_art([&track]);
     let (small, large) = {
@@ -1102,6 +1149,8 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
     home::note(app, &st);
     app.autoplay(&st);
     collect_workers(ui, app);
+    steer::step(ui, app, &st);
+    dj_step(app, &st);
     if let Some((query, since)) = &app.search_pending
         && since.elapsed() >= SEARCH_SETTLE
     {
@@ -1320,7 +1369,9 @@ fn words_font(name: &str) -> &'static str {
 fn zoom(ui: &AppWindow, percent: u32) {
     use slint::{platform::WindowEvent, winit_030::WinitWindowAccessor};
     let window = ui.window();
-    let Some(system) = window.with_winit_window(|w| w.scale_factor() as f32) else { return };
+    // A scale asked for by SLINT_SCALE_FACTOR (as the measurements do) stands for the screen's.
+    let asked = std::env::var("SLINT_SCALE_FACTOR").ok().and_then(|s| s.parse::<f32>().ok()).filter(|s| *s > 0.);
+    let Some(system) = asked.or_else(|| window.with_winit_window(|w| w.scale_factor() as f32)) else { return };
     let wanted = system * percent.clamp(80, 140) as f32 / 100.;
     if (window.scale_factor() - wanted).abs() > 0.004 {
         let size = window.size();
@@ -1359,6 +1410,14 @@ fn rest(ui: &AppWindow, app: &mut App) {
         app.cloud.forget();
         app.found_local.set(Vec::new());
         app.seek.forget();
+        // The cards of a search hold their covers; they are made again when it is shown.
+        ui.global::<Lists>().set_found_cards(ModelRc::default());
+    }
+    // So do Home's shelves, and Home is made again whenever it is shown.
+    if app.view.page != Page::Home {
+        let lists = ui.global::<Lists>();
+        lists.set_shelves(ModelRc::default());
+        lists.set_jump(ModelRc::default());
     }
     rillune_core::memory::give_back();
     let (n, _) = app.covers.borrow().kept();
@@ -1575,6 +1634,9 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         played: String::new(),
         session: Vec::new(),
         refill: Default::default(),
+        steer: Default::default(),
+        dj_sets: Vec::new(),
+        dj: Default::default(),
         last_queue: None,
         system_dark: ui.get_system_dark(),
         cover_rgb: None,
@@ -1729,6 +1791,20 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     });
 
     updating::check_soon(&mut app.borrow_mut(), true);
+    steer::apply(&ui, &mut app.borrow_mut());
+    // A phone may ask to steer this computer any time, also when nothing plays.
+    let steering = slint::Timer::default();
+    {
+        let (a, weak) = (app.clone(), ui.as_weak());
+        steering.start(slint::TimerMode::Repeated, Duration::from_millis(500), move || {
+            if let (Some(ui), Ok(mut app)) = (weak.upgrade(), a.try_borrow_mut())
+                && app.steer.on()
+            {
+                let st = app.engine.state();
+                steer::step(&ui, &mut app, &st);
+            }
+        });
+    }
     // What streams and downloads need, fetched by itself the first time and kept up to date.
     {
         let mut app = app.borrow_mut();
@@ -2048,23 +2124,30 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let query = {
             let mut app = a.borrow_mut();
             app.swapped = !app.swapped;
-            prefs::sources(&ui, &app);
-            let source = app.searched();
-            // What the other one found is not its answer.
-            app.found_online.set(Vec::new());
-            pages::clear(&ui, &mut app);
-            let lists = ui.global::<Lists>();
-            let query = lists.get_query().to_string();
-            search_local(&ui, &mut app, &query);
-            slint::Timer::single_shot(SEARCH_SETTLE + Duration::from_millis(2), wake);
-            if !app.settings.offline {
-                app.seek.warm(&source);
-            }
-            query
+            searched_anew(&ui, &mut app)
         };
         if !query.trim().is_empty() && ui.global::<Nav>().get_page() != Page::Search {
             ui.global::<Nav>().invoke_navigate(Page::Search);
         }
+    });
+    let picker = ui.global::<Sources>();
+    let (a, weak) = (app.clone(), ui.as_weak());
+    picker.on_pick_source(move |name| {
+        let Some(ui) = weak.upgrade() else { return };
+        ui.global::<Sources>().set_shown(false);
+        let mut app = a.borrow_mut();
+        if app.searched() == name.as_str() {
+            return;
+        }
+        prefs::set(&ui, &mut app, "music_source", &name);
+        searched_anew(&ui, &mut app);
+    });
+    let (a, weak) = (app.clone(), ui.as_weak());
+    picker.on_pick_quality(move |key| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut app = a.borrow_mut();
+        prefs::set(&ui, &mut app, "quality", &key);
+        prefs::sources(&ui, &app);
     });
     let a = app.clone();
     let weak = ui.as_weak();
@@ -2236,7 +2319,30 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
 
 /// A song menu entry was pressed.
 /// What the Sound menu shows.
+/// The DJ: a line when its song begins, said over the music turned down, and the music back up after.
+fn dj_step(app: &mut App, st: &State) {
+    if let Some(line) = app.dj.due(&st.queue) {
+        if rillune_core::dj::say_aloud(&line).is_ok() {
+            let _ = app.engine.send(Command::Volume(app.settings.volume * 0.35));
+            app.dj.low_until = Some(Instant::now() + Duration::from_secs_f32(rillune_core::dj::seconds(&line) + 1.));
+        }
+    }
+    if app.dj.low_until.is_some_and(|t| Instant::now() >= t) {
+        app.dj.low_until = None;
+        let _ = app.engine.send(Command::Volume(app.settings.volume));
+    }
+}
+
 fn open(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
+    // A DJ set plays at once: its first words come with its first song.
+    if kind == "dj" {
+        if let Some(set) = app.dj_sets.iter().find(|s| s.key == key).cloned().filter(|s| !s.tracks.is_empty()) {
+            let _ = app.store.ingest_all(&set.tracks);
+            let _ = app.engine.send(Command::Choose(set.tracks.clone(), 0));
+            app.dj.start(set);
+        }
+        return;
+    }
     if let Some(what) = kind.strip_prefix("play-") {
         match what {
             "song" => {

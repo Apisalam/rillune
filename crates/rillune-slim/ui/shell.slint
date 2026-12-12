@@ -4,7 +4,8 @@
 
 import { Theme, Type, Metrics } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Page, Song, Tile, Line, Player, Nav, Lists, Prefs, Tip, Menu, Sound, Sleep, Saving, Devices } from "state.slint";
+import { Page, Song, Tile, Line, Player, Nav, Lists, Prefs, Tip, Menu, Sound, Sleep, Saving, Devices, Sources } from "state.slint";
+import { SourceMark } from "popups.slint";
 import { IconButton, Bar, Field, Cover, Chip, SearchField, Button } from "widgets.slint";
 
 // A row in Your Library: a 40 pixel cover (round for an artist), the name and what
@@ -605,6 +606,60 @@ component Arrow inherits Rectangle {
 }
 
 // A round button beside the search field: a page of the app.
+// Where songs come from and how good they sound, beside the search: the service's mark
+// and the quality in one word. Pressing it opens the picker under it.
+component SourcePill inherits Rectangle {
+    property <string> label: "Playing from " + Lists.source + (Sources.badge != "" ? ", " + Sources.badge : "") + ". Press to change.";
+    height: 48px;
+    width: row.preferred-width;
+    border-radius: 24px;
+    background: ta.pressed ? Theme.highest : ta.has-hover || Sources.shown ? Theme.raised : Theme.panel;
+    animate background { duration: Theme.t-hover; }
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { ta.clicked(); }
+    row := HorizontalLayout {
+        padding-left: 6px;
+        padding-right: Sources.badge != "" ? 14px : 6px;
+        spacing: 9px;
+        Rectangle {
+            y: (parent.height - self.height) / 2;
+            width: 36px;
+            height: 36px;
+            border-radius: 18px;
+            background: Lists.source != Lists.primary ? Theme.accent : Theme.accent.transparentize(0.82);
+            animate background { duration: Theme.t-hover; }
+            SourceMark { name: Lists.source; size: 20px; ink: Lists.source != Lists.primary ? Theme.on-accent : Theme.lit; }
+        }
+        if Sources.badge != "": Text {
+            text: Sources.badge;
+            font-size: 13px;
+            font-weight: 700;
+            color: Theme.foreground;
+            vertical-alignment: center;
+        }
+    }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => {
+            Sources.x = root.absolute-position.x + root.width / 2;
+            Sources.y = root.absolute-position.y + root.height + 8px;
+            Sources.shown = !Sources.shown;
+            Tip.text = "";
+        }
+        changed has-hover => {
+            if (self.has-hover && !Sources.shown) {
+                Tip.x = root.absolute-position.x + root.width / 2;
+                Tip.y = root.absolute-position.y;
+                Tip.tall = root.height;
+                Tip.text = root.label;
+            } else if (Tip.text == root.label) {
+                Tip.text = "";
+            }
+        }
+    }
+}
+
 component Round inherits Rectangle {
     in property <image> icon;
     in property <string> label;
@@ -747,12 +802,8 @@ export component TopBar inherits Rectangle {
                 if (Lists.query != "" && Nav.page != Page.search) { Nav.navigate(Page.search); }
             }
         }
-        Round {
+        SourcePill {
             y: (parent.height - self.height) / 2;
-            icon: Lists.source == "SoundCloud" ? Icons.cloud : Icons.play-circle;
-            label: "Searching " + Lists.source + ". Press for " + Lists.other + ".";
-            on: Lists.source != Lists.primary;
-            clicked => { Lists.swap-source(); }
         }
     }
 }

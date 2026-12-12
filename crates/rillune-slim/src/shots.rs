@@ -130,6 +130,18 @@ fn steps() -> Vec<Step> {
             all.push(("unrail", Box::new(|_| {})));
         }
         all.push(("search-back", Box::new(|_| {})));
+        // The picker of services and quality, open under its pill.
+        all.push((
+            "unrail",
+            Box::new(|ui| {
+                let s = ui.global::<crate::Sources>();
+                s.set_x(ui.window().size().to_logical(ui.window().scale_factor()).width / 2.);
+                s.set_y(80.);
+                s.set_shown(true);
+            }),
+        ));
+        all.push(("sources", Box::new(|_| {})));
+        all.push(("unrail", Box::new(|ui| ui.global::<crate::Sources>().set_shown(false))));
         all.push(("search-rail", Box::new(|ui| ui.global::<Nav>().invoke_toggle_sidebar())));
         all.push(("recent-rail", go(Page::Recent)));
         all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_toggle_sidebar())));
@@ -326,6 +338,15 @@ fn steps() -> Vec<Step> {
         all.push(("unrail", go(Page::Home)));
         all.push(("lyrics", go(Page::Lyrics)));
         all.push(("home-after-lyrics", go(Page::Home)));
+        // The listener's own TIDAL, where the tour is signed in to it.
+        if rillune_core::source::tidal::signed_in() {
+            all.push(("tidal-home", go(Page::Home)));
+            all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_open("remote".into(), "tidal:collection".into()))));
+            for _ in 0..4 {
+                all.push(("unrail", Box::new(|_| {})));
+            }
+            all.push(("tidal-collection", Box::new(|_| {})));
+        }
         all.push((
             "mini",
             Box::new(|ui| {

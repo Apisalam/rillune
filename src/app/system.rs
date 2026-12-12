@@ -112,6 +112,7 @@ impl PlayerApp {
         self.apply_hotkeys();
         self.apply_discord();
         self.check_updates_soon(cx);
+        self.apply_steer(cx);
         self.watch_folders(cx);
 
         let fields = [

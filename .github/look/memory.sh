@@ -16,7 +16,8 @@ look() { # name
   if [ "$(uname)" = Darwin ]; then
     echo "cpu and resident KB: $(ps -o %cpu=,rss= -p "$pid")" >> "$out/said.txt"
     footprint -p "$pid" > "$out/$1-footprint.txt" 2>&1; vmmap -summary "$pid" > "$out/$1-vmmap.txt" 2>&1; heap -s "$pid" > "$out/$1-heap.txt" 2>&1
-    sed -n '1,40p' "$out/$1-footprint.txt" >> "$out/said.txt"; screencapture -x "$out/$1.png"
+    # The totals stand after the categories, further down than the first 40 lines.
+    sed -n '1,40p' "$out/$1-footprint.txt" >> "$out/said.txt"; grep -E "phys_footprint" "$out/$1-footprint.txt" >> "$out/said.txt"; screencapture -x "$out/$1.png"
   else
     cat "/proc/$pid/smaps_rollup" > "$out/$1-rollup.txt"; cat "/proc/$pid/smaps" > "$out/$1-smaps.txt"; grep -E "Rss|Pss:|Anonymous|Private_D" "$out/$1-rollup.txt" >> "$out/said.txt"; import -window root "$out/$1.png"
   fi

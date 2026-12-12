@@ -44,9 +44,20 @@ fn merge(old: Option<Track>, mut t: Track) -> Track {
     t
 }
 
+/// The accent of older versions and of Rillune Night, moved to the default once.
+const OLD_ACCENT: &str = "#B69DF8";
+
 pub struct Store {
     connection: Connection,
 }
+/// TIDAL's songs are played and never kept, also not as a playlist of Rillune's: TIDAL's
+/// approval asks for that.
+fn only_played(track: &Track) -> bool {
+    track.source.starts_with("TIDAL")
+}
+
+const ONLY_PLAYED: &str = "Songs from TIDAL are played, and not copied into a playlist.";
+
 impl Store {
     pub fn open(path: &Path) -> Result<Self> {
         std::fs::create_dir_all(path.parent().context("Missing data directory")?)?;
@@ -100,8 +111,26 @@ impl Store {
         if version < 2 {
             store.migrate_youtube()?;
         }
-        store.connection.execute_batch("PRAGMA user_version=2;")?;
+        if version < 3 {
+            store.migrate_accent()?;
+        }
+        store.connection.execute_batch("PRAGMA user_version=3;")?;
         Ok(store)
+    }
+    /// Version 3: the violet of older versions and of the Rillune Night theme becomes the
+    /// default accent, once. In dark mode the two are hardly told apart; in light mode only
+    /// the default turns to the soft peach, and that is what everybody who never chose is
+    /// meant to see. Purple chosen again from here on stays purple.
+    fn migrate_accent(&self) -> Result<()> {
+        let data: Option<String> = self.connection.query_row("SELECT data FROM state WHERE key='settings'", [], |r| r.get(0)).optional()?;
+        if let Some(data) = data
+            && let Ok(mut value) = serde_json::from_str::<serde_json::Value>(&data)
+            && value["accent"].as_str().is_some_and(|a| a.trim().eq_ignore_ascii_case(OLD_ACCENT))
+        {
+            value["accent"] = format!("#{:06X}", crate::theme::DEFAULT_ACCENT).into();
+            self.connection.execute("UPDATE state SET data=?1 WHERE key='settings'", [value.to_string()])?;
+        }
+        Ok(())
     }
     /// Version 2: plain YouTube is gone. Every song, the saved queue and the search
     /// shelf that still name it move to YouTube Music, in one transaction.
@@ -572,6 +601,7 @@ impl Store {
             .collect();
         anyhow::ensure!(!name.is_empty(), "Enter a playlist name");
         anyhow::ensure!(tracks.len() <= 5000, "Playlist is limited to 5,000 tracks");
+        anyhow::ensure!(!tracks.iter().any(only_played), "{ONLY_PLAYED}");
         let tx = self.connection.transaction()?;
         for track in tracks {
             tx.execute(
@@ -612,6 +642,7 @@ impl Store {
     /// came from a search or an import still has a record of its own, and a song
     /// already in the playlist is left where it is rather than listed twice.
     pub fn add_to_playlist(&mut self, playlist: i64, track: &Track) -> Result<bool> {
+        anyhow::ensure!(!only_played(track), "{ONLY_PLAYED}");
         self.ingest(track)?;
         let ids = self.playlist_ids(playlist)?;
         anyhow::ensure!(ids.len() < 5000, "Playlist is limited to 5,000 tracks");
@@ -953,6 +984,25 @@ fn groups_are_counted_over_the_whole_collection() {
     let _ = std::fs::remove_dir_all(&root);
 }
 
+/// TIDAL's songs never go into a playlist of Rillune's, saved whole or one at a time.
+#[test]
+fn tidal_songs_are_not_copied_into_a_playlist() {
+    let root = std::env::temp_dir().join(format!("rillune-playlist-tidal-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&root);
+    std::fs::create_dir_all(&root).unwrap();
+    let mut store = Store::open(&root.join("list.sqlite")).unwrap();
+    let mine = Track { id: "mine".into(), title: "Mine".into(), source: "Local".into(), location: "/music/mine.flac".into(), ..Track::default() };
+    let theirs = Track { id: "tidal:1".into(), title: "Theirs".into(), source: "TIDAL".into(), ..Track::default() };
+    assert!(store.save_playlist(None, "Both", &[mine.clone(), theirs.clone()]).unwrap_err().to_string().contains("TIDAL"));
+    assert!(store.playlists().unwrap().is_empty(), "nothing half made");
+    let list = store.save_playlist(None, "Mine", std::slice::from_ref(&mine)).unwrap();
+    assert!(store.add_to_playlist(list, &theirs).is_err());
+    assert_eq!(store.count_playlist(list), 1);
+    assert!(store.get("tidal:1").unwrap().is_none(), "not even kept as a song");
+    drop(store);
+    let _ = std::fs::remove_dir_all(&root);
+}
+
 /// A long playlist is read a page at a time and can say how long it is, even when a
 /// song in it no longer exists.
 #[test]
@@ -1117,7 +1167,7 @@ mod tests {
         assert_eq!(settings.volume, 0.3);
         assert_eq!(queue.tracks[0].source, crate::provider::MUSIC);
         let version: i64 = store.connection.query_row("PRAGMA user_version", [], |r| r.get(0)).unwrap();
-        assert_eq!(version, 2);
+        assert_eq!(version, 3);
     }
 
     #[test]
@@ -1411,4 +1461,35 @@ mod tests {
             Some(0)
         );
     }
+}
+
+#[test]
+fn the_old_violet_becomes_the_default_accent_once() {
+    let dir = std::env::temp_dir().join(format!("rillune-accent-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = dir.join("library.sqlite");
+    {
+        let store = Store::open(&path).unwrap();
+        store.connection.execute_batch("PRAGMA user_version=2;").unwrap();
+        let s = Settings { accent: "#b69df8".into(), ..Settings::default() };
+        store.save_state("settings", &s).unwrap();
+    }
+    let store = Store::open(&path).unwrap();
+    let s: Settings = store.state("settings").unwrap();
+    assert_eq!(crate::theme::accent(&s.accent), crate::theme::DEFAULT_ACCENT);
+    // Purple chosen after the move stays purple.
+    store.save_state("settings", &Settings { accent: "#B69DF8".into(), ..Settings::default() }).unwrap();
+    drop(store);
+    let s: Settings = Store::open(&path).unwrap().state("settings").unwrap();
+    assert_eq!(s.accent, "#B69DF8");
+    // Nobody's light mode is purple unless they chose it: the default is the peach there.
+    let light = crate::theme::of(&Settings::default(), true);
+    assert_eq!(light.accent, crate::theme::LIGHT_ACCENT);
+    for t in crate::model::built_in_themes() {
+        if t.name == "Rillune Night" {
+            assert_eq!(crate::theme::accent(&t.accent), crate::theme::DEFAULT_ACCENT);
+        }
+    }
+    let _ = std::fs::remove_dir_all(&dir);
 }

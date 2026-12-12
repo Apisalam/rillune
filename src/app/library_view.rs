@@ -1430,6 +1430,10 @@ impl PlayerApp {
         if crate::source::subsonic::signed_in() {
             sources.push(crate::source::subsonic::SOURCE);
         }
+        // Signed in from the main window: the sign-in is the same on this computer.
+        if rillune_core::source::tidal::signed_in() {
+            sources.push(rillune_core::source::tidal::SOURCE);
+        }
         sources.extend([crate::source::archive::SOURCE, "SoundCloud"]);
         sources.extend(rillune_core::plugin::manager().sources().iter().filter(|i| i.id != "local").map(|i| i.name));
         sources.push("Local");

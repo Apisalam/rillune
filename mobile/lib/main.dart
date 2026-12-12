@@ -169,6 +169,17 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
   Future<void> asked(String what) async {
     if (!mounted) return;
     if (what.startsWith('http')) return App.it.open(ImportScreen(link: what));
+    // TIDAL's page sent the listener back: the sign-in is finished here.
+    if (what.startsWith('rillune://tidal')) {
+      try {
+        await App.it.ask('tidal_finish', {'link': what});
+        App.it.say('Signed in to TIDAL.');
+        App.it.changed();
+      } catch (e) {
+        App.it.say('$e');
+      }
+      return;
+    }
     if (what.startsWith('say ')) {
       try {
         await Car.it.say(what.substring(4));

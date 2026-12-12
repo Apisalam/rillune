@@ -260,6 +260,32 @@ impl PlayerApp {
             Page::Playlist(id) => row.child(self.playlist_menu(id, cx)),
             _ => row,
         };
+        // An artist, of the library by name or of the service by its id, can be followed.
+        let artist = match &self.page {
+            Page::Group { kind, name } if *kind == "Artist" => Some((String::new(), name.clone())),
+            Page::Remote(id) if id.starts_with("UC") => Some((id.clone(), self.remote.as_ref().map(|p| p.title.clone()).unwrap_or_default())),
+            _ => None,
+        };
+        if let Some((id, name)) = artist {
+            let on = rillune_core::mixes::Kept::follows_in(&self.followed, &id, &name);
+            row = row.child(
+                Button::new("follow")
+                    .small()
+                    .when(on, |b| b.primary())
+                    .when(!on, |b| b.outline())
+                    .when(on, |b| b.icon(icon("check")))
+                    .label(if on { "Following" } else { "Follow" })
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        let mut kept = rillune_core::mixes::Kept::load(&this.data);
+                        let artist = rillune_core::mixes::Followed { id: id.clone(), name: name.clone(), since: crate::integrations::unix_now(), ..Default::default() };
+                        let now = kept.follow(artist, !on);
+                        kept.save(&this.data);
+                        this.followed = kept.followed;
+                        this.say(if now { format!("Following {name}. Their new songs come first.") } else { format!("No longer following {name}.") }, ToastKind::Info, cx);
+                        cx.notify();
+                    })),
+            );
+        }
         row = row.child(div().flex_1());
         if matches!(self.page, Page::Library | Page::Liked | Page::Group { .. }) {
             row = row.child(self.sort_menu(cx));

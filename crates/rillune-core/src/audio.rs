@@ -85,6 +85,7 @@ impl Engine {
     }
     pub fn new(settings: Settings, queue: Queue, cache: PathBuf) -> Self {
         crate::better::set(settings.best_copy);
+        crate::better::prefer(crate::provider::current_source(&settings.music_source));
         let queue = Arc::new(queue);
         let (updated, updates) = async_channel::bounded(1);
         let (sender, receive) = mpsc::sync_channel(64);
@@ -390,15 +391,19 @@ impl Owner {
             r.hush();
         }
     }
-    /// Move the player to a place in its song. Sound has to run for that, and for a
-    /// device it only runs while the device takes it.
+    /// Move the player to a place in its song. A device's sound runs while this is done.
+    /// This computer's output is not waited for, as rodio's seek would: one that has not
+    /// begun to take sound would keep the engine from everything else. The song moves
+    /// there as the output next takes its sound.
     fn seek_player(&self, to: f32) -> Result<()> {
         let Some(p) = &self.player else { return Ok(()) };
-        let to = Duration::from_secs_f32(to.max(0.));
-        Ok(match &self.remote {
-            Some(r) => r.running(|| p.try_seek(to)),
-            None => p.try_seek(to),
-        }?)
+        match &self.remote {
+            Some(r) => Ok(r.running(|| p.try_seek(Duration::from_secs_f32(to.max(0.))))?),
+            None => {
+                self.clock.move_to(f64::from(to));
+                Ok(())
+            }
+        }
     }
     /// The output, opened if it is not. In exclusive mode a song at another sample
     /// rate reopens the device at that rate, so it plays at its own; a crossfade
@@ -487,17 +492,28 @@ impl Owner {
     /// The decoder for a recording that is still arriving: the native decoders read
     /// the growing file through a thread of their own, so the device never waits.
     fn streamed(ready: &Ready) -> Result<Option<crate::stream::Buffered>> {
-        let Some(progress) = ready.progress.clone().filter(|p| !p.done()) else {
+        // A song held in memory is always read from there: it has no file to fall back on.
+        let Some(progress) = ready.progress.clone().filter(|p| !p.done() || p.in_memory()) else {
             return Ok(None);
         };
+        // FLAC is read as it arrives; other kinds held in memory want their whole length first.
+        let flac = ready.mime.contains("flac");
+        if progress.in_memory() && progress.total().is_none() && !flac {
+            progress.wait_for(u64::MAX, Duration::from_secs(120), || false)?;
+        }
         let reader = crate::stream::Growing::open(progress.clone())?;
+        // MP4 in pieces is read straight through: told it may seek, the decoder reads it twice.
+        let pieces = progress.in_memory() && ready.mime.contains("mp4");
         let mut builder = Decoder::builder()
             .with_data(reader)
-            .with_seekable(true)
+            .with_seekable(!pieces)
             .with_gapless(true);
-        // The decoder wants to know where the end is before it begins.
-        let total = progress.total().context("how long it is, is not known yet")?;
-        builder = builder.with_byte_len(total);
+        // The decoder wants to know where the end is before it begins, where it can be known.
+        match progress.total() {
+            Some(total) => builder = builder.with_byte_len(total),
+            None if flac && progress.in_memory() => {}
+            None => anyhow::bail!("how long it is, is not known yet"),
+        }
         let mime = ready.mime.to_ascii_lowercase();
         if mime.contains("mp4") {
             builder = builder.with_hint("m4a").with_mime_type("audio/mp4");
@@ -520,6 +536,8 @@ impl Owner {
         let track = ready.track.clone();
         let streamed = match Self::streamed(&ready) {
             Ok(s) => s,
+            // Held in memory only: there is no file to wait for.
+            Err(e) if ready.progress.as_ref().is_some_and(|p| p.in_memory()) => return Err(e),
             // The partial file could not be read as it arrives; the finished file
             // can, once the download is done, so wait for it rather than giving up.
             Err(_) => {
@@ -606,7 +624,17 @@ impl Owner {
     /// Play a song. `fade` is how long it takes to come in, if it does not start at once.
     fn open(&mut self, ready: Ready, fade: f32) -> Result<()> {
         let index = self.state.queue.current.unwrap_or_default();
-        let (song, source) = self.build(ready, index)?;
+        let (song, mut source) = self.build(ready, index)?;
+        let seek = self
+            .pending_seek
+            .take()
+            .unwrap_or_default()
+            .clamp(0., song.duration);
+        // The song is moved to its place before the player has it: a player moves only as
+        // the output takes its sound, and one that has not begun to would be waited for.
+        if seek > 0. {
+            source.try_seek(Duration::from_secs_f32(seek))?;
+        }
         self.output(song.rate)?;
         let sink = self.output.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Audio output is unavailable. Choose an available device in Settings.")
@@ -617,20 +645,8 @@ impl Owner {
             song.fade.come_in(fade);
         }
         player.append(source);
-        let seek = self
-            .pending_seek
-            .take()
-            .unwrap_or_default()
-            .clamp(0., song.duration);
         let paused = std::mem::take(&mut self.pending_pause);
-        let sounding = self.player.replace(player);
-        if seek > 0.
-            && let Err(e) = self.seek_player(seek)
-        {
-            self.player = sounding;
-            return Err(e);
-        }
-        drop(sounding);
+        self.player = Some(player);
         if paused && let Some(p) = &self.player {
             p.pause();
         }
@@ -698,6 +714,10 @@ impl Owner {
         }
     }
     fn select(&mut self, i: usize) {
+        self.select_at(i, 0.);
+    }
+    /// Begin a song at a place in it.
+    fn select_at(&mut self, i: usize, at: f32) {
         if i >= self.state.queue.tracks.len() {
             return;
         }
@@ -705,6 +725,7 @@ impl Owner {
         // shorter fade: whoever presses a button wants to hear what it did.
         let fade = self.settings.crossfade.min(1.5);
         if fade > 0.
+            && at <= 0.
             && self.state.playing
             && !self.by_itself
             && self.queued.is_none()
@@ -734,7 +755,7 @@ impl Owner {
         self.outgoing_decode.take();
         Arc::make_mut(&mut self.state.queue).current = Some(i);
         Arc::make_mut(&mut self.state.queue).position = 0.;
-        self.pending_seek = None;
+        self.pending_seek = (at > 0.).then_some(at);
         self.pending_pause = false;
         self.state.position = 0.;
         self.state.duration = self.state.queue.tracks[i].duration as f32;
@@ -922,16 +943,11 @@ impl Owner {
     fn resume_at(&mut self, pos: f32, paused: bool) {
         let Some(i) = self.state.queue.current else { return };
         self.by_itself = false;
-        self.pending_seek = None;
-        self.select(i);
+        self.select_at(i, pos);
         if self.state.loading {
-            self.pending_seek = Some(pos);
             self.pending_pause = paused;
-        } else {
-            self.command(Command::Seek(pos));
-            if paused {
-                self.command(Command::Pause);
-            }
+        } else if paused {
+            self.command(Command::Pause);
         }
         // An output that would not open has not moved the place in the song.
         if self.player.is_none() {
@@ -969,12 +985,7 @@ impl Owner {
                     self.state.playing = true;
                 } else if !self.state.loading && !self.state.queue.tracks.is_empty() {
                     let seek = self.state.queue.position;
-                    self.select(self.state.queue.current.unwrap_or(0));
-                    if self.state.loading {
-                        self.pending_seek = Some(seek)
-                    } else if seek > 0. {
-                        self.command(Command::Seek(seek));
-                    }
+                    self.select_at(self.state.queue.current.unwrap_or(0), seek);
                 }
             }
             Command::Pause => {
@@ -1055,6 +1066,7 @@ impl Owner {
             }
             Command::Settings(settings) => {
                 crate::better::set(settings.best_copy);
+                crate::better::prefer(crate::provider::current_source(&settings.music_source));
                 let pos = self.source_position();
                 let paused = !self.state.playing;
                 // A new device, or exclusive mode turned on or off, reopens the
@@ -1093,6 +1105,12 @@ impl Owner {
                 }
             }
             Command::PlayOn(device) => {
+                // TIDAL approved playing here only: its songs go to no other device.
+                if device.is_some() && self.state.queue.current().is_some_and(crate::source::tidal::is_tidal) {
+                    self.state.status = "TIDAL songs play only on this device.".into();
+                    self.changed = true;
+                    return;
+                }
                 let pos = self.source_position();
                 let loaded = self.player.is_some() || self.state.loading;
                 let paused = !self.state.playing && !(self.state.loading && !self.pending_pause);
@@ -1255,6 +1273,10 @@ impl Owner {
             self.preload();
         }
         self.mend();
+        if let Some(why) = self.clock.failed() {
+            self.state.status = why;
+            self.changed = true;
+        }
         self.state.position = self.source_position();
         if let Some(now) = self.remote.as_ref().map(Remote::state)
             && self.state.elsewhere.as_ref() != Some(&now)
@@ -1449,6 +1471,44 @@ mod tests {
         }
         std::fs::remove_dir_all(&dir).ok();
     }
+    #[test]
+    #[ignore = "reaches TIDAL with the account signed in on this computer"]
+    fn live_a_tidal_song_plays_from_memory_through_the_engine() {
+        use crate::source::tidal;
+        let account = tidal::fresh(&crate::store::data_dir()).unwrap();
+        let found = tidal::search(&account, "sweater weather the neighbourhood").unwrap();
+        let t = found.first().unwrap();
+        let began = Instant::now();
+        let ready = provider::prepare(&Tools::discover("", ""), t, &std::env::temp_dir(), false, crate::source::Quality::Max, &|| false).unwrap();
+        assert!(ready.path.as_os_str().is_empty(), "nothing of it is written anywhere");
+        let mut first = Owner::streamed(&ready).unwrap().expect("the engine opens it as it arrives");
+        let sounding = std::iter::from_fn(|| first.next()).take(200_000).filter(|s| *s != 0.).count();
+        println!("first sound after {:?}, {} of the first samples not silent, {} bytes there then", began.elapsed(), sounding, ready.progress.as_ref().unwrap().written());
+        // Read here straight from memory, faster than it is heard: the engine's own reader
+        // would fill the time it falls behind with silence.
+        let progress = ready.progress.clone().unwrap();
+        let total = progress.wait_for(u64::MAX, Duration::from_secs(60), || false).unwrap();
+        let open = || {
+            Decoder::builder()
+                .with_data(crate::stream::Growing::open(progress.clone()).unwrap())
+                .with_byte_len(total)
+                .with_seekable(true)
+                .with_gapless(true)
+                .with_hint("flac")
+                .with_mime_type(&ready.mime)
+                .build()
+                .unwrap()
+        };
+        let song = open();
+        let rate = f64::from(song.sample_rate().get()) * f64::from(song.channels().get());
+        let heard = song.count() as f64 / rate;
+        let mut later = open();
+        later.try_seek(Duration::from_secs(20)).unwrap();
+        let left = later.count() as f64 / rate;
+        println!("{} ({}): {} {}/{} {} kbps, {:.2} s heard of {:.2}, {:.2} s after a seek to 0:20, after {:?}", t.title, ready.track.quality, ready.track.codec, ready.track.bit_depth, ready.track.sample_rate, ready.track.bitrate, heard, ready.track.duration, left, began.elapsed());
+        assert!((heard - ready.track.duration).abs() < 1., "{heard} s of {}", ready.track.duration);
+        assert!((left - (ready.track.duration - 20.)).abs() < 1., "{left} s left after 0:20");
+    }
     /// One panic somewhere in a command handler must not stop the player from ever
     /// reading its own state again, which is exactly what a poisoned lock does.
     /// A song whose file has gone must be described as a song whose file has gone.
@@ -1620,6 +1680,98 @@ mod tests {
         owner.state.loading = true;
         owner.command(Command::Pause);
         assert!(owner.pending_pause);
+    }
+    /// What an engine does with a song on an output that has not begun to take sound, as
+    /// one that is waking up or asleep. Whatever is pressed is done at once: nothing waits
+    /// for the output to run. The engine's player, whether it plays, and where it is.
+    fn still(act: impl FnOnce(&mut Owner) + Send + 'static) -> (bool, bool, f32) {
+        let dir = std::env::temp_dir().join(format!("rillune-still-{}-{}", std::process::id(), fastrand::u32(..)));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        let data: Vec<u8> = (0..44_100 * 4).flat_map(|i: i32| [((i % 100) as i16 * 80).to_le_bytes(); 2].concat()).collect();
+        let mut file = Vec::from(*b"RIFF");
+        file.extend((36 + data.len() as u32).to_le_bytes());
+        file.extend(*b"WAVEfmt ");
+        for v in [16u32, 0x0002_0001, 44_100, 176_400, 0x0010_0004] {
+            file.extend(v.to_le_bytes());
+        }
+        file.extend(*b"data");
+        file.extend((data.len() as u32).to_le_bytes());
+        file.extend(data);
+        std::fs::write(&path, file).unwrap();
+        let track = Track { id: "t".into(), source: "Local".into(), location: path.to_string_lossy().into(), duration: 4., ..Track::default() };
+        let (done, came) = mpsc::channel();
+        let cache = dir.join("cache");
+        std::thread::spawn(move || {
+            let queue = Queue { tracks: vec![track], current: Some(0), ..Queue::default() };
+            let mut owner = Owner::new(Settings::default(), Arc::new(queue), cache, Arc::new(Mutex::new(Levels::default())));
+            // Nobody takes what is mixed here.
+            let (mixer, _out) = rodio::mixer::mixer(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap());
+            owner.output = Some(Output::There(mixer));
+            act(&mut owner);
+            owner.poll();
+            let _ = done.send((owner.player.is_some(), owner.state.playing, owner.source_position()));
+            // The output is kept until the answer is in.
+            std::thread::sleep(Duration::from_millis(100));
+        });
+        let answer = came.recv_timeout(Duration::from_secs(3));
+        let _ = std::fs::remove_dir_all(&dir);
+        answer.expect("the engine waited for an output that does not run")
+    }
+    #[test]
+    fn a_song_goes_on_at_its_place_on_an_output_that_does_not_run() {
+        let (loaded, playing, at) = still(|o| o.resume_at(2., true));
+        assert!(loaded && !playing);
+        assert!((at - 2.).abs() < 0.05, "{at}");
+    }
+    #[test]
+    fn a_seek_is_done_at_once_on_an_output_that_does_not_run() {
+        let (loaded, playing, at) = still(|o| {
+            o.command(Command::Play);
+            o.command(Command::Seek(2.5));
+        });
+        assert!(loaded && playing);
+        assert!((at - 2.5).abs() < 0.05, "{at}");
+    }
+    #[test]
+    fn a_song_is_moved_where_it_was_asked_to_once_its_sound_is_taken() {
+        let dir = std::env::temp_dir().join(format!("rillune-taken-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("tone.wav");
+        // A second of silence, then three of a tone: where it is can be heard.
+        let data: Vec<u8> = (0..44_100 * 4).flat_map(|i: i32| [(if i < 44_100 { 0 } else { 8000 - (i % 100) as i16 * 160 }).to_le_bytes(); 2].concat()).collect();
+        let mut file = Vec::from(*b"RIFF");
+        file.extend((36 + data.len() as u32).to_le_bytes());
+        file.extend(*b"WAVEfmt ");
+        for v in [16u32, 0x0002_0001, 44_100, 176_400, 0x0010_0004] {
+            file.extend(v.to_le_bytes());
+        }
+        file.extend(*b"data");
+        file.extend((data.len() as u32).to_le_bytes());
+        file.extend(data);
+        std::fs::write(&path, file).unwrap();
+        let track = Track { id: "t".into(), source: "Local".into(), location: path.to_string_lossy().into(), duration: 4., ..Track::default() };
+        let queue = Queue { tracks: vec![track], current: Some(0), ..Queue::default() };
+        let settings = Settings { volume: 1., crossfade: 0., ..Settings::default() };
+        let mut owner = Owner::new(settings, Arc::new(queue), dir.join("cache"), Arc::new(Mutex::new(Levels::default())));
+        let (mixer, mut out) = rodio::mixer::mixer(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap());
+        owner.output = Some(Output::There(mixer));
+        owner.command(Command::Play);
+        owner.command(Command::Seek(2.));
+        let taken: Vec<f32> = out.by_ref().take(44_100 / 5 * 2).collect();
+        let at = owner.source_position();
+        let _ = std::fs::remove_dir_all(&dir);
+        assert!((at - 2.2).abs() < 0.05, "{at}");
+        assert!(taken[4_410..].iter().any(|s| s.abs() > 0.1), "it is still in the silence at the start");
+    }
+    #[test]
+    fn play_goes_on_from_where_it_was_on_an_output_that_does_not_run() {
+        let (loaded, playing, at) = still(|o| {
+            Arc::make_mut(&mut o.state.queue).position = 1.5;
+            o.command(Command::Play);
+        });
+        assert!(loaded && playing);
+        assert!((at - 1.5).abs() < 0.05, "{at}");
     }
 }
 

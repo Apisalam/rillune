@@ -41,6 +41,9 @@ pub(crate) struct Home {
     /// The service's own shelves, and when they were asked for.
     shelves: Vec<Shelf>,
     asked: Option<Instant>,
+    /// The listener's own TIDAL, when signed in, and when it was asked for.
+    tidal: Vec<Shelf>,
+    tidal_asked: Option<Instant>,
     /// What is played from: a list, and the songs in it.
     from: Option<(String, String, Vec<String>)>,
     /// Pages of the service that were opened lately.
@@ -51,7 +54,7 @@ pub(crate) struct Home {
 }
 impl Home {
     pub(crate) fn new(data: &std::path::Path) -> Self {
-        Self { kept: Kept::load(data), making: false, tried: None, shelves: Vec::new(), asked: None, from: None, pages: Vec::new(), failed: HashMap::new(), art: HashMap::new(), noted: 0 }
+        Self { kept: Kept::load(data), making: false, tried: None, shelves: Vec::new(), asked: None, tidal: Vec::new(), tidal_asked: None, from: None, pages: Vec::new(), failed: HashMap::new(), art: HashMap::new(), noted: 0 }
     }
     pub(crate) fn page(&self, id: &str) -> Option<&source::Page> {
         self.pages.iter().find(|(i, _)| i == id).map(|(_, p)| p)
@@ -94,9 +97,27 @@ pub(crate) fn step(app: &mut App) {
                 made.not_songs.clone_from(&app.home.kept.not_songs);
                 made.not_artists.clone_from(&app.home.kept.not_artists);
                 made.picked.clone_from(&app.home.kept.picked);
+                made.followed.clone_from(&app.home.kept.followed);
                 made.save(&data);
                 app.home.kept = made;
                 app.home.forget_art();
+                if app.view.page == Page::Home {
+                    load(ui, app);
+                }
+            })
+        });
+    }
+    if online && rillune_core::source::tidal::signed_in() && app.home.tidal_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
+        app.home.tidal_asked = Some(Instant::now());
+        app.prefs.away(|| {
+            let shelves = rillune_core::source::tidal::fresh(&rillune_core::store::data_dir()).map(|a| rillune_core::source::tidal::yours(&a)).unwrap_or_default();
+            Box::new(move |ui, app| {
+                if shelves.is_empty() {
+                    app.home.tidal_asked = Instant::now().checked_sub(Duration::from_secs(3600 - 600));
+                }
+                app.home.tidal = shelves;
+                // What TIDAL gives is known now: the pill and the picker say it.
+                crate::prefs::sources(ui, app);
                 if app.view.page == Page::Home {
                     load(ui, app);
                 }
@@ -123,6 +144,11 @@ pub(crate) fn step(app: &mut App) {
             })
         });
     }
+}
+
+/// The service's shelves as Home shows them: the listener's own TIDAL first.
+fn service(app: &App) -> Vec<Shelf> {
+    app.home.tidal.iter().chain(app.home.shelves.iter()).cloned().collect()
 }
 
 /// The songs behind something that can be opened or played.
@@ -378,6 +404,20 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
             shelves.push(HomeShelf { key: shared(key), title: shared(title), note: shared(note), tiles: tiles(list) });
         }
     };
+    if rillune_core::dj::ON && wants("dj") && filter != 2 {
+        // Your DJ: sets out of the mixes and the history, with a few spoken lines between songs.
+        let heard = app.store.listening(3000).unwrap_or_default();
+        app.dj_sets = rillune_core::dj::sets(&app.home.kept, &heard, rillune_core::integrations::unix_now());
+        let sets = app.dj_sets.clone();
+        let list: Vec<Tile> = sets
+            .iter()
+            .map(|s| {
+                let cover = mix_art(app, &s.key, covers::CARD);
+                Tile { title: shared(&s.title), subtitle: shared(&s.note), has_cover: true, cover, kind: shared("dj"), key: shared(&s.key), ..Tile::default() }
+            })
+            .collect();
+        add("dj", "Your DJ", "Spoken in this computer's own voice", list);
+    }
     if wants("today") {
         let mixes: Vec<Mix> = app.home.kept.shown(local()).into_iter().cloned().collect();
         for m in &mixes {
@@ -396,10 +436,12 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
                 .map(|r| {
                     let t = card_track(&r.id, &r.thumbnail);
                     app.want_art([&t]);
-                    tile(app, &r.title, &r.artist, app.cover_of(&t).as_deref(), "remote", &r.id)
+                    let by = if r.opened { r.artist.clone() } else { format!("New · {}", r.artist) };
+                    tile(app, &r.title, &by, app.cover_of(&t).as_deref(), "remote", &r.id)
                 })
                 .collect();
-            add("out", "New from your artists", "", list);
+            let followed = out.iter().any(|r| r.followed);
+            add("out", if followed { "New from who you follow" } else { "New from your artists" }, "", list);
         }
         if wants("artists") {
             let mut artists = app.store.groups("Artist", 0, 20_000).unwrap_or_default();
@@ -416,7 +458,7 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
             add("artists", "Your artists", "Show all", list);
         }
         if wants("service") {
-            for (i, s) in app.home.shelves.clone().iter().enumerate() {
+            for (i, s) in service(app).iter().enumerate() {
                 let list = s
                     .cards
                     .iter()
@@ -428,16 +470,22 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
                         tile(app, &c.title, &c.subtitle, app.cover_of(&t).as_deref(), kind, &key)
                     })
                     .collect();
-                add(&format!("service-{i}"), &s.title, "", list);
+                let key = if i < app.home.tidal.len() { "tidal".into() } else { format!("service-{i}") };
+                add(&key, &s.title, "", list);
             }
         }
     }
+    // The listener's own TIDAL comes right after the mixes of the day.
+    let mine: Vec<HomeShelf> = shelves.iter().filter(|s| s.key == "tidal").cloned().collect();
+    shelves.retain(|s| s.key != "tidal");
+    let at = shelves.iter().position(|s| s.key == "today").map_or(0, |p| p + 1);
+    shelves.splice(at..at, mine);
     let lists = ui.global::<Lists>();
     lists.set_greeting(shared(crate::greeting()));
     lists.set_jump(tiles(back));
     lists.set_shelves(ModelRc::new(VecModel::from(shelves)));
     lists.set_offline(app.settings.offline);
-    lists.set_home_empty(app.slim.back_in.is_empty() && app.home.kept.mixes.is_empty() && app.home.shelves.is_empty());
+    lists.set_home_empty(app.slim.back_in.is_empty() && app.home.kept.mixes.is_empty() && app.home.shelves.is_empty() && app.home.tidal.is_empty());
     lists.set_home_making(app.home.making);
 }
 
@@ -485,7 +533,11 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
         if failed.is_none() {
             let id = key.to_owned();
             app.prefs.away(move || {
-                let page = ytm::page(&id, &Ticket::detached());
+                let page = if id.starts_with("tidal:") {
+                    rillune_core::source::tidal::fresh(&rillune_core::store::data_dir()).and_then(|a| rillune_core::source::tidal::page(&a, &id))
+                } else {
+                    ytm::page(&id, &Ticket::detached())
+                };
                 Box::new(move |ui, app| {
                     match page {
                         Ok(p) => {
@@ -508,7 +560,13 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
         return true;
     };
     picture(ui, app, key, &p);
-    lists.set_header_kind(shared(p.kind.label()));
+    let tidal = key.starts_with("tidal:");
+    lists.set_header_kind(shared(match p.kind {
+        _ if !tidal => p.kind.label(),
+        _ if key == "tidal:favourites" || key == "tidal:collection" => "TIDAL",
+        Kind::Album => "TIDAL album",
+        _ => "TIDAL playlist",
+    }));
     lists.set_header_title(shared(&p.title));
     let record = matches!(p.kind, Kind::Album | Kind::Single);
     lists.set_header_artist(shared(if record { &p.subtitle } else { "" }));
@@ -554,8 +612,9 @@ pub(crate) fn open(ui: &AppWindow, app: &mut App, kind: &str, key: &str) -> bool
         "mix" | "remote" => go(ui, app, View { page: Page::Collection, collection: Some((kind.to_owned(), key.to_owned())) }),
         "service" => {
             let at = key.split_once(':').and_then(|(i, j)| Some((i.parse::<usize>().ok()?, j.parse::<usize>().ok()?)));
-            let songs: Vec<Track> = at.and_then(|(i, _)| app.home.shelves.get(i)).map(|s| s.cards.iter().filter_map(|c| c.track.clone()).collect()).unwrap_or_default();
-            let wanted = at.and_then(|(i, j)| app.home.shelves.get(i)?.cards.get(j)?.track.clone());
+            let shelves = service(app);
+            let songs: Vec<Track> = at.and_then(|(i, _)| shelves.get(i)).map(|s| s.cards.iter().filter_map(|c| c.track.clone()).collect()).unwrap_or_default();
+            let wanted = at.and_then(|(i, j)| shelves.get(i)?.cards.get(j)?.track.clone());
             if let Some(t) = wanted {
                 let first = songs.iter().position(|x| x.id == t.id).unwrap_or(0);
                 start(app, "", "", songs, first);

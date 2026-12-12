@@ -11,7 +11,7 @@ use rillune_core::{
     library, lyrics, mixes,
     model::{self, Queue, Settings, Track},
     provider::{self, Tools},
-    recommend,
+    recommend, remote,
     source::{self, Filter, archive, soundcloud, subsonic, ytm},
     stats,
     store::Store,
@@ -37,6 +37,12 @@ pub(crate) struct Inner {
     fm: Mutex<Fm>,
     /// The day's playlists, and who is making them.
     pub(crate) mixes: Mutex<mixes::Kept>,
+    /// A computer this phone steers, and what it last said.
+    steer: Mutex<Option<(rillune_core::remote::Link, rillune_core::remote::Now, String)>>,
+    /// The DJ's set that plays, and the last line it said (with a count, so each is said once).
+    dj: Mutex<(rillune_core::dj::Playing, u64, String)>,
+    /// A TIDAL sign-in waiting for TIDAL's page to send the listener back.
+    tidal: Mutex<Option<rillune_core::source::tidal::Pkce>>,
     pub(crate) more: More,
     making: Mutex<()>,
     /// How far the update's download is: bytes so far, and in all.
@@ -133,6 +139,11 @@ impl Inner {
             .collect()
     }
     fn state(&self) -> Value {
+        // Taken once: one lock may not be held twice in one breath.
+        let (dj_said, dj_line) = {
+            let dj = hold(&self.dj);
+            (dj.1, dj.2.clone())
+        };
         let st = self.engine.state();
         let q = &st.queue;
         let current = q.current().cloned().map(|mut t| {
@@ -164,6 +175,8 @@ impl Inner {
             "under_way": self.under_way(),
             "continued": q.continued,
             "sleep_left": sleep.remaining(Instant::now()).map(|d| d.as_secs()),
+            "dj_said": dj_said,
+            "dj_line": dj_line,
             "sleep_whole": sleep.minutes().map(|m| m * 60),
             "sleep": if sleep.is_set() { sleep.label(Instant::now()) } else { String::new() },
         })
@@ -217,6 +230,9 @@ impl Player {
             fm: Mutex::new(Fm { user: lastfm::saved_session(&dir).map(|s| s.name), ..Fm::default() }),
             fetched: Mutex::default(),
             mixes: Mutex::new(mixes::Kept::load(&dir)),
+            steer: Mutex::new(None),
+            dj: Mutex::new(Default::default()),
+            tidal: Mutex::new(None),
             making: Mutex::default(),
             data: dir,
             version: Mutex::new(1),
@@ -412,6 +428,10 @@ impl Player {
                     s if s == archive::SOURCE => archive::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
                     s if s == subsonic::SOURCE => subsonic::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
                     s if s == soundcloud::SOURCE => soundcloud::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
+                    s if s == rillune_core::source::tidal::SOURCE => {
+                        let account = rillune_core::source::tidal::fresh(&p.data)?;
+                        rillune_core::source::tidal::search(&account, query).map(|t| json!({"tracks": p.known(t), "cards": []}))
+                    }
                     "Local" => Ok(json!({"tracks": hold(&p.store).page(query, "", "Title", 0, 60)?, "cards": []})),
                     _ => {
                         let filter = Filter::from_chip(text(v, "chip"));
@@ -434,7 +454,16 @@ impl Player {
                 for s in &mut shelves {
                     s.cards.truncate(14);
                 }
-                Ok(json!(shelves))
+                let mut all = json!(shelves);
+                // The listener's own TIDAL, first: one row, its cards marked as TIDAL's.
+                if !offline && rillune_core::source::tidal::signed_in() {
+                    use rillune_core::source::tidal;
+                    let mine = tidal::fresh(&p.data).map(|a| tidal::yours(&a)).unwrap_or_default();
+                    let mut list: Vec<Value> = mine.iter().map(|s| json!(s)).collect();
+                    list.extend(all.as_array().cloned().unwrap_or_default());
+                    all = json!(list);
+                }
+                Ok(all)
             }
             // The playlists made for today, made if they are not yet. `offset` is how far
             // the phone's clock is from UTC, in seconds.
@@ -462,6 +491,7 @@ impl Player {
                         // What was refused or picked while they were made stays so.
                         made.not_songs.clone_from(&now.not_songs);
                         made.not_artists.clone_from(&now.not_artists);
+                        made.followed.clone_from(&now.followed);
                         if made.picked != now.picked {
                             made.picked.clone_from(&now.picked);
                             made.day = 0;
@@ -479,12 +509,123 @@ impl Player {
                 ))
             }
             "page" => match text(v, "id") {
+                id if id.starts_with("tidal:") => rillune_core::source::tidal::fresh(&p.data).and_then(|a| rillune_core::source::tidal::page(&a, id)),
                 id => ytm::page(id, &ticket),
             }
             .map(|mut page| {
                 page.tracks = p.known(std::mem::take(&mut page.tracks));
-                json!(page)
+                let mut kept = hold(&p.mixes);
+                // A new record that is opened is no longer new.
+                if kept.out.iter().any(|r| r.id == page.id && !r.opened) {
+                    kept.opened(&page.id);
+                    kept.save(&p.data);
+                }
+                let following = kept.follows(&page.id, "");
+                let mut j = json!(page);
+                j["following"] = json!(following);
+                j
             }),
+            // Follow an artist, or stop: by the service's id, or by name for one of the phone's own.
+            "follow" => {
+                let (id, name) = (text(v, "id").to_owned(), text(v, "name").to_owned());
+                let mut kept = hold(&p.mixes);
+                let on = v["on"].as_bool().unwrap_or_else(|| !kept.follows(&id, &name));
+                let artist = mixes::Followed { id, name, thumbnail: text(v, "thumbnail").to_owned(), since: rillune_core::integrations::unix_now() };
+                kept.follow(artist, on);
+                kept.save(&p.data);
+                Ok(json!(on))
+            }
+            "following" => Ok(json!(hold(&p.mixes).follows(text(v, "id"), text(v, "name")))),
+            // ---- the DJ
+            // The DJ is off everywhere until its voice is good enough.
+            "dj_sets" if !rillune_core::dj::ON => Ok(json!([])),
+            "dj_sets" => {
+                let kept = hold(&p.mixes).clone();
+                let heard = hold(&p.store).listening(3000).unwrap_or_default();
+                Ok(json!(rillune_core::dj::sets(&kept, &heard, rillune_core::integrations::unix_now())
+                    .into_iter()
+                    .map(|s| json!({"key": s.key, "title": s.title, "note": s.note, "tracks": p.known(s.tracks.clone())}))
+                    .collect::<Vec<_>>()))
+            }
+            "dj_play" => {
+                let kept = hold(&p.mixes).clone();
+                let heard = hold(&p.store).listening(3000).unwrap_or_default();
+                let set = rillune_core::dj::sets(&kept, &heard, rillune_core::integrations::unix_now()).into_iter().find(|s| s.key == text(v, "key")).context("That set is not there any more.")?;
+                let _ = hold(&p.store).ingest_all(&set.tracks);
+                p.engine.send(Command::Choose(set.tracks.clone(), 0))?;
+                hold(&p.dj).0.start(set);
+                Ok(json!(true))
+            }
+            // ---- steering a computer
+            "computers" => {
+                let found = remote::find(Duration::from_millis(number(v, "wait").clamp(500., 4000.) as u64));
+                let known = Computers::load(&p.data);
+                Ok(json!({"found": found, "known": known.list}))
+            }
+            "steer_open" => {
+                let (address, port, name) = (text(v, "address").to_owned(), number(v, "port") as u16, text(v, "name").to_owned());
+                let known = Computers::load(&p.data);
+                let token = known.list.iter().find(|c| c.address == address || (!name.is_empty() && c.name == name)).map(|c| c.token.clone()).unwrap_or_default();
+                let link = remote::Link::open(&address, port, text(v, "phone"), &token)?;
+                let first = link.heard.recv_timeout(Duration::from_secs(5)).map_err(|_| anyhow::anyhow!("The computer did not answer."))?;
+                let state = match first {
+                    remote::Heard::Welcome => "steering",
+                    remote::Heard::WantsCode => "code",
+                    remote::Heard::Refused(why) => bail!(why),
+                    _ => bail!("The computer answered something else."),
+                };
+                *hold(&p.steer) = Some((link, remote::Now::default(), format!("{address}:{port}:{name}")));
+                Ok(json!(state))
+            }
+            "steer_code" => {
+                let guard = hold(&p.steer);
+                let (link, _, place) = guard.as_ref().context("No computer is waiting for a code.")?;
+                link.code(text(v, "code"))?;
+                let until = Instant::now() + Duration::from_secs(5);
+                while Instant::now() < until {
+                    match link.heard.recv_timeout(Duration::from_millis(300)) {
+                        Ok(remote::Heard::Token(token)) => {
+                            let mut parts = place.splitn(3, ':');
+                            let (address, port, name) = (parts.next().unwrap_or_default().to_owned(), parts.next().unwrap_or_default().parse().unwrap_or(0), parts.next().unwrap_or_default().to_owned());
+                            let mut known = Computers::load(&p.data);
+                            known.list.retain(|c| c.address != address);
+                            known.list.insert(0, Computer { name, address, port, token });
+                            known.save(&p.data);
+                            return Ok(json!("steering"));
+                        }
+                        Ok(remote::Heard::Wrong { left }) => return Ok(json!({"wrong": left})),
+                        Ok(remote::Heard::Refused(why)) => bail!(why),
+                        _ => {}
+                    }
+                }
+                bail!("The computer did not answer.")
+            }
+            "steer_now" => {
+                let mut guard = hold(&p.steer);
+                let Some((link, now, _)) = guard.as_mut() else { return Ok(Value::Null) };
+                let mut gone = false;
+                for h in link.heard.try_iter() {
+                    match h {
+                        remote::Heard::Now(n) => *now = *n,
+                        remote::Heard::Gone => gone = true,
+                        _ => {}
+                    }
+                }
+                if gone {
+                    *guard = None;
+                    return Ok(json!({"gone": true}));
+                }
+                Ok(json!(now))
+            }
+            "steer_do" => {
+                let ask: remote::Ask = serde_json::from_value(v["ask"].clone())?;
+                hold(&p.steer).as_ref().context("No computer is being steered.")?.0.ask(&ask)?;
+                Ok(json!(true))
+            }
+            "steer_close" => {
+                *hold(&p.steer) = None;
+                Ok(json!(true))
+            }
             "radio" => {
                 let t: Track = serde_json::from_value(v["track"].clone())?;
                 let id = ytm::parse_video(&t.id).context("There is no radio for that song.")?;
@@ -529,12 +670,36 @@ impl Player {
                 subsonic::sign_out();
                 Ok(json!(true))
             }
+            // TIDAL, on its own page in the browser; the page sends the listener back to the app.
+            "tidal" => {
+                use rillune_core::source::tidal;
+                let client = tidal::client_id(&hold(&p.settings).tidal_client).ok_or_else(|| anyhow::anyhow!("This build has no TIDAL client ID. Put yours in the settings."))?;
+                let pkce = tidal::Pkce::new();
+                let url = tidal::sign_in_url(&client, tidal::PHONE_REDIRECT, &pkce);
+                *hold(&p.tidal) = Some(pkce);
+                Ok(json!(url))
+            }
+            "tidal_finish" => {
+                use rillune_core::source::tidal;
+                let (code, state) = tidal::returned(text(v, "link")).ok_or_else(|| anyhow::anyhow!("TIDAL did not sign you in."))?;
+                let pkce = hold(&p.tidal).take().filter(|k| k.state == state).ok_or_else(|| anyhow::anyhow!("This answer was not for this sign-in. Try again."))?;
+                let client = tidal::client_id(&hold(&p.settings).tidal_client).unwrap_or_default();
+                let account = tidal::finish_sign_in(&client, tidal::PHONE_REDIRECT, &code, &pkce)?;
+                account.save(&p.data)?;
+                Ok(json!(true))
+            }
+            "tidal_out" => {
+                rillune_core::source::tidal::Account::forget(&p.data);
+                Ok(json!(true))
+            }
             "accounts" => {
                 p.hear_lastfm();
                 let fm = hold(&p.fm);
                 let settings = hold(&p.settings);
                 Ok(json!({
                     "server": subsonic::account().map(|a| json!({"server": a.server, "user": a.user})),
+                    "tidal": {"offered": rillune_core::source::tidal::OFFERED, "in": rillune_core::source::tidal::signed_in(), "ready": rillune_core::source::tidal::client_id(&settings.tidal_client).is_some(),
+                        "about": rillune_core::source::tidal::ABOUT, "previews": rillune_core::source::tidal::previews_only()},
                     "lastfm": {"user": fm.user, "note": fm.note, "link": fm.link,
                         "ready": !settings.lastfm_key.is_empty() && !settings.lastfm_secret.is_empty()},
                 }))
@@ -752,6 +917,22 @@ fn keep(p: &Inner) {
             if let Some(add) = add {
                 let _ = p.engine.send(Command::Continue(add));
             }
+            // The DJ: a new line when its song begins, said by the app in the phone's voice
+            // over the music turned down; the music back up after it.
+            {
+                let mut dj = hold(&p.dj);
+                if let Some(line) = dj.0.due(&st.queue) {
+                    dj.1 += 1;
+                    dj.2 = line.clone();
+                    dj.0.low_until = Some(Instant::now() + Duration::from_secs_f32(rillune_core::dj::seconds(&line) + 1.));
+                    let _ = p.engine.send(Command::Volume(settings.volume * 0.35));
+                    p.raise();
+                }
+                if dj.0.low_until.is_some_and(|t| Instant::now() >= t) {
+                    dj.0.low_until = None;
+                    let _ = p.engine.send(Command::Volume(settings.volume));
+                }
+            }
             let step = {
                 let mut sleep = hold(&p.sleep);
                 sleep.is_last(st.queue.current.is_none_or(|i| i + 1 >= st.queue.tracks.len()));
@@ -787,6 +968,41 @@ fn keep(p: &Inner) {
 mod tests {
     use serde_json::json;
 
+    /// A song of the phone's own plays through the phone's engine. Needs a sound device;
+    /// `RILLUNE_MUTE=1 cargo test -p rillune-mobile -- --ignored a_song_of_its_own`.
+    #[test]
+    #[ignore = "needs a sound device"]
+    fn a_song_of_its_own_plays() {
+        let dir = std::env::temp_dir().join(format!("rillune-mobile-play-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let wav = dir.join("tone.wav");
+        let data: Vec<u8> = (0..44_100 * 8).flat_map(|i| { let v = ((i as f32 * 440. * 6.2832 / 44_100.).sin() * 6000.) as i16; [v.to_le_bytes(), v.to_le_bytes()].concat() }).collect();
+        let mut file = Vec::from(*b"RIFF");
+        file.extend((36 + data.len() as u32).to_le_bytes());
+        file.extend(*b"WAVEfmt ");
+        for v in [16u32, 0x0002_0001, 44_100, 176_400, 0x0010_0004] { file.extend(v.to_le_bytes()); }
+        file.extend(*b"data");
+        file.extend((data.len() as u32).to_le_bytes());
+        file.extend(data);
+        std::fs::write(&wav, file).unwrap();
+        let call = |v: serde_json::Value| crate::call(&v.to_string());
+        assert_eq!(crate::start(dir.join("data").to_str().unwrap())["ok"], true);
+        let song = json!({"id": wav.to_string_lossy(), "title": "Tone", "artist": "Test", "source": "Local", "location": wav.to_string_lossy(), "duration": 8.0});
+        assert_eq!(call(json!({"do": "play", "tracks": [song], "index": 0}))["ok"], true);
+        let began = std::time::Instant::now();
+        let mut last = json!(null);
+        while began.elapsed().as_secs() < 10 {
+            std::thread::sleep(std::time::Duration::from_millis(200));
+            last = call(json!({"do": "state"}))["ok"].clone();
+            if last["playing"] == true && last["position"].as_f64().unwrap_or(0.) > 1. {
+                println!("playing after {:?}: {}", began.elapsed(), last["position"]);
+                return;
+            }
+        }
+        panic!("it did not play: {last}");
+    }
+
     #[test]
     fn the_bridge_answers_every_kind_of_request() {
         let dir = std::env::temp_dir().join(format!("rillune-mobile-{}", std::process::id()));
@@ -805,6 +1021,10 @@ mod tests {
         let length = || call(json!({"do": "queue"}))["ok"].as_array().unwrap().len();
         let until = |n: usize| (0..100).any(|_| { std::thread::sleep(std::time::Duration::from_millis(20)); length() == n });
         assert!(until(3));
+        // What the app reads many times a second answers every time: it once waited on itself.
+        for _ in 0..3 {
+            assert!(call(json!({"do": "state"}))["ok"].is_object());
+        }
         assert_eq!(call(json!({"do": "like", "track": song("a", "A")}))["ok"], true);
         assert_eq!(call(json!({"do": "queue"}))["ok"][0]["liked"], true, "a heart shows wherever the song does");
         assert_eq!(call(json!({"do": "groups", "kind": "Artist"}))["ok"], json!([{"name": "A", "thumbnail": "", "count": 1}]));
@@ -848,5 +1068,31 @@ mod tests {
         let (from, state) = waiting.join().unwrap();
         assert!(from.elapsed() < std::time::Duration::from_millis(3000), "a change wakes whoever waits");
         assert!(state["version"].as_u64().unwrap() > version);
+    }
+}
+
+/// The computers this phone has paired with, and the token each gave it.
+#[derive(Default, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Computers {
+    list: Vec<Computer>,
+}
+#[derive(Default, Clone, serde::Serialize, serde::Deserialize)]
+#[serde(default)]
+struct Computer {
+    name: String,
+    address: String,
+    port: u16,
+    #[serde(skip_serializing_if = "String::is_empty")]
+    token: String,
+}
+impl Computers {
+    fn load(data: &std::path::Path) -> Self {
+        std::fs::read(data.join("computers.json")).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default()
+    }
+    fn save(&self, data: &std::path::Path) {
+        if let Ok(b) = serde_json::to_vec(self) {
+            let _ = std::fs::write(data.join("computers.json"), b);
+        }
     }
 }
