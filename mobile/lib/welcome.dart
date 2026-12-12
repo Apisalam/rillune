@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:io' show Platform;
 import 'dart:math' as math;
 
 import 'package:material_ui/material_ui.dart';
@@ -363,10 +364,11 @@ Future<void> whatIsNew(BuildContext context) => sheet<void>(context, (c) {
         child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 14, children: [
           const Center(child: Moon(168, .92)),
           Column(children: [Text('Rillune $version', style: t.t2), Text('What is new', style: t.h1)]),
-          item('search', 'SoundCloud in every search', 'Beside YouTube Music.'),
-          item('play-solid', 'Buttons that answer', 'Lock screen, headphones and cars.'),
-          item('stats', 'Time that was really heard', 'In your stats, from now on.'),
-          item('next', 'Nothing gets stuck', 'What is blocked where you are is passed over.'),
+          if (App.it.phone['tidal_offered'] == true) item('tidal', 'TIDAL, with your subscription', 'Its artists, albums and playlists, and the whole song in TIDAL\'s app.'),
+          item('artist', 'Follow the artists you love', 'Their new songs first on Home.'),
+          item('computer', 'Steer your computer', 'Play, skip and pick songs on it from here.'),
+          if (Platform.isIOS) item('sync', 'Updates from the app', 'AltStore or SideStore puts the new version in place.'),
+          item('equalizer', 'What you hear, said plainly', 'Where each song comes from, and its quality.'),
           const SizedBox(height: 2),
           Big('Start listening', () => Navigator.pop(c), on: true, height: 56),
         ]),

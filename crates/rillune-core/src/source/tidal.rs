@@ -307,7 +307,11 @@ fn ids(r: &Value) -> Vec<String> {
 /// The picture of an album or a playlist, the one nearest 640 pixels: sharp in a panel,
 /// not more than it needs.
 fn artwork(included: &[Value], item: &Value) -> String {
-    ids(&item["relationships"]["coverArt"])
+    picture(included, item, "coverArt")
+}
+/// The picture an item has under a relationship (`coverArt`, or `profileArt` for an artist).
+fn picture(included: &[Value], item: &Value, relation: &str) -> String {
+    ids(&item["relationships"][relation])
         .first()
         .and_then(|a| included.iter().find(|i| i["type"] == "artworks" && i["id"] == a.as_str()))
         .and_then(|art| {
@@ -344,7 +348,9 @@ pub fn tracks_of(v: &Value) -> Vec<Track> {
                 title: a["title"].as_str().unwrap_or_default().to_owned(),
                 artist: artists_of(&included, t),
                 album: album.as_ref().and_then(|x| x["attributes"]["title"].as_str()).unwrap_or_default().to_owned(),
-                album_id: album.as_ref().and_then(|x| x["id"].as_str()).unwrap_or_default().to_owned(),
+                // Pages of TIDAL's own, so that the record and the artist open on TIDAL.
+                album_id: album.as_ref().and_then(|x| x["id"].as_str()).map(|x| format!("tidal:album:{x}")).unwrap_or_default(),
+                artist_id: ids(&t["relationships"]["artists"]).first().map(|x| format!("tidal:artist:{x}")).unwrap_or_default(),
                 duration: seconds(a["duration"].as_str().unwrap_or_default()),
                 isrc: a["isrc"].as_str().unwrap_or_default().to_owned(),
                 explicit: a["explicit"].as_bool().unwrap_or(false),
@@ -394,24 +400,70 @@ const SONGS: &str = "items,items.artists,items.albums,items.albums.coverArt";
 fn listed(account: &Account, path: &str, include: &str, kind: crate::source::Kind, kind_name: &str) -> Vec<crate::source::Card> {
     let Ok(v) = get(account, path, &[("include", include)]) else { return Vec::new() };
     let included = v["included"].as_array().cloned().unwrap_or_default();
-    ids(&v)
+    cards(&included, &ids(&v), kind, kind_name)
+}
+
+/// Cards of TIDAL's albums, playlists or artists, in the order given, each once: a record
+/// TIDAL has in several versions under one title is shown once, the first.
+fn cards(included: &[Value], order: &[String], kind: crate::source::Kind, kind_name: &str) -> Vec<crate::source::Card> {
+    use crate::source::Kind;
+    let mut seen = std::collections::HashSet::new();
+    order
         .iter()
         .filter_map(|id| included.iter().find(|i| i["type"] == kind_name && i["id"] == id.as_str()))
         .map(|item| {
             let a = &item["attributes"];
             let id = item["id"].as_str().unwrap_or_default();
-            let by = artists_of(&included, item);
+            let by = artists_of(included, item);
+            let (thumbnail, subtitle) = match kind {
+                Kind::Artist => (picture(included, item, "profileArt"), "Artist".to_owned()),
+                Kind::Playlist => (artwork(included, item), if by.is_empty() { "Playlist".into() } else { by }),
+                _ => {
+                    let year = a["releaseDate"].as_str().and_then(|d| d.get(..4)).unwrap_or_default();
+                    let line = [by.as_str(), year].into_iter().filter(|x| !x.is_empty()).collect::<Vec<_>>().join(" · ");
+                    (artwork(included, item), line)
+                }
+            };
             crate::source::Card {
                 kind,
                 id: format!("tidal:{}:{id}", kind.label().to_lowercase()),
                 title: a["title"].as_str().or(a["name"].as_str()).unwrap_or_default().trim().to_owned(),
-                subtitle: if by.is_empty() { "Playlist".into() } else { by },
-                thumbnail: artwork(&included, item),
+                subtitle,
+                thumbnail,
                 track: None,
             }
         })
-        .filter(|c| !c.title.is_empty())
+        .filter(|c| !c.title.is_empty() && seen.insert((c.title.to_lowercase(), c.subtitle.to_lowercase())))
         .collect()
+}
+
+/// How many follow an artist on TIDAL, in words: "8,412 followers", "1.2M followers".
+fn followers(n: u64) -> String {
+    match n {
+        0 => String::new(),
+        1 => "1 follower".into(),
+        n if n >= 1_000_000 => format!("{:.1}M followers", n as f64 / 1e6).replace(".0M", "M"),
+        n if n >= 10_000 => format!("{}K followers", n / 1000),
+        n => format!("{},{:03} followers", n / 1000, n % 1000).trim_start_matches("0,").to_owned(),
+    }
+}
+
+/// The artists, records and playlists TIDAL finds for a search.
+pub fn search_cards(account: &Account, query: &str) -> Result<Vec<crate::source::Card>> {
+    use crate::source::Kind;
+    let v = get(
+        account,
+        "/searchResults",
+        &[("filter[query]", query), ("include", "artists,artists.profileArt,albums,albums.artists,albums.coverArt,playlists,playlists.coverArt")],
+    )?;
+    let included = v["included"].as_array().cloned().unwrap_or_default();
+    // The answer is one result, given as a list of one.
+    let result = if v["data"].is_array() { &v["data"][0] } else { &v["data"] };
+    let rel = |name: &str| ids(&result["relationships"][name]).into_iter().take(12).collect::<Vec<_>>();
+    let mut all = cards(&included, &rel("artists"), Kind::Artist, "artists");
+    all.extend(cards(&included, &rel("albums"), Kind::Album, "albums"));
+    all.extend(cards(&included, &rel("playlists"), Kind::Playlist, "playlists"));
+    Ok(all)
 }
 
 fn playlists(account: &Account) -> Vec<crate::source::Card> {
@@ -456,8 +508,8 @@ pub fn yours(account: &Account) -> Vec<crate::source::Shelf> {
     vec![Shelf { title: "Your collection".into(), cards, more: "tidal:collection".into() }]
 }
 
-/// A page of the listener's TIDAL, opened: `tidal:collection`, `tidal:favourites`,
-/// `tidal:playlist:<id>` or `tidal:album:<id>`.
+/// A page of TIDAL's, opened: `tidal:collection`, `tidal:favourites`, `tidal:playlist:<id>`,
+/// `tidal:album:<id>` or `tidal:artist:<id>`.
 pub fn page(account: &Account, key: &str) -> Result<crate::source::Page> {
     use crate::source::{Kind, Page};
     let mut parts = key.splitn(3, ':').skip(1);
@@ -477,6 +529,32 @@ pub fn page(account: &Account, key: &str) -> Result<crate::source::Page> {
             p.subtitle = "Your favourites, playlists and albums on TIDAL".into();
             p.tracks = tracks_in_order(&pages(account, "/userCollectionTracks/me/relationships/items", SONGS, 1000)?);
             for (title, cards) in [("Playlists", playlists(account)), ("Albums", albums(account))] {
+                if !cards.is_empty() {
+                    p.shelves.push(crate::source::Shelf { title: title.into(), cards, more: String::new() });
+                }
+            }
+        }
+        // An artist as TIDAL has them: their most played songs, their records, and who is like them.
+        "artist" => {
+            let head = get(account, &format!("/artists/{id}"), &[("include", "profileArt")])?;
+            let included = head["included"].as_array().cloned().unwrap_or_default();
+            p.kind = Kind::Artist;
+            p.title = head["data"]["attributes"]["name"].as_str().unwrap_or_default().trim().to_owned();
+            p.subtitle = followers(head["data"]["attributes"]["numberOfFollowers"].as_u64().unwrap_or(0));
+            p.thumbnail = picture(&included, &head["data"], "profileArt");
+            let songs = get(
+                account,
+                &format!("/artists/{id}/relationships/tracks"),
+                &[("collapseBy", "FINGERPRINT"), ("include", "tracks,tracks.artists,tracks.albums,tracks.albums.coverArt")],
+            )?;
+            p.tracks = tracks_in_order(&songs);
+            for (title, relation, kind, kind_name, include) in [
+                ("Albums", "albums", Kind::Album, "albums", "albums,albums.coverArt,albums.artists"),
+                ("Fans also like", "similarArtists", Kind::Artist, "artists", "similarArtists,similarArtists.profileArt"),
+            ] {
+                let Ok(v) = get(account, &format!("/artists/{id}/relationships/{relation}"), &[("include", include)]) else { continue };
+                let included = v["included"].as_array().cloned().unwrap_or_default();
+                let cards = cards(&included, &ids(&v), kind, kind_name);
                 if !cards.is_empty() {
                     p.shelves.push(crate::source::Shelf { title: title.into(), cards, more: String::new() });
                 }
@@ -747,7 +825,8 @@ pub fn signed_in() -> bool {
 }
 
 /// What Rillune says wherever TIDAL is, as TIDAL asks.
-pub const ABOUT: &str = "TIDAL is TIDAL's service, played with your own subscription. Rillune keeps no copy of it.";
+/// Said wherever TIDAL plays, as TIDAL's approval asks: its songs are its service, not a copy.
+pub const ABOUT: &str = "A TIDAL service, played with your own subscription: not a local copy. Rillune keeps none of it.";
 
 /// Whether TIDAL gave this app a song this session: once it has said it does not, the
 /// listener's songs are not sent there again and again only to come back.
@@ -757,9 +836,47 @@ pub fn plays() -> bool {
 }
 
 /// Whether a song is TIDAL's: then it is played and never kept, sent elsewhere or saved.
+/// Where a TIDAL song or page is on TIDAL itself, for its own app or site: the whole song
+/// plays there with the listener's plan while Rillune is given previews.
+pub fn web(key: &str) -> Option<String> {
+    let mut parts = key.strip_prefix("tidal:")?.splitn(2, ':');
+    let (what, id) = (parts.next()?, parts.next()?);
+    matches!(what, "album" | "playlist" | "artist" | "track").then(|| format!("https://tidal.com/browse/{what}/{id}"))
+}
+
 pub fn is_tidal(t: &Track) -> bool {
     t.source == SOURCE || t.id.starts_with("tidal:")
 }
+
+/// Which side of the line a song is on: TIDAL (true), another service (false), or the
+/// listener's own file (None), which goes with either.
+pub fn side(t: &Track) -> Option<bool> {
+    (!t.is_local()).then(|| is_tidal(t))
+}
+
+/// TIDAL's songs share a list only with the listener's own files, never with another
+/// service's songs: its approval allows a queue of TIDAL and one's own files, and its design
+/// guidelines forbid TIDAL beside similar services. The side of the song at `at` (or, for one
+/// of the listener's files, the first song of a service) stays. The list, where the song at
+/// `at` is now, and how many songs left.
+pub fn apart(mut tracks: Vec<Track>, at: usize) -> (Vec<Track>, usize, usize) {
+    let keep = tracks.get(at).and_then(side).or_else(|| tracks.iter().find_map(side));
+    let Some(keep) = keep else { return (tracks, at, 0) };
+    let (before, mut index, mut i) = (tracks.len(), at, 0);
+    tracks.retain(|t| {
+        let stays = side(t).is_none_or(|s| s == keep);
+        if !stays && i < at {
+            index -= 1;
+        }
+        i += 1;
+        stays
+    });
+    let (gone, last) = (before - tracks.len(), tracks.len().saturating_sub(1));
+    (tracks, index.min(last), gone)
+}
+
+/// Said when songs were left out of a list for it.
+pub const APART: &str = "TIDAL plays apart from other services, so their songs were left out of this queue.";
 
 #[cfg(test)]
 mod tests {
@@ -855,6 +972,28 @@ mod tests {
         }
     }
 
+    #[test]
+    #[ignore = "reaches TIDAL with the account signed in on this computer"]
+    fn live_a_search_opens_artists_and_records() {
+        let account = fresh(&crate::store::data_dir()).unwrap();
+        let found = search_cards(&account, "hozier").unwrap();
+        for k in [crate::source::Kind::Artist, crate::source::Kind::Album, crate::source::Kind::Playlist] {
+            let of: Vec<_> = found.iter().filter(|c| c.kind == k).collect();
+            println!("{}: {} ({} with pictures) {:?}", k.label(), of.len(), of.iter().filter(|c| !c.thumbnail.is_empty()).count(), of.iter().take(3).map(|c| (&c.title, &c.subtitle)).collect::<Vec<_>>());
+            assert!(!of.is_empty(), "{}", k.label());
+        }
+        let artist = found.iter().find(|c| c.kind == crate::source::Kind::Artist).unwrap();
+        let p = page(&account, &artist.id).unwrap();
+        println!("{}: {} | {} songs | {:?}", p.title, p.subtitle, p.tracks.len(), p.shelves.iter().map(|s| (&s.title, s.cards.len())).collect::<Vec<_>>());
+        assert!(!p.tracks.is_empty() && p.shelves.len() == 2 && !p.thumbnail.is_empty());
+        // A song of theirs leads on to its record and its artist, on TIDAL.
+        let song = &p.tracks[0];
+        assert!(song.album_id.starts_with("tidal:album:") && song.artist_id.starts_with("tidal:artist:"), "{song:?}");
+        let record = page(&account, &song.album_id).unwrap();
+        println!("{} -> {} ({} songs)", song.title, record.title, record.tracks.len());
+        assert!(!record.tracks.is_empty());
+    }
+
     /// A build without Rillune's client ID shows nothing of TIDAL, whatever is set or stored.
     #[test]
     fn a_build_without_the_client_id_has_no_tidal() {
@@ -864,6 +1003,57 @@ mod tests {
         } else {
             assert!(client_id("").is_some());
         }
+    }
+
+    #[test]
+    fn pages_open_on_tidal_itself() {
+        assert_eq!(web("tidal:album:12").as_deref(), Some("https://tidal.com/browse/album/12"));
+        assert_eq!(web("tidal:artist:5048458").as_deref(), Some("https://tidal.com/browse/artist/5048458"));
+        assert_eq!(web("tidal:playlist:ab-cd").as_deref(), Some("https://tidal.com/browse/playlist/ab-cd"));
+        assert_eq!(web("tidal:favourites"), None);
+        assert_eq!(web("tidal:collection"), None);
+        assert_eq!(web("MPREb_x"), None);
+    }
+
+    #[test]
+    fn tidal_shares_a_queue_with_own_files_only() {
+        let song = |id: &str, source: &str| Track { id: id.into(), source: source.into(), ..Track::default() };
+        let list = vec![song("yt1", "YouTube Music"), song("f1", "Local"), song("tidal:1", "TIDAL"), song("sc1", "SoundCloud"), song("tidal:2", "TIDAL")];
+        // Starting on a TIDAL song: other services leave, the listener's file stays.
+        let (kept, at, gone) = apart(list.clone(), 2);
+        assert_eq!(kept.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["f1", "tidal:1", "tidal:2"]);
+        assert_eq!((kept[at].id.as_str(), gone), ("tidal:1", 2));
+        // Starting on another service: TIDAL leaves.
+        let (kept, at, gone) = apart(list.clone(), 3);
+        assert_eq!(kept.iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["yt1", "f1", "sc1"]);
+        assert_eq!((kept[at].id.as_str(), gone), ("sc1", 2));
+        // On one's own file, the first service in the list decides.
+        let (kept, _, _) = apart(list, 1);
+        assert!(kept.iter().all(|t| !is_tidal(t)));
+        // Nothing to part: nothing changes.
+        let own = vec![song("f1", "Local"), song("f2", "Local")];
+        assert_eq!(apart(own, 1).2, 0);
+        // A queue keeps the playing song's side, and where it is.
+        let mut q = crate::model::Queue { tracks: vec![song("yt1", "YouTube Music"), song("tidal:1", "TIDAL"), song("f1", "Local"), song("yt2", "YouTube Music")], current: Some(1), ..Default::default() };
+        assert_eq!(q.keep_apart(), 2);
+        assert_eq!(q.current().map(|t| t.id.as_str()), Some("tidal:1"));
+    }
+
+    #[test]
+    fn it_says_what_tidal_asked_for() {
+        // TIDAL's approval: the app says that playing is a TIDAL service, not a local copy.
+        assert!(ABOUT.contains("TIDAL service") && ABOUT.contains("not a local copy"), "{ABOUT}");
+    }
+
+    #[test]
+    fn followers_are_said_in_words() {
+        assert_eq!(followers(0), "");
+        assert_eq!(followers(1), "1 follower");
+        assert_eq!(followers(412), "412 followers");
+        assert_eq!(followers(8_412), "8,412 followers");
+        assert_eq!(followers(84_120), "84K followers");
+        assert_eq!(followers(1_000_000), "1M followers");
+        assert_eq!(followers(1_240_000), "1.2M followers");
     }
 
     #[test]

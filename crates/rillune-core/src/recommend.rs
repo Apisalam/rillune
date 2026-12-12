@@ -586,7 +586,10 @@ impl Refill {
                 Ok(list) => {
                     self.waiting = None;
                     let have: HashSet<&str> = st.queue.tracks.iter().map(|t| t.id.as_str()).collect();
-                    let add: Vec<Track> = list.into_iter().filter(|t| !have.contains(t.id.as_str())).take(20).collect();
+                    // After a TIDAL song nothing from another service, and the other way round.
+                    let here = st.queue.current().and_then(crate::source::tidal::side);
+                    let fits = |t: &Track| here.is_none_or(|h| crate::source::tidal::side(t).is_none_or(|s| s == h));
+                    let add: Vec<Track> = list.into_iter().filter(|t| !have.contains(t.id.as_str()) && fits(t)).take(20).collect();
                     if add.is_empty() {
                         // Nothing came: ask again soon, then less often.
                         self.misses += 1;

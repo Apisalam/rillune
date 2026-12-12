@@ -279,19 +279,20 @@ class _SearchState extends State<SearchScreen> {
         one(head('SoundCloud', 'SoundCloud')),
         SliverList.list(children: [for (final (i, s) in cloud.take(4).indexed) SongRow(s, onTap: () => playHere(cloud, i))]),
       ],
-      if (all) ...[
+      // TIDAL's artists, records and playlists stand in rows as in everything, without "Show all".
+      if (all || filter == 'TIDAL') ...[
         if (artists.isNotEmpty)
-          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Artists', width: 112, onMore: () => setState(() {
+          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Artists', width: 112, onMore: !all ? null : () => setState(() {
                 filter = 'Artists';
                 run();
               }), [for (final c in artists) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 112, round: true, icon: 'artist'), () => openCardHere(c), width: 112, middle: true)]))),
         if (albums.isNotEmpty)
-          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Albums', onMore: () => setState(() {
+          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Albums', onMore: !all ? null : () => setState(() {
                 filter = 'Albums';
                 run();
               }), [for (final c in albums) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 146, radius: 20, icon: 'albums'), () => openCardHere(c))]))),
         if (playlists.isNotEmpty)
-          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Playlists', onMore: () => setState(() {
+          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Playlists', onMore: !all ? null : () => setState(() {
                 filter = 'Playlists';
                 run();
               }), [for (final c in playlists) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 146, radius: 20, icon: 'playlists'), () => openCardHere(c))]))),

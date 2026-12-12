@@ -104,13 +104,28 @@ pub(crate) fn everything(ui: &AppWindow, app: &mut App, name: &str) {
 
 /// Look for what is not a song, once the songs of a search are there.
 pub(crate) fn search(ui: &AppWindow, app: &mut App, query: &str) {
-    if app.found.query == query || app.settings.offline || app.searched() != provider::MUSIC {
+    let tidal = app.searched() == rillune_core::source::tidal::SOURCE;
+    if app.found.query == query || app.settings.offline || (app.searched() != provider::MUSIC && !tidal) {
         return;
     }
     app.found.query = query.to_owned();
     app.found.asked += 1;
     let (asked, query) = (app.found.asked, query.to_owned());
     let _ = ui;
+    if tidal {
+        app.prefs.away(move || {
+            let cards = rillune_core::source::tidal::fresh(&rillune_core::store::data_dir())
+                .and_then(|a| rillune_core::source::tidal::search_cards(&a, &query))
+                .unwrap_or_default();
+            Box::new(move |ui, app| {
+                if app.found.asked == asked {
+                    app.found.cards = cards;
+                    refresh(ui, app);
+                }
+            })
+        });
+        return;
+    }
     app.prefs.away(move || {
         let ticket = Ticket::detached();
         let mut cards: Vec<Card> = Vec::new();

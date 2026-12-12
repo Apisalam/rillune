@@ -747,7 +747,7 @@ pub(crate) fn sources(ui: &AppWindow, app: &App) {
     let previews = searched == tidal && source::tidal::previews_only();
     picker.set_badge(shared(if previews { "Preview" } else { named(chosen).2 }));
     picker.set_about(shared(match () {
-        _ if previews => "TIDAL gives Rillune's app 30-second previews for now, whatever your plan. Whole songs play here as soon as TIDAL opens them to Rillune. TIDAL is TIDAL's service; Rillune keeps no copy of it.",
+        _ if previews => "TIDAL gives Rillune's app 30-second previews for now, whatever your plan. Whole songs play here as soon as TIDAL opens them to Rillune. A TIDAL service, not a local copy: Rillune keeps none of it.",
         _ if searched == tidal => source::tidal::ABOUT,
         _ => "",
     }));

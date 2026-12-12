@@ -373,6 +373,9 @@ impl Inner {
                 "phone" => {
                     let mut p = serde_json::to_value(&*hold(&self.more.phone))?;
                     p["back_in"] = Value::Null;
+                    // Said on every TIDAL page, in the core's words.
+                    p["tidal_about"] = rillune_core::source::tidal::ABOUT.into();
+                    p["tidal_offered"] = rillune_core::source::tidal::OFFERED.into();
                     Ok(p)
                 }
                 "phone_set" => {
@@ -835,9 +838,15 @@ impl Inner {
         }
         // The listener's own TIDAL, as their subscription has it.
         if filter == rillune_core::source::tidal::SOURCE {
-            let account = rillune_core::source::tidal::fresh(&self.data)?;
-            let found = rillune_core::source::tidal::search(&account, query)?;
-            return Ok(json!({"tracks": self.known(found), "mine": [], "lists": [], "albums": [], "artists": [], "playlists": [], "tidal": true}));
+            use rillune_core::source::{Kind, tidal};
+            let account = tidal::fresh(&self.data)?;
+            // Songs, artists, records and playlists, asked at the same time.
+            let (found, cards) = std::thread::scope(|s| {
+                let cards = s.spawn(|| tidal::search_cards(&account, query).unwrap_or_default());
+                (tidal::search(&account, query), cards.join().unwrap_or_default())
+            });
+            let of = |k: Kind| cards.iter().filter(|c| c.kind == k).cloned().collect::<Vec<Card>>();
+            return Ok(json!({"tracks": self.known(found?), "mine": [], "lists": [], "albums": of(Kind::Album), "artists": of(Kind::Artist), "playlists": of(Kind::Playlist), "tidal": true}));
         }
         if filter == soundcloud::SOURCE {
             let found = soundcloud::search(query, ticket)?;

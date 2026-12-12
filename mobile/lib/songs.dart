@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -184,8 +183,10 @@ Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? 
           ),
           Act('new-playlist', 'Add to a playlist', () => addSheet(at, [s])),
           if (!s.local && App.it.settings['offline'] != true) Act('radio', 'Start radio', () => startRadio(s)),
-          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(Place.artist(s.artist.split(', ').first))),
-          if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(Place.album(s.album, s.artist))),
+          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(s.artistPage.isNotEmpty ? Place.remote(s.artistPage, s.artist.split(', ').first, round: true) : Place.artist(s.artist.split(', ').first))),
+          // The whole song plays in TIDAL's own app, with the listener's plan.
+          if (s.source == 'TIDAL' && '${s['location'] ?? ''}'.startsWith('https://tidal.com/')) Act('tidal', 'Open in TIDAL', () => App.it.here('open', '${s['location']}')),
+          if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(s.albumPage.isNotEmpty ? Place.remote(s.albumPage, s.album) : Place.album(s.album, s.artist))),
           Act('info', 'Song details', () => details(at, s), note: s.quality),
           Act('share', 'Share', () => shareSong(s)),
           if (list != null) ...[
@@ -316,9 +317,11 @@ class Shelf extends StatelessWidget {
 }
 
 class CardOf extends StatelessWidget {
-  const CardOf(this.name, this.note, this.picture, this.onTap, {super.key, this.width = 146, this.middle = false, this.onHold, this.lines = 1});
+  const CardOf(this.name, this.note, this.picture, this.onTap, {super.key, this.width = 146, this.middle = false, this.onHold, this.lines = 1, this.mark});
   final String name, note;
   final Widget picture;
+  /// Before the line under the name: where it comes from (TIDAL's mark).
+  final Widget? mark;
   final VoidCallback onTap;
   final VoidCallback? onHold;
   final double width;
@@ -336,7 +339,13 @@ class CardOf extends StatelessWidget {
           picture,
           const SizedBox(height: 8),
           if (name.isNotEmpty) Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t1.copyWith(fontSize: 14)),
-          if (note.isNotEmpty) Text(note, maxLines: name.isEmpty ? lines + 1 : lines, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t2),
+          if (note.isNotEmpty && mark == null) Text(note, maxLines: name.isEmpty ? lines + 1 : lines, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t2),
+          if (note.isNotEmpty && mark != null)
+            Row(mainAxisSize: middle ? MainAxisSize.min : MainAxisSize.max, children: [
+              mark!,
+              const SizedBox(width: 6),
+              Flexible(child: Text(note, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
+            ]),
         ]),
       ),
     );
@@ -350,9 +359,10 @@ Widget serviceCard(BuildContext context, Map c, List<Track> songs, {double width
   return CardOf(
     '${c['title']}',
     '${c['subtitle'] ?? ''}'.isEmpty ? kind : '${c['subtitle']}',
-    // Where it comes from, as TIDAL asks: its mark, small, on the cover.
-    id.startsWith('tidal:') ? Stack(children: [cover, Positioned(left: 8, bottom: 8, child: TidalMark(size: math.max(20, width * .15), onCover: true))]) : cover,
+    // Where it comes from, as TIDAL asks: its mark beside the words, never over the picture.
+    cover,
     () => openCard(context, c, songs),
+    mark: id.startsWith('tidal:') ? const TidalMark(size: 14) : null,
     width: width,
     middle: round,
     onHold: track == null ? null : () => songMenu(context, track),
@@ -386,27 +396,17 @@ Widget serviceShelf(BuildContext context, Map s) {
   );
 }
 
-/// TIDAL's own mark, on what comes from the listener's TIDAL: TIDAL's approval asks for it.
-/// On a cover it is white on dark glass, so that it reads on any picture.
+/// TIDAL's own mark, beside what comes from the listener's TIDAL, as its design guidelines
+/// ask: never over a picture, and white on dark, black on light.
 class TidalMark extends StatelessWidget {
-  const TidalMark({super.key, this.size = 30, this.onCover = false});
+  const TidalMark({super.key, this.size = 30});
   final double size;
-  final bool onCover;
   @override
-  Widget build(BuildContext context) {
-    final t = context.tone;
-    return Semantics(
-      label: 'TIDAL',
-      child: Container(
-        width: size,
-        height: size,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: onCover ? const Color(0xB8000000) : t.box, borderRadius: BorderRadius.circular(size * .3)),
-        child: Glyph('tidal', size: size * .62, color: onCover ? const Color(0xFFFFFFFF) : t.onBox),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Semantics(label: 'TIDAL', child: Glyph('tidal', size: size, color: tidalInk(context.tone)));
 }
+
+/// TIDAL's mark is white on dark and black on light, never in another colour.
+Color tidalInk(Tone t) => t.light ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
 
 /// Favourites on TIDAL has no picture of its own: Rillune draws it, a heart on the accent.
 class Favourites extends StatelessWidget {

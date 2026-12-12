@@ -27,6 +27,8 @@ pub enum Way {
     Deb,
     /// Android installs it, when it is asked to.
     Apk,
+    /// An iPhone's: AltStore or SideStore installs it over this one, given where it is.
+    Ipa,
     /// Nothing to put it in the place of, and why.
     Never(&'static str),
 }
@@ -41,6 +43,7 @@ impl Way {
             Way::AppImage(_) => name.ends_with(&format!("-{}.appimage", std::env::consts::ARCH)),
             Way::Deb => name.ends_with(if cfg!(target_arch = "aarch64") { "_arm64.deb" } else { "_amd64.deb" }),
             Way::Apk => name.ends_with(".apk"),
+            Way::Ipa => name.ends_with(".ipa"),
             Way::Never(_) => false,
         }
     }
@@ -52,6 +55,7 @@ impl Way {
             Way::AppImage(_) => format!("Rillune-{version}-{}.AppImage", std::env::consts::ARCH),
             Way::Deb => format!("rillune_{version}_{}.deb", if cfg!(target_arch = "aarch64") { "arm64" } else { "amd64" }),
             Way::Apk => format!("Rillune-{version}.apk"),
+            Way::Ipa => format!("Rillune-{version}.ipa"),
             Way::Never(_) => return None,
         })
     }
@@ -76,7 +80,7 @@ pub fn way() -> Way {
         return Way::Apk;
     }
     if cfg!(target_os = "ios") {
-        return Way::Never("On an iPhone, the store you have it from brings the new version.");
+        return Way::Ipa;
     }
     if cfg!(target_os = "macos") {
         return bundle_of(&exe).map_or(Way::Never(BY_HAND), Way::Bundle);
@@ -159,6 +163,7 @@ pub fn install(file: &Path, way: &Way) -> Result<Restart> {
         Way::AppImage(image) => appimage(file, image),
         Way::Deb => deb(file),
         Way::Apk => bail!("Android installs it."),
+        Way::Ipa => bail!("AltStore or SideStore installs it."),
         Way::Never(why) => bail!("{why}"),
     };
     let _ = std::fs::remove_file(file);
@@ -333,7 +338,7 @@ mod tests {
 
     #[test]
     fn every_copy_wants_its_own_file_and_no_other() {
-        let files = ["Rillune-Setup-0.4.0.exe", "Rillune-0.4.0.dmg", "Rillune-0.4.0-x86_64.AppImage", "rillune_0.4.0_amd64.deb", "Rillune-0.4.0.apk"];
+        let files = ["Rillune-Setup-0.4.0.exe", "Rillune-0.4.0.dmg", "Rillune-0.4.0-x86_64.AppImage", "rillune_0.4.0_amd64.deb", "Rillune-0.4.0.apk", "Rillune-0.4.0.ipa"];
         let wants = |w: Way| files.iter().filter(|f| w.wants(f) && !w.wants(&format!("{f}.sha256"))).copied().collect::<Vec<_>>();
         assert_eq!(wants(Way::Setup), [files[0]]);
         assert_eq!(wants(Way::Bundle("/Applications/Rillune.app".into())), [files[1]]);
@@ -342,9 +347,10 @@ mod tests {
             assert_eq!(wants(Way::Deb), [files[3]]);
         }
         assert_eq!(wants(Way::Apk), [files[4]]);
+        assert_eq!(wants(Way::Ipa), [files[5]]);
         assert!(wants(Way::Never("")).is_empty());
         // And asks for it by the name it has.
-        for w in [Way::Setup, Way::Bundle("/a.app".into()), Way::AppImage("/a".into()), Way::Deb, Way::Apk] {
+        for w in [Way::Setup, Way::Bundle("/a.app".into()), Way::AppImage("/a".into()), Way::Deb, Way::Apk, Way::Ipa] {
             assert!(w.wants(&w.file("0.4.0").unwrap()), "{w:?}");
         }
         assert_eq!(Way::Never("").file("0.4.0"), None);

@@ -21,6 +21,10 @@ extension TrackWords on Track {
   String get album => '${this['album'] ?? ''}';
   String get source => '${this['source'] ?? ''}';
 
+  /// TIDAL's own page of the song's record and artist, for a song of TIDAL's.
+  String get albumPage => '${this['album_id'] ?? ''}'.startsWith('tidal:') ? '${this['album_id']}' : '';
+  String get artistPage => '${this['artist_id'] ?? ''}'.startsWith('tidal:') ? '${this['artist_id']}' : '';
+
   /// A song's picture: from the service, or the one inside the file.
   String get art {
     final online = '${this['thumbnail'] ?? ''}';

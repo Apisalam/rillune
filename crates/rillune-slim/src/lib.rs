@@ -786,6 +786,7 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
     lists.set_page_kind(shared(&kind));
     lists.set_page_key(shared(&key));
     lists.set_page_tidal(key.starts_with("tidal:"));
+    lists.set_tidal_about(rillune_core::source::tidal::ABOUT.into());
     // An artist of the library by name, one of the service by its id.
     let (can, id, name) = match kind.as_str() {
         "artist" => (true, String::new(), key.clone()),
@@ -813,7 +814,7 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
     // The full lyrics have the whole screen, and give it back.
     let full = view.page == Page::Lyrics;
     if full != (nav.get_page() == Page::Lyrics) {
-        ui.window().set_fullscreen(full);
+        frame::whole_screen(ui, full);
     }
     nav.set_page(view.page);
     app.view = view;
@@ -1163,7 +1164,13 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
             ui.global::<Lists>().set_searching(true);
             let source = app.searched();
             app.seek.ask(app.tools(), &query, &source);
-            app.cloud.ask(app.tools(), &query, rillune_core::source::soundcloud::SOURCE);
+            // TIDAL is never shown beside another service: a search on TIDAL asks SoundCloud nothing.
+            if source == rillune_core::source::tidal::SOURCE {
+                app.cloud.cancel();
+                app.found_cloud.set(Vec::new());
+            } else {
+                app.cloud.ask(app.tools(), &query, rillune_core::source::soundcloud::SOURCE);
+            }
         }
     }
     // The lyric line being sung.
@@ -2141,6 +2148,8 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         }
         prefs::set(&ui, &mut app, "music_source", &name);
         searched_anew(&ui, &mut app);
+        // Home is TIDAL's or the other services', never both: it changes with the choice.
+        home::load(&ui, &mut app);
     });
     let (a, weak) = (app.clone(), ui.as_weak());
     picker.on_pick_quality(move |key| {
@@ -2251,7 +2260,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             "minimize" => frame::minimize(&ui),
             // The mini player and the full screen are left; elsewhere the window fills its screen.
             "maximize" if ui.global::<Nav>().get_mini() => ui.global::<Nav>().invoke_mini_player(),
-            "maximize" if ui.global::<Nav>().get_page() == Page::Lyrics => ui.window().set_fullscreen(!ui.window().is_fullscreen()),
+            "maximize" if ui.global::<Nav>().get_page() == Page::Lyrics => frame::whole_screen(&ui, !ui.window().is_fullscreen()),
             "maximize" => frame::toggle_maximized(&ui),
             "quit" => {
                 a.borrow().save();

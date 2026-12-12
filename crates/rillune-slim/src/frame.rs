@@ -80,6 +80,20 @@ pub fn minimize(ui: &AppWindow) {
     });
 }
 
+/// The whole screen, for the lyrics, or the window again. On Windows the frameless window asks
+/// for a shadow, rounded corners and the thin border that comes with them; on the whole screen
+/// they would stay as a line and four cut corners around it, so they go while it is there.
+pub fn whole_screen(ui: &AppWindow, full: bool) {
+    #[cfg(windows)]
+    ui.window().with_winit_window(|w| {
+        use slint::winit_030::winit::platform::windows::{Color, CornerPreference, WindowExtWindows};
+        w.set_undecorated_shadow(!full);
+        w.set_corner_preference(if full { CornerPreference::DoNotRound } else { CornerPreference::Round });
+        w.set_border_color(if full { None } else { Some(Color::SYSTEM_DEFAULT) });
+    });
+    ui.window().set_fullscreen(full);
+}
+
 pub fn toggle_maximized(ui: &AppWindow) {
     let window = ui.window();
     // On a Mac it does what the green button does: the screen to itself.

@@ -402,6 +402,8 @@ export global Lists {
     in property <string> page-key;
     // A page of the listener's TIDAL: played, never saved or downloaded.
     in property <bool> page-tidal;
+    // What a TIDAL page says under its buttons: a TIDAL service, not a local copy.
+    in property <string> tidal-about;
     in-out property <string> find;
     in property <[Song]> ideas;
     in property <string> ideas-title: "Recommended";
@@ -651,6 +653,8 @@ export global Pair {
 export global Welcome {
     in-out property <bool> shown;
     in-out property <bool> news;
+    // Whether this build offers TIDAL, and so tells of it in What is new.
+    in property <bool> tidal;
     in property <int> step;
     in-out property <string> query;
     in property <[Tile]> artists;

@@ -50,6 +50,10 @@ fn song_entries(track: &Track, list: &str, liked: bool, in_playlist: bool, in_mi
     if !track.album.trim().is_empty() {
         leads.push(entry("album", "Go to the album", "album"));
     }
+    // The whole song plays in TIDAL's own app or site, with the listener's plan.
+    if rillune_core::source::tidal::is_tidal(track) && track.location.starts_with("https://tidal.com/") {
+        leads.push(entry("tidal", "Open in TIDAL", "open-tidal"));
+    }
     if track.location.starts_with("https://") {
         leads.push(entry("link", "Copy link", "link"));
     }
@@ -301,6 +305,7 @@ fn pick_song(ui: &AppWindow, app: &mut App, list: &str, i: usize, what: &str) {
                 crate::pages::album(ui, app, &track);
             }
         }
+        "open-tidal" => crate::outside::open(&track.location),
         "link" => {
             copy(ui, &track.location);
             say(ui, "Link copied.");
@@ -347,6 +352,11 @@ fn pick_tile(ui: &AppWindow, app: &mut App, kind: &str, key: &str, what: &str) {
     match what {
         "play" => {
             crate::home::start(app, kind, key, tracks, 0);
+        }
+        "open-tidal" => {
+            if let Some(url) = rillune_core::source::tidal::web(key) {
+                crate::outside::open(url);
+            }
         }
         "shuffle" if !tracks.is_empty() => {
             let mut q = app.engine.state().queue.as_ref().clone();
@@ -500,6 +510,9 @@ fn tile_menu(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
     // The listener's TIDAL is played, never saved: not as files, not as a playlist of Rillune's.
     if key.starts_with("tidal:") {
         entries.retain(|e| e.what != "download" && e.what != "save");
+        if rillune_core::source::tidal::web(key).is_some() {
+            entries.push(after(entry("tidal", "Open in TIDAL", "open-tidal")));
+        }
     }
     if entries.is_empty() {
         return;

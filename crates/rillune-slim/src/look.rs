@@ -116,6 +116,7 @@ pub fn apply(ui: &crate::AppWindow, settings: &Settings, system_dark: bool) {
     t.set_accent(color(p.accent));
     t.set_lit(color(theme::lit(p.accent, p.panel)));
     t.set_on_accent(color(p.on_accent));
+    t.set_tidal_on_accent(color(tidal_ink_on(p.on_accent)));
     let (top, foot) = theme::brand(p.accent);
     t.set_brand_top(color(top));
     t.set_brand_foot(color(foot));
@@ -296,4 +297,11 @@ mod tests {
         assert_eq!(accent_key(theme::accent(&Settings::default().accent)), accent_key(all[0].1));
         assert_eq!(all.len(), 8);
     }
+}
+
+/// TIDAL's mark is only ever white or black: on a colour, whichever the colour's own words are
+/// closer to.
+fn tidal_ink_on(words: u32) -> u32 {
+    let (r, g, b) = ((words >> 16) & 0xff, (words >> 8) & 0xff, words & 0xff);
+    if r * 299 + g * 587 + b * 114 > 128_000 { 0xffffff } else { 0x000000 }
 }

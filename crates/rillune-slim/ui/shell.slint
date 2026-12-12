@@ -629,7 +629,7 @@ component SourcePill inherits Rectangle {
             border-radius: 18px;
             background: Lists.source != Lists.primary ? Theme.accent : Theme.accent.transparentize(0.82);
             animate background { duration: Theme.t-hover; }
-            SourceMark { name: Lists.source; size: 20px; ink: Lists.source != Lists.primary ? Theme.on-accent : Theme.lit; }
+            SourceMark { name: Lists.source; size: 20px; ink: Lists.source != Lists.primary ? Theme.on-accent : Theme.lit; on-accent: Lists.source != Lists.primary; }
         }
         if Sources.badge != "": Text {
             text: Sources.badge;

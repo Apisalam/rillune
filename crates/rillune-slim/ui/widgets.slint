@@ -972,18 +972,6 @@ export component Card inherits Rectangle {
                 }
                 Image { source: Icons.liked; width: root.cover-size * 0.3; height: root.cover-size * 0.3; colorize: Theme.on-accent; }
             }
-            // Where it comes from, as TIDAL asks: its mark, small, on the cover.
-            if root.tile.badge: Rectangle {
-                x: 8px;
-                y: root.cover-size - self.height - 8px;
-                width: max(20px, root.cover-size * 0.15);
-                height: self.width;
-                border-radius: self.width * 0.3;
-                background: #000000b8;
-                accessible-role: image;
-                accessible-label: "TIDAL";
-                Image { source: Icons.tidal; width: parent.width * 0.62; height: parent.width * 0.62; colorize: #ffffff; }
-            }
             // A mix has its name on its picture.
             if root.tile.kind == "mix": Text {
                 x: 14px;
@@ -1024,7 +1012,7 @@ export component Card inherits Rectangle {
                 overflow: elide;
                 horizontal-alignment: root.round ? center : left;
             }
-            Text {
+            if !root.tile.badge: Text {
                 text: root.tile.subtitle;
                 font-size: Type.small;
                 color: Theme.muted;
@@ -1032,6 +1020,27 @@ export component Card inherits Rectangle {
                 max-height: 36px;
                 overflow: elide;
                 horizontal-alignment: root.round ? center : left;
+            }
+            // Where it comes from, as TIDAL asks: its mark beside the words, never over the picture.
+            if root.tile.badge: HorizontalLayout {
+                spacing: 6px;
+                alignment: root.round ? center : start;
+                Image {
+                    y: (parent.height - self.height) / 2;
+                    width: 13px;
+                    height: 13px;
+                    source: Icons.tidal;
+                    colorize: Theme.tidal-ink;
+                    accessible-role: image;
+                    accessible-label: "TIDAL";
+                }
+                Text {
+                    text: root.tile.subtitle;
+                    font-size: Type.small;
+                    color: Theme.muted;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
             }
         }
     }

@@ -1227,6 +1227,21 @@ impl Queue {
     pub fn current(&self) -> Option<&Track> {
         self.current.and_then(|i| self.tracks.get(i))
     }
+    /// TIDAL apart from other services (source::tidal::apart): the playing song's side stays.
+    /// How many songs left.
+    pub fn keep_apart(&mut self) -> usize {
+        let tracks = std::mem::take(&mut self.tracks);
+        let at = self.current.unwrap_or(usize::MAX);
+        let (tracks, index, gone) = crate::source::tidal::apart(tracks, at);
+        self.tracks = tracks;
+        if gone > 0 {
+            self.current = self.current.map(|_| index);
+            let left: std::collections::HashSet<&str> = self.tracks.iter().map(|t| t.id.as_str()).collect();
+            self.unshuffled.retain(|id| left.contains(id.as_str()));
+            self.suggested.retain(|id| left.contains(id.as_str()));
+        }
+        gone
+    }
     pub fn next(&self, automatic: bool) -> Option<usize> {
         let i = self.current?;
         if automatic && self.repeat == 2 {
