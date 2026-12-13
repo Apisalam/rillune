@@ -11,7 +11,7 @@ NAMES = '''add arrow-back artist albums audio back bluetooth check chevron-down 
 download downloaded equalizer files filter forward grid headphones history home image import info like liked link lock maximize
 more moon new-playlist note palette pin play-solid playlists queue rename repeat reset search server settings shuffle
 smart-shuffle sort speaker speed stats sun sync thumbs-down timer toast-error translate trash tv volume volume-low volume-off
-words library'''.split()
+words library cloud play-circle'''.split()
 # What only a phone needs, or draws a little otherwise.
 OWN = {
     'drag': '<path d="M5 9h14M5 15h14"/>',
@@ -29,6 +29,8 @@ OWN = {
     'next': '<path d="M18 5.500v13"/><path d="M5.500 6.200v11.600L14.500 12z" fill="currentColor"/>',
     'pause': '<path d="M8.300 5.500v13M15.700 5.500v13" stroke-width="3.800"/>',
     'share': '<path d="M12 15V4M8 7.500 12 3.500l4 4M5 12v7a1 1 0 0 0 1 1h12a1 1 0 0 0 1-1v-7"/>',
+    # TIDAL's mark, filled, as its design guidelines draw it.
+    'tidal': '<path d="M1.75 9l3.5-3.5 3.5 3.5-3.5 3.5zM8.25 9l3.5-3.5 3.5 3.5-3.5 3.5zM14.75 9l3.5-3.5 3.5 3.5-3.5 3.5zM8.25 15.5l3.5-3.5 3.5 3.5-3.5 3.5z" fill="currentColor" stroke="none"/>',
     'repeat-one': '<path d="m17 3 3 3-3 3"/><path d="M4 11V9a3 3 0 0 1 3-3h13M7 21l-3-3 3-3"/><path d="M20 13v2a3 3 0 0 1-3 3H4"/><path d="M11 10.500 12.500 9.500V15"/>',
 }
 

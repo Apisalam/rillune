@@ -1114,6 +1114,10 @@ pub struct Queue {
     pub suggested: Vec<String>,
     /// The first song autoplay added to what the listener chose.
     pub continued: Option<String>,
+    /// How many times a list was chosen: a new choice, even of the same song again, is a new
+    /// list to autoplay, and an answer asked for an earlier one does not belong to it.
+    #[serde(skip)]
+    pub chosen: u64,
 }
 impl Queue {
     /// Whether this song is one Smart Shuffle added rather than one the listener chose.
@@ -1195,6 +1199,7 @@ impl Queue {
         self.unshuffled.clear();
         self.suggested.clear();
         self.continued = None;
+        self.chosen = self.chosen.wrapping_add(1);
         if !self.shuffle || self.tracks.len() < 2 {
             return index;
         }
@@ -1226,6 +1231,21 @@ impl Queue {
     }
     pub fn current(&self) -> Option<&Track> {
         self.current.and_then(|i| self.tracks.get(i))
+    }
+    /// TIDAL apart from other services (source::tidal::apart): the playing song's side stays.
+    /// How many songs left.
+    pub fn keep_apart(&mut self) -> usize {
+        let tracks = std::mem::take(&mut self.tracks);
+        let at = self.current.unwrap_or(usize::MAX);
+        let (tracks, index, gone) = crate::source::tidal::apart(tracks, at);
+        self.tracks = tracks;
+        if gone > 0 {
+            self.current = self.current.map(|_| index);
+            let left: std::collections::HashSet<&str> = self.tracks.iter().map(|t| t.id.as_str()).collect();
+            self.unshuffled.retain(|id| left.contains(id.as_str()));
+            self.suggested.retain(|id| left.contains(id.as_str()));
+        }
+        gone
     }
     pub fn next(&self, automatic: bool) -> Option<usize> {
         let i = self.current?;
@@ -1978,6 +1998,7 @@ mod tests {
             smart: false,
             suggested: Vec::new(),
             continued: None,
+            chosen: 0,
         };
         assert!(
             queue.clear(),

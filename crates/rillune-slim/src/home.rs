@@ -48,13 +48,15 @@ pub(crate) struct Home {
     from: Option<(String, String, Vec<String>)>,
     /// Pages of the service that were opened lately.
     pages: Vec<(String, source::Page)>,
+    /// A page whose play button was pressed before its songs were here: it plays when they come.
+    play_when: Option<String>,
     failed: HashMap<String, String>,
     art: HashMap<(String, u32, u32), Image>,
     noted: i64,
 }
 impl Home {
     pub(crate) fn new(data: &std::path::Path) -> Self {
-        Self { kept: Kept::load(data), making: false, tried: None, shelves: Vec::new(), asked: None, tidal: Vec::new(), tidal_asked: None, from: None, pages: Vec::new(), failed: HashMap::new(), art: HashMap::new(), noted: 0 }
+        Self { kept: Kept::load(data), making: false, tried: None, shelves: Vec::new(), asked: None, tidal: Vec::new(), tidal_asked: None, from: None, pages: Vec::new(), play_when: None, failed: HashMap::new(), art: HashMap::new(), noted: 0 }
     }
     pub(crate) fn page(&self, id: &str) -> Option<&source::Page> {
         self.pages.iter().find(|(i, _)| i == id).map(|(_, p)| p)
@@ -146,9 +148,16 @@ pub(crate) fn step(app: &mut App) {
     }
 }
 
-/// The service's shelves as Home shows them: the listener's own TIDAL first.
+/// Whether Home is the listener's TIDAL: TIDAL is chosen beside the search, and signed in.
+/// TIDAL is never shown beside another service (its approval and design guidelines), so Home
+/// is either TIDAL's or the other services', whichever is chosen.
+pub(crate) fn of_tidal(app: &App) -> bool {
+    app.searched() == rillune_core::source::tidal::SOURCE && rillune_core::source::tidal::signed_in()
+}
+
+/// The service's shelves as Home shows them: the listener's TIDAL, or the other service's.
 fn service(app: &App) -> Vec<Shelf> {
-    app.home.tidal.iter().chain(app.home.shelves.iter()).cloned().collect()
+    if of_tidal(app) { app.home.tidal.clone() } else { app.home.shelves.clone() }
 }
 
 /// The songs behind something that can be opened or played.
@@ -171,6 +180,12 @@ pub(crate) fn title_of(app: &App, kind: &str, key: &str) -> String {
         "remote" => app.home.pages.iter().find(|(id, _)| id == key).map(|(_, p)| p.title.clone()).unwrap_or_default(),
         _ => key.to_owned(),
     }
+}
+
+/// Plays a page of the service as soon as its songs are here: its play button was pressed
+/// before it had been opened.
+pub(crate) fn play_when_here(app: &mut App, key: &str) {
+    app.home.play_when = Some(key.to_owned());
 }
 
 /// Play songs, and remember what they are played from.
@@ -397,14 +412,20 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
     }
     let hidden = app.slim.home_hidden.clone();
     let wants = |key: &str| !hidden.iter().any(|h| h == key);
-    let back: Vec<Tile> = if wants("jump") && filter != 2 { app.slim.back_in.clone().iter().filter_map(|b| back_tile(app, b, &now)).take(8).collect() } else { Vec::new() };
+    let tidal = of_tidal(app);
+    // Where you were: on TIDAL's Home only TIDAL, elsewhere nothing of TIDAL.
+    let back: Vec<Tile> = if wants("jump") && filter != 2 {
+        app.slim.back_in.clone().iter().filter(|b| b.key.starts_with("tidal:") == tidal).filter_map(|b| back_tile(app, b, &now)).take(8).collect()
+    } else {
+        Vec::new()
+    };
     let mut shelves: Vec<HomeShelf> = Vec::new();
     let mut add = |key: &str, title: &str, note: &str, list: Vec<Tile>| {
         if !list.is_empty() {
             shelves.push(HomeShelf { key: shared(key), title: shared(title), note: shared(note), tiles: tiles(list) });
         }
     };
-    if rillune_core::dj::ON && wants("dj") && filter != 2 {
+    if rillune_core::dj::ON && wants("dj") && filter != 2 && !tidal {
         // Your DJ: sets out of the mixes and the history, with a few spoken lines between songs.
         let heard = app.store.listening(3000).unwrap_or_default();
         app.dj_sets = rillune_core::dj::sets(&app.home.kept, &heard, rillune_core::integrations::unix_now());
@@ -418,7 +439,7 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
             .collect();
         add("dj", "Your DJ", "Spoken in this computer's own voice", list);
     }
-    if wants("today") {
+    if wants("today") && !tidal {
         let mixes: Vec<Mix> = app.home.kept.shown(local()).into_iter().cloned().collect();
         for m in &mixes {
             let first: Vec<Track> = m.tracks.iter().take(6).cloned().collect();
@@ -428,7 +449,7 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
         add("today", "Made for you today", "Renewed at 4:00", list);
     }
     if filter != 2 {
-        if wants("out") {
+        if wants("out") && !tidal {
             let out = app.home.kept.out.clone();
             let list = out
                 .iter()
@@ -443,7 +464,7 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
             let followed = out.iter().any(|r| r.followed);
             add("out", if followed { "New from who you follow" } else { "New from your artists" }, "", list);
         }
-        if wants("artists") {
+        if wants("artists") && !tidal {
             let mut artists = app.store.groups("Artist", 0, 20_000).unwrap_or_default();
             artists.retain(|(name, _)| named(name));
             artists.sort_by(|a, b| b.1.cmp(&a.1));
@@ -470,7 +491,7 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
                         tile(app, &c.title, &c.subtitle, app.cover_of(&t).as_deref(), kind, &key)
                     })
                     .collect();
-                let key = if i < app.home.tidal.len() { "tidal".into() } else { format!("service-{i}") };
+                let key = if tidal { "tidal".into() } else { format!("service-{i}") };
                 add(&key, &s.title, "", list);
             }
         }
@@ -482,10 +503,11 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
     shelves.splice(at..at, mine);
     let lists = ui.global::<Lists>();
     lists.set_greeting(shared(crate::greeting()));
+    let back_empty = back.is_empty();
     lists.set_jump(tiles(back));
     lists.set_shelves(ModelRc::new(VecModel::from(shelves)));
     lists.set_offline(app.settings.offline);
-    lists.set_home_empty(app.slim.back_in.is_empty() && app.home.kept.mixes.is_empty() && app.home.shelves.is_empty() && app.home.tidal.is_empty());
+    lists.set_home_empty(if tidal { back_empty && app.home.tidal.is_empty() } else { app.slim.back_in.is_empty() && app.home.kept.mixes.is_empty() && app.home.shelves.is_empty() });
     lists.set_home_making(app.home.making);
 }
 
@@ -541,12 +563,22 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
                 Box::new(move |ui, app| {
                     match page {
                         Ok(p) => {
+                            let songs = p.tracks.clone();
                             app.home.pages.push((id.clone(), p));
                             if app.home.pages.len() > 8 {
                                 app.home.pages.remove(0);
                             }
+                            if app.home.play_when.as_deref() == Some(id.as_str()) {
+                                app.home.play_when = None;
+                                if !songs.is_empty() {
+                                    start(app, "remote", &id, songs, 0);
+                                }
+                            }
                         }
                         Err(e) => {
+                            if app.home.play_when.as_deref() == Some(id.as_str()) {
+                                app.home.play_when = None;
+                            }
                             app.home.failed.insert(id.clone(), rillune_core::provider::explain(&e.to_string()));
                         }
                     }
@@ -565,6 +597,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
         _ if !tidal => p.kind.label(),
         _ if key == "tidal:favourites" || key == "tidal:collection" => "TIDAL",
         Kind::Album => "TIDAL album",
+        Kind::Artist => "TIDAL artist",
         _ => "TIDAL playlist",
     }));
     lists.set_header_title(shared(&p.title));

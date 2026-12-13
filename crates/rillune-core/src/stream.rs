@@ -36,6 +36,8 @@ const FIRST_RANGE: u64 = 512 * 1024;
 const RANGE: u64 = 2 * 1024 * 1024;
 /// The largest file a song may be. Riff's own ceiling for a recording.
 const MAX_BYTES: u64 = 192 * 1024 * 1024;
+/// What is written to the disk may be larger: a long song in HiRes is.
+const MAX_ON_DISK: u64 = 2 * 1024 * 1024 * 1024;
 
 #[derive(Default)]
 struct Inner {
@@ -174,6 +176,12 @@ pub fn fetch(stream: &Stream, path: &Path) -> Arc<Progress> {
 /// The download of a segmented stream into `path`: the initialisation segment and
 /// then each media segment, joined in order into one file.
 pub fn fetch_segments(urls: &[String], path: &Path) -> Arc<Progress> {
+    fetch_segments_with(urls, path, None, None)
+}
+
+/// The same, with each piece turned into what is kept as it arrives (`unwrap`), and TIDAL's
+/// playback session sent with every piece (`session`), as for a TIDAL song that is kept.
+pub fn fetch_segments_with(urls: &[String], path: &Path, unwrap: Option<Unwrap>, session: Option<String>) -> Arc<Progress> {
     let mut map = active().lock().unwrap_or_else(|p| p.into_inner());
     if let Some(p) = map.get(path)
         && p.error().is_none()
@@ -196,7 +204,7 @@ pub fn fetch_segments(urls: &[String], path: &Path) -> Arc<Progress> {
     let spawned = std::thread::Builder::new()
         .name("rillune-segments".into())
         .spawn(move || {
-            if let Err(e) = download_segments(&urls, &job) {
+            if let Err(e) = download_segments(&urls, &job, unwrap, session.as_deref()) {
                 let _ = std::fs::remove_file(&job.part);
                 job.update(|i| i.error = Some(e.to_string()));
             }
@@ -217,7 +225,8 @@ pub fn fetch_segments(urls: &[String], path: &Path) -> Arc<Progress> {
 /// its bytes.
 pub type Unwrap = fn(usize, Vec<u8>) -> Result<Vec<u8>>;
 
-pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>) -> Arc<Progress> {
+/// `session`: TIDAL's playback session, sent with every piece as its own Player does.
+pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>, session: Option<String>) -> Arc<Progress> {
     let progress = Arc::new(Progress {
         inner: Mutex::new(Inner::default()),
         moved: Condvar::new(),
@@ -242,7 +251,8 @@ pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>) -> Arc<
                         .map(|(i, url)| {
                             let index = first * AT_ONCE + i;
                             let progress = &progress;
-                            scope.spawn(move || piece(url, index > 1 && index + 1 == count, progress))
+                            let session = session.as_deref();
+                            scope.spawn(move || piece(url, index > 1 && index + 1 == count, progress, session))
                         })
                         .collect();
                     jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The stream broke off.")))).collect()
@@ -284,11 +294,15 @@ pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>) -> Arc<
 const AT_ONCE: usize = 4;
 
 /// One segment, or nothing if it may be missing and is.
-fn piece(url: &str, may_miss: bool, progress: &Progress) -> Result<Option<Vec<u8>>> {
+fn piece(url: &str, may_miss: bool, progress: &Progress, session: Option<&str>) -> Result<Option<Vec<u8>>> {
     let mut attempt = 0;
     loop {
         anyhow::ensure!(!progress.abandoned.load(Ordering::Acquire), "Canceled");
-        match http::media().get(url).send() {
+        let mut ask = http::media().get(url);
+        if let Some(s) = session {
+            ask = ask.header("x-playback-session-id", s);
+        }
+        match ask.send() {
             Ok(r) if r.status().is_success() => match http::body(r, MAX_BYTES as usize) {
                 Ok(bytes) => return Ok(Some(bytes)),
                 Err(e) if attempt >= 3 => return Err(e),
@@ -307,7 +321,7 @@ fn piece(url: &str, may_miss: bool, progress: &Progress) -> Result<Option<Vec<u8
     }
 }
 
-fn download_segments(urls: &[String], progress: &Progress) -> Result<()> {
+fn download_segments(urls: &[String], progress: &Progress, unwrap: Option<Unwrap>, session: Option<&str>) -> Result<()> {
     anyhow::ensure!(!urls.is_empty(), "No audio was offered");
     if let Some(dir) = progress.part.parent() {
         std::fs::create_dir_all(dir)?;
@@ -323,16 +337,20 @@ fn download_segments(urls: &[String], progress: &Progress) -> Result<()> {
                     let index = first * AT_ONCE + i;
                     // A timeline that counts one segment more than the server holds is
                     // common; the last missing segment ends the song rather than failing it.
-                    scope.spawn(move || piece(url, index > 1 && index + 1 == urls.len(), progress))
+                    scope.spawn(move || piece(url, index > 1 && index + 1 == urls.len(), progress, session))
                 })
                 .collect();
             jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The download broke off.")))).collect()
         });
-        for bytes in pieces {
+        for (i, bytes) in pieces.into_iter().enumerate() {
             let Some(bytes) = bytes? else { break };
+            let bytes = match unwrap {
+                Some(unwrap) => unwrap(first * AT_ONCE + i, bytes)?,
+                None => bytes,
+            };
             file.write_all(&bytes)?;
             offset += bytes.len() as u64;
-            anyhow::ensure!(offset <= MAX_BYTES, "This recording is larger than Rillune will keep.");
+            anyhow::ensure!(offset <= MAX_ON_DISK, "This recording is larger than Rillune will keep.");
             progress.update(|i| i.written = offset);
         }
     }

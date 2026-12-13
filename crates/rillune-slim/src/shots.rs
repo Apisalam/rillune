@@ -135,8 +135,11 @@ fn steps() -> Vec<Step> {
             "unrail",
             Box::new(|ui| {
                 let s = ui.global::<crate::Sources>();
-                s.set_x(ui.window().size().to_logical(ui.window().scale_factor()).width / 2.);
-                s.set_y(80.);
+                // Where the pill is, beside the search in the middle of the top bar.
+                let middle = ui.window().size().to_logical(ui.window().scale_factor()).width / 2.;
+                s.set_x(middle + 378.);
+                s.set_right(middle + 448.);
+                s.set_y(86.);
                 s.set_shown(true);
             }),
         ));
@@ -340,12 +343,40 @@ fn steps() -> Vec<Step> {
         all.push(("home-after-lyrics", go(Page::Home)));
         // The listener's own TIDAL, where the tour is signed in to it.
         if rillune_core::source::tidal::signed_in() {
+            // Home is TIDAL's when TIDAL is chosen beside the search, and only then.
+            all.push(("unrail", Box::new(|ui| ui.global::<crate::Sources>().invoke_pick_source(rillune_core::source::tidal::SOURCE.into()))));
+            for _ in 0..4 {
+                all.push(("unrail", Box::new(|_| {})));
+            }
             all.push(("tidal-home", go(Page::Home)));
             all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_open("remote".into(), "tidal:collection".into()))));
             for _ in 0..4 {
                 all.push(("unrail", Box::new(|_| {})));
             }
             all.push(("tidal-collection", Box::new(|_| {})));
+            // A search on TIDAL: its songs, and its artists, records and playlists below.
+            let q = query.clone();
+            all.push((
+                "unrail",
+                Box::new(move |ui| {
+                    ui.global::<crate::Sources>().invoke_pick_source(rillune_core::source::tidal::SOURCE.into());
+                    let lists = ui.global::<Lists>();
+                    lists.set_query(q.as_str().into());
+                    lists.invoke_search(q.as_str().into());
+                    ui.global::<Nav>().invoke_navigate(Page::Search);
+                }),
+            ));
+            for _ in 0..5 {
+                all.push(("unrail", Box::new(|_| {})));
+            }
+            all.push(("tidal-search", Box::new(|_| {})));
+            // An artist as TIDAL has them.
+            all.push(("unrail", Box::new(|ui| ui.global::<Nav>().invoke_open("remote".into(), "tidal:artist:5048458".into()))));
+            for _ in 0..4 {
+                all.push(("unrail", Box::new(|_| {})));
+            }
+            all.push(("tidal-artist", Box::new(|_| {})));
+            all.push(("unrail", Box::new(|ui| ui.global::<crate::Sources>().invoke_pick_source(rillune_core::provider::MUSIC.into()))));
         }
         all.push((
             "mini",

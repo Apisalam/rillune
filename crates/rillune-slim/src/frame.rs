@@ -37,7 +37,9 @@ fn dress(attributes: WindowAttributes) -> WindowAttributes {
     #[cfg(windows)]
     {
         use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
-        attributes.with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round)
+        // A shadow and round corners, and none of the light line Windows draws round them:
+        // the window's own dark edge is its edge.
+        attributes.with_undecorated_shadow(true).with_corner_preference(CornerPreference::Round).with_border_color(None)
     }
     #[cfg(target_os = "macos")]
     {
@@ -78,6 +80,102 @@ pub fn minimize(ui: &AppWindow) {
             ui.window().set_minimized(true);
         }
     });
+}
+
+/// Where the window was, how large, and whether it was maximised.
+pub type Placement = (slint::PhysicalSize, slint::PhysicalPosition, bool);
+
+thread_local! {
+    /// How the window was before the lyrics took the whole screen: it goes back to just that.
+    static BEFORE: std::cell::Cell<Option<Placement>> = const { std::cell::Cell::new(None) };
+}
+
+/// A maximised window let down, and its own size and place, the ones it has when it is not
+/// maximised. Windows has them at once; read later, they would still be the maximised ones.
+#[cfg(windows)]
+fn let_down(ui: &AppWindow) -> Option<(slint::PhysicalSize, slint::PhysicalPosition)> {
+    ui.window()
+        .with_winit_window(|w| {
+            if !w.is_maximized() {
+                return None;
+            }
+            w.set_maximized(false);
+            let (size, at) = (w.inner_size(), w.outer_position().ok()?);
+            Some((slint::PhysicalSize::new(size.width, size.height), slint::PhysicalPosition::new(at.x, at.y)))
+        })
+        .flatten()
+}
+
+/// How the window is, a maximised one with its own size and place; while the lyrics have the
+/// whole screen, how it was before them.
+fn now(ui: &AppWindow) -> Placement {
+    let window = ui.window();
+    let mut now = (window.size(), window.position(), window.is_maximized());
+    #[cfg(windows)]
+    if let Some((size, at)) = let_down(ui) {
+        now = (size, at, true);
+    }
+    now
+}
+
+/// How the window is, to be given back when the mini player closes: a maximised window is let
+/// down for it, and from the full-screen lyrics it is how the window was before them.
+pub fn placement(ui: &AppWindow) -> Placement {
+    let window = ui.window();
+    match BEFORE.get() {
+        Some(before) if window.is_fullscreen() => before,
+        _ => now(ui),
+    }
+}
+
+/// The whole screen, for the lyrics, or the window again, as large and where it was before.
+/// On Windows the frameless window asks for a shadow and rounded corners; on the whole screen
+/// they would stay as four cut corners around it, so they go while it is there. Windows' light
+/// border is never drawn.
+pub fn whole_screen(ui: &AppWindow, full: bool) {
+    let window = ui.window();
+    // A maximised window given back by the whole screen would stay marked maximised but keep
+    // the whole screen's size, over the taskbar: Windows does not fit a window again that is
+    // maximised already. So `now` lets it down first, and it is maximised again after.
+    if full && !window.is_fullscreen() {
+        BEFORE.set(Some(now(ui)));
+    }
+    #[cfg(windows)]
+    window.with_winit_window(|w| {
+        use slint::winit_030::winit::platform::windows::{CornerPreference, WindowExtWindows};
+        w.set_undecorated_shadow(!full);
+        w.set_corner_preference(if full { CornerPreference::DoNotRound } else { CornerPreference::Round });
+        w.set_border_color(None);
+    });
+    window.set_fullscreen(full);
+    if full {
+        return;
+    }
+    let Some((size, position, maximized)) = BEFORE.take() else { return };
+    if maximized {
+        window.set_maximized(true);
+    }
+    // The system gives the screen back a moment later; then it is checked that the window has
+    // its own size and place again, unless it was maximised or has become the mini player.
+    #[cfg(windows)]
+    {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(250), move || {
+            let Some(ui) = weak.upgrade() else { return };
+            let window = ui.window();
+            if maximized || window.is_fullscreen() || window.is_maximized() || ui.global::<Nav>().get_mini() {
+                return;
+            }
+            if window.size() != size {
+                window.set_size(size);
+            }
+            if window.position() != position {
+                window.set_position(position);
+            }
+        });
+    }
+    #[cfg(not(windows))]
+    let _ = (size, position);
 }
 
 pub fn toggle_maximized(ui: &AppWindow) {

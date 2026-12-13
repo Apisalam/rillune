@@ -1261,8 +1261,9 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
         }));
     }
     // Updates, live: what GitHub's latest release is, compared with a given
-    // version (default: this one), and with `download` also fetch the installer and
-    // check it against its published SHA-256. Nothing is installed.
+    // version (default: this one), whether its signed list vouches for this computer's package,
+    // and with `download` also fetch the package and check it against that list. Nothing is
+    // installed.
     if args[0] == "--verify-update" {
         let running = args
             .get(1)
@@ -1277,7 +1278,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
                 Ok(path) => {
                     let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
                     let _ = std::fs::remove_dir_all(&dir);
-                    serde_json::json!({ "checksum": "matched", "bytes": size })
+                    serde_json::json!({ "signed": "matched", "bytes": size })
                 }
                 Err(e) => serde_json::json!({ "error": e.to_string() }),
             };
@@ -1288,7 +1289,7 @@ fn execute(args: &[String], report: &Path) -> Result<serde_json::Value> {
                 "status": "UPDATE_AVAILABLE",
                 "version": release.version,
                 "installer": release.installer.map(|a| a.name),
-                "checksum": release.checksum.map(|a| a.name),
+                "sha256": release.sha256,
                 "page": release.page,
                 "download": downloaded,
             }),

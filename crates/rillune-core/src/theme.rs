@@ -282,6 +282,13 @@ pub fn customise(mut p: Palette, background: &str, surface: &str, text: &str) ->
     p.border = blend(text, card, 0.8);
     p.secondary_container = blend(card, p.accent, 0.22);
     p.on_secondary_container = text;
+    // What is chosen, and the mixes' covers, sit on these surfaces too: the light ladder's
+    // pale container would stand out on a dark page of one's own, and the dark one's on a light.
+    p.accent_container = blend(card, p.accent, 0.3);
+    p.on_accent_container = [text, 0x000000, 0xffffff]
+        .into_iter()
+        .find(|&ink| contrast(ink, p.accent_container) >= 4.5)
+        .unwrap_or(if contrast(0x000000, p.accent_container) > contrast(0xffffff, p.accent_container) { 0x000000 } else { 0xffffff });
     p
 }
 /// The corner multiplier and row padding a shape choice gives the Rillune look.
@@ -1943,6 +1950,31 @@ pub fn top_nav_fixed(brand: f32, search: f32) -> f32 {
 
 #[cfg(test)]
 mod tests {
+
+    #[test]
+    fn own_colours_carry_the_chosen_colour_with_them() {
+        // Light mode with a dark page of one's own (Nord): the chosen colour, and the mixes'
+        // covers drawn in it, belong to the dark page, not to the light ladder's pale tint.
+        let mut s = crate::model::Settings::default();
+        s.color_mode = "Light".into();
+        s.accent = "#88C0D0".into();
+        (s.custom_background, s.custom_surface, s.custom_text) = ("#2E3440".into(), "#3B4252".into(), "#ECEFF4".into());
+        let p = of(&s, true);
+        let dark = |c: u32| contrast(c, 0x000000) < contrast(c, 0xffffff);
+        assert!(dark(p.panel) && dark(p.accent_container), "{:06X} on {:06X}", p.accent_container, p.panel);
+        assert!(contrast(p.on_accent_container, p.accent_container) >= 4.5);
+        // And the other way: a light page of one's own in dark mode.
+        s.color_mode = "Dark".into();
+        (s.custom_background, s.custom_surface, s.custom_text) = ("#FAF7F2".into(), "#FFFFFF".into(), "#1B1B1F".into());
+        let p = of(&s, false);
+        assert!(!dark(p.accent_container) && contrast(p.on_accent_container, p.accent_container) >= 4.5);
+        // Without colours of one's own nothing changes.
+        s.custom_background.clear();
+        s.custom_surface.clear();
+        s.custom_text.clear();
+        let plain = live("Dark", &s.accent, &s.palette_style, s.theme_intensity, s.theme_brightness, s.tint_background);
+        assert_eq!(of(&s, false).accent_container, plain.accent_container);
+    }
     use super::*;
 
     #[test]

@@ -50,11 +50,16 @@ fn song_entries(track: &Track, list: &str, liked: bool, in_playlist: bool, in_mi
     if !track.album.trim().is_empty() {
         leads.push(entry("album", "Go to the album", "album"));
     }
+    // The whole song plays in TIDAL's own app or site, with the listener's plan.
+    if rillune_core::source::tidal::is_tidal(track) && track.location.starts_with("https://tidal.com/") {
+        leads.push(entry("tidal", "Open in TIDAL", "open-tidal"));
+    }
     if track.location.starts_with("https://") {
         leads.push(entry("link", "Copy link", "link"));
     }
     if rillune_core::render::may(track).is_ok() {
-        leads.push(entry("down-arrow", "Download", "download"));
+        let keep = rillune_core::source::tidal::is_tidal(track);
+        leads.push(entry("down-arrow", if keep { "Keep" } else { "Download" }, "download"));
     }
     out.extend(leads.into_iter().enumerate().map(|(i, e)| if i == 0 { after(e) } else { e }));
     if queued {
@@ -142,14 +147,113 @@ pub(crate) fn open_playlist(app: &App) -> Option<i64> {
     }
 }
 
+/// What a menu is for, over its entries: a cover, a line under the title, the service it
+/// is from, and which entries stand as tiles at the top.
+#[derive(Default)]
+struct Head {
+    sub: String,
+    cover: Option<slint::Image>,
+    icon: &'static str,
+    mark: &'static str,
+    quick: &'static [&'static str],
+}
+
+/// What is pressed most, as tiles: the same four wherever the menu is of a song.
+const SONG_QUICK: &[&str] = &["next", "queue", "like", "download"];
+const LIST_QUICK: &[&str] = &["play", "shuffle", "queue", "download"];
+
+/// A tile's word: one or two, under its icon.
+fn short(what: &str, liked: bool) -> &'static str {
+    match what {
+        "next" => "Play next",
+        "queue" => "Queue",
+        "like" if liked => "Liked",
+        "like" => "Like",
+        "download" => "Download",
+        "play" => "Play",
+        "shuffle" => "Shuffle",
+        _ => "",
+    }
+}
+
+/// The entries that stand as tiles, taken out of the list, when at least three of them are
+/// there; and the list without them.
+fn tiles(mut entries: Vec<MenuEntry>, quick: &[&str]) -> (Vec<MenuEntry>, Vec<MenuEntry>) {
+    let found: Vec<&str> = quick.iter().copied().filter(|w| entries.iter().any(|e| e.what == *w)).collect();
+    if found.len() < 3 {
+        return (Vec::new(), entries);
+    }
+    let mut out = Vec::new();
+    for w in found {
+        if let Some(i) = entries.iter().position(|e| e.what == w) {
+            let e = entries.remove(i);
+            let liked = e.icon == "liked";
+            out.push(MenuEntry { text: shared(short(w, liked)), accent: liked, line: false, ..e });
+        }
+    }
+    (out, entries)
+}
+
+/// How tall a menu is: its rows, and what stands over them.
+fn height(entries: &[MenuEntry], head: bool, back: bool, finding: bool, quick: bool) -> (f32, f32) {
+    let rows: f32 = entries.iter().map(|e| if e.line { 51. } else { 39. }).sum();
+    let over = 16. + if head { 62. } else { 0. } + if back { 40. } else { 0. } + if finding { 46. } else { 0. } + if quick { 64. } else { 0. };
+    (over + rows, rows)
+}
+
 fn put(ui: &AppWindow, title: &str, entries: Vec<MenuEntry>) {
+    put_with(ui, title, entries, None, false);
+}
+
+fn put_with(ui: &AppWindow, title: &str, mut entries: Vec<MenuEntry>, head: Option<Head>, finding: bool) {
     let m = ui.global::<Menu>();
-    let tall: f32 = entries.iter().map(|e| if e.line { 49. } else { 37. }).sum::<f32>() + 12.;
+    // A step further in: Back stands at the top, beside where it is.
+    let back = entries.first().is_some_and(|e| e.what == "back");
+    if back {
+        entries.remove(0);
+    }
+    let (quick, mut entries) = tiles(entries, head.as_ref().map_or(&[][..], |h| h.quick));
+    for e in &mut entries {
+        e.more = matches!(e.what.as_str(), "playlists" | "sort");
+    }
+    if let Some(first) = entries.first_mut() {
+        first.line = false;
+    }
+    let (tall, whole) = height(&entries, head.is_some(), back, finding, !quick.is_empty());
+    let h = head.unwrap_or_default();
     m.set_title(shared(title));
+    m.set_head(!back && (h.cover.is_some() || !h.sub.is_empty() || !h.icon.is_empty()));
+    m.set_sub(shared(&h.sub));
+    m.set_has_cover(h.cover.is_some());
+    m.set_cover(h.cover.unwrap_or_default());
+    m.set_icon(shared(h.icon));
+    m.set_mark(shared(h.mark));
+    m.set_back(back);
+    m.set_finding(finding);
+    m.set_quick(ModelRc::new(VecModel::from(quick)));
     m.set_tall(tall.min(640.));
-    m.set_whole(tall);
+    m.set_whole(whole);
     m.set_entries(ModelRc::new(VecModel::from(entries)));
     m.set_shown(true);
+}
+
+/// The service a song is from, as its mark is named.
+fn mark_of(track: &Track) -> &'static str {
+    if rillune_core::source::tidal::is_tidal(track) {
+        rillune_core::source::tidal::SOURCE
+    } else if track.source == rillune_core::source::soundcloud::SOURCE {
+        rillune_core::source::soundcloud::SOURCE
+    } else if rillune_core::provider::is_youtube(&track.source) {
+        rillune_core::provider::MUSIC
+    } else {
+        ""
+    }
+}
+
+fn song_head(app: &App, track: &Track) -> Head {
+    let sub = [track.artist.trim(), track.album.trim()].into_iter().filter(|s| !s.is_empty()).collect::<Vec<_>>().join(" · ");
+    let cover = app.covers.borrow_mut().of(track, crate::covers::ROW);
+    Head { sub, cover, icon: "note", mark: mark_of(track), quick: SONG_QUICK }
 }
 
 fn say(ui: &AppWindow, text: impl AsRef<str>) {
@@ -179,15 +283,19 @@ pub(crate) fn undoable(ui: &AppWindow, app: &mut App, id: i64, kept: Option<(Str
     }
 }
 
-fn playlists_menu(ui: &AppWindow, app: &App, title: &str) {
-    let mut entries = vec![entry("back", "Back", "back"), after(entry("add", "New playlist", "new"))];
+/// The playlists a song can go into, each with its cover. With more than six there is a
+/// field to find one by its name.
+fn playlists_menu(ui: &AppWindow, app: &App) {
+    let find = ui.global::<Menu>().get_find_text().trim().to_lowercase();
+    let mut entries = vec![entry("back", "Back", "back"), MenuEntry { accent: true, ..entry("add", "New playlist", "new") }];
     let here = open_playlist(app);
-    let picks = app.store.playlists().unwrap_or_default().into_iter().filter(|(id, _)| Some(*id) != here);
-    entries.extend(picks.enumerate().map(|(n, (id, name))| {
-        let e = entry("playlists", &name, &format!("into:{id}"));
-        if n == 0 { after(e) } else { e }
+    let all: Vec<(i64, String)> = app.store.playlists().unwrap_or_default().into_iter().filter(|(id, _)| Some(*id) != here).collect();
+    let finding = all.len() > 6;
+    entries.extend(all.into_iter().filter(|(_, name)| find.is_empty() || name.to_lowercase().contains(&find)).map(|(id, name)| {
+        let cover = crate::playlist_cover(app, id).and_then(|p| app.covers.borrow_mut().get(Some(&p), crate::covers::ROW));
+        MenuEntry { has_cover: cover.is_some(), cover: cover.unwrap_or_default(), ..entry("playlists", &name, &format!("into:{id}")) }
     }));
-    put(ui, title, entries);
+    put_with(ui, "Add to a playlist", entries, None, finding);
 }
 
 /// Do something with several songs at once.
@@ -224,7 +332,8 @@ pub(crate) fn many(ui: &AppWindow, app: &mut App, list: &str, rows: &[usize], wh
         }
         "playlists" => {
             app.menus.of = Of::Songs(list.to_owned(), rows.to_vec());
-            playlists_menu(ui, app, &plural(tracks.len(), "song"));
+            ui.global::<Menu>().set_find_text(Default::default());
+            playlists_menu(ui, app);
         }
         "back" => many_menu(ui, app, list, rows),
         "download" => saving::sheet(ui, app, tracks),
@@ -264,7 +373,10 @@ pub(crate) fn many(ui: &AppWindow, app: &mut App, list: &str, rows: &[usize], wh
 
 fn many_menu(ui: &AppWindow, app: &mut App, list: &str, rows: &[usize]) {
     app.menus.of = Of::Songs(list.to_owned(), rows.to_vec());
-    put(ui, &plural(rows.len(), "song"), many_entries(open_playlist(app).is_some()));
+    let first = rows.first().and_then(|r| app.model(list).get(*r));
+    let cover = first.and_then(|t| app.covers.borrow_mut().of(&t, crate::covers::ROW));
+    let head = Head { sub: "Chosen together".into(), cover, icon: "note", quick: SONG_QUICK, ..Head::default() };
+    put_with(ui, &plural(rows.len(), "song"), many_entries(open_playlist(app).is_some()), Some(head), false);
 }
 
 fn pick_song(ui: &AppWindow, app: &mut App, list: &str, i: usize, what: &str) {
@@ -282,7 +394,10 @@ fn pick_song(ui: &AppWindow, app: &mut App, list: &str, i: usize, what: &str) {
             let _ = app.engine.send(Command::Append(vec![track.clone()]));
             say(ui, format!("Added {} to the queue.", track.title));
         }
-        "playlists" => playlists_menu(ui, app, &track.title),
+        "playlists" => {
+            ui.global::<Menu>().set_find_text(Default::default());
+            playlists_menu(ui, app);
+        }
         "download" => saving::sheet(ui, app, vec![track]),
         "back" => song_menu(ui, app, list, i),
         "new" => {
@@ -301,6 +416,7 @@ fn pick_song(ui: &AppWindow, app: &mut App, list: &str, i: usize, what: &str) {
                 crate::pages::album(ui, app, &track);
             }
         }
+        "open-tidal" => crate::outside::open(&track.location),
         "link" => {
             copy(ui, &track.location);
             say(ui, "Link copied.");
@@ -347,6 +463,11 @@ fn pick_tile(ui: &AppWindow, app: &mut App, kind: &str, key: &str, what: &str) {
     match what {
         "play" => {
             crate::home::start(app, kind, key, tracks, 0);
+        }
+        "open-tidal" => {
+            if let Some(url) = rillune_core::source::tidal::web(key) {
+                crate::outside::open(url);
+            }
         }
         "shuffle" if !tracks.is_empty() => {
             let mut q = app.engine.state().queue.as_ref().clone();
@@ -497,15 +618,50 @@ fn tile_menu(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
     let id: i64 = if kind == "playlist" { key.parse().unwrap_or_default() } else { 0 };
     let doubles = if kind == "playlist" { playlist::doubles(&tracks).len() } else { 0 };
     let mut entries = tile_entries(kind, app.slim.pinned.contains(&id), tracks.is_empty(), app.slim.pictures.contains_key(&id), doubles);
-    // The listener's TIDAL is played, never saved: not as files, not as a playlist of Rillune's.
+    // A TIDAL album, playlist or artist is never saved as a playlist of Rillune's; it can be
+    // kept as files once the listener's plan gives whole songs (TIDAL's fourth letter), which
+    // skips what is already owned. While TIDAL gives only previews, Keep does not show.
     if key.starts_with("tidal:") {
-        entries.retain(|e| e.what != "download" && e.what != "save");
+        use rillune_core::source::tidal;
+        let keepable = tidal::signed_in() && !tidal::previews_only();
+        entries.retain(|e| e.what != "save" && (e.what != "download" || keepable));
+        for e in entries.iter_mut().filter(|e| e.what == "download") {
+            e.text = shared("Keep");
+            e.icon = shared("down-arrow");
+        }
+        if tidal::web(key).is_some() {
+            entries.push(after(entry("tidal", "Open in TIDAL", "open-tidal")));
+        }
     }
     if entries.is_empty() {
         return;
     }
     app.menus.of = Of::Tile(kind.to_owned(), key.to_owned());
-    put(ui, &name_of(app, kind, key), entries);
+    let what = match kind {
+        "playlist" if key.starts_with("tidal:") => "TIDAL playlist".to_owned(),
+        "playlist" => "Your playlist".to_owned(),
+        "album" => "Album".to_owned(),
+        "artist" => "Artist".to_owned(),
+        "liked" => "Your liked songs".to_owned(),
+        "mix" => "Made for you today".to_owned(),
+        _ if key.starts_with("tidal:") => "From your TIDAL".to_owned(),
+        _ => String::new(),
+    };
+    let sub = match tracks.len() {
+        0 => what,
+        n if what.is_empty() => plural(n, "song"),
+        n => format!("{what} · {}", plural(n, "song")),
+    };
+    let picture = if kind == "playlist" && id != 0 { crate::playlist_cover(app, id) } else { tracks.iter().find_map(|t| app.cover_of(t)) };
+    let cover = picture.and_then(|p| app.covers.borrow_mut().get(Some(&p), crate::covers::ROW));
+    let icon = match kind {
+        "artist" => "artist",
+        "album" => "album",
+        "liked" => "liked",
+        _ => "playlists",
+    };
+    let mark = if key.starts_with("tidal:") { rillune_core::source::tidal::SOURCE } else { "" };
+    put_with(ui, &name_of(app, kind, key), entries, Some(Head { sub, cover, icon, mark, quick: LIST_QUICK }), false);
 }
 
 fn song_menu(ui: &AppWindow, app: &mut App, list: &str, i: usize) {
@@ -514,7 +670,8 @@ fn song_menu(ui: &AppWindow, app: &mut App, list: &str, i: usize) {
     let in_mix = list == "songs" && crate::home::here(app).0 == "mix";
     let entries = song_entries(&track, list, app.liked(&track), in_playlist, in_mix);
     app.menus.of = Of::Song(list.to_owned(), i);
-    put(ui, &track.title, entries);
+    let head = song_head(app, &track);
+    put_with(ui, &track.title, entries, Some(head), false);
 }
 
 pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
@@ -547,6 +704,13 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             Of::Tile(kind, key) => pick_tile(&ui, &mut app, &kind, &key, what.as_str()),
             Of::Nothing => {}
         }
+    });
+    // A playlist looked for by its name, as it is written.
+    let (a, weak) = (app.clone(), ui.as_weak());
+    m.on_find(move |_| {
+        let Some(ui) = weak.upgrade() else { return };
+        let app = a.borrow();
+        playlists_menu(&ui, &app);
     });
     let (a, weak) = (app.clone(), ui.as_weak());
     m.on_rename(move |name| {

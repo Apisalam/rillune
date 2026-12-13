@@ -191,8 +191,21 @@ impl Options {
 /// the listener attached plays is only played.
 pub fn may(track: &Track) -> Result<(), &'static str> {
     let source = track.source.as_str();
+    // TIDAL's own songs are kept for a subscriber, as its approval allows; whether the plan
+    // gives the whole song is asked of TIDAL when it is fetched.
+    if crate::source::tidal::is_tidal(track) {
+        use crate::source::tidal;
+        return if !tidal::signed_in() {
+            Err("Sign in to TIDAL with your subscription to keep its songs.")
+        } else if tidal::previews_only() {
+            // Known already: nothing is queued that could only fail.
+            Err(tidal::NOT_KEPT)
+        } else {
+            Ok(())
+        };
+    }
     if source == crate::source::spotify::SOURCE || source.starts_with("Spotify") || source.starts_with("TIDAL") {
-        return Err("Songs from Spotify and TIDAL are played, and not saved.");
+        return Err("Songs from Spotify are played, and not saved.");
     }
     if !track.is_local() && crate::plugin::manager().named(source).is_some() {
         return Err("It comes from a source you attached, and those are not saved.");
@@ -511,6 +524,19 @@ fn tag(file: &Path, track: &Track, title: &str, options: &Options, extras: &Extr
     if options.lyrics && !extras.lyrics.is_empty() {
         t.insert_text(ItemKey::Lyrics, extras.lyrics.clone());
     }
+    // A song kept from TIDAL says so in its own tags, whatever its name or folder becomes:
+    // its plays are TIDAL's to hear of, and its plan is asked about.
+    if crate::source::tidal::is_tidal(track) && !track.source_id.is_empty() {
+        use lofty::tag::{ItemValue, TagItem, TagType};
+        let id = track.source_id.clone();
+        // A key of one's own is not in lofty's lists, so it is put in as it is: a comment of
+        // that name in FLAC and Ogg, a freeform atom in MP4, the source's address in ID3.
+        t.insert_unchecked(match kind {
+            TagType::Id3v2 => TagItem::new(ItemKey::AudioSourceUrl, ItemValue::Locator(format!("{TIDAL_TRACK}{id}"))),
+            TagType::Mp4Ilst => TagItem::new(ItemKey::Unknown(format!("----:com.apple.iTunes:{TIDAL_TAG}")), ItemValue::Text(id)),
+            _ => TagItem::new(ItemKey::Unknown(TIDAL_TAG.into()), ItemValue::Text(id)),
+        });
+    }
     if options.cover
         && let Some(cover) = extras.cover.as_deref()
         && let Ok(bytes) = std::fs::read(cover)
@@ -521,6 +547,32 @@ fn tag(file: &Path, track: &Track, title: &str, options: &Options, extras: &Extr
     }
     tagged.save_to_path(file, WriteOptions::default())?;
     Ok(())
+}
+
+/// The tag a song kept from TIDAL carries its id in.
+const TIDAL_TAG: &str = "TIDAL_ID";
+const TIDAL_TRACK: &str = "https://tidal.com/browse/track/";
+
+/// The TIDAL id of a song kept from TIDAL, from its file's tags.
+pub fn tidal_id_of(file: &Path) -> Option<String> {
+    use lofty::{
+        file::TaggedFileExt,
+        tag::{ItemKey, ItemValue},
+    };
+    let tagged = lofty::read_from_path(file).ok()?;
+    let found = tagged.tags().iter().flat_map(|t| t.items()).find_map(|item| {
+        let text = match item.value() {
+            ItemValue::Text(s) | ItemValue::Locator(s) => s.as_str(),
+            ItemValue::Binary(_) => return None,
+        };
+        match item.key() {
+            ItemKey::Unknown(k) if k.eq_ignore_ascii_case(TIDAL_TAG) || k.ends_with(&format!(":{TIDAL_TAG}")) => Some(text.to_owned()),
+            ItemKey::AudioSourceUrl => text.strip_prefix(TIDAL_TRACK).map(str::to_owned),
+            _ => None,
+        }
+    })?;
+    let id = found.trim().to_owned();
+    (!id.is_empty() && id.chars().all(|c| c.is_ascii_alphanumeric())).then_some(id)
 }
 
 #[cfg(test)]
@@ -670,12 +722,25 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
 /// it has come, in bytes.
 pub fn recording(tools: &Tools, track: &Track, cache: &Path, quality: crate::source::Quality, canceled: &dyn Fn() -> bool, told: &mut dyn FnMut(u64, u64)) -> Result<(Track, PathBuf)> {
     may(track).map_err(|e| anyhow::anyhow!(e))?;
+    if crate::source::tidal::is_tidal(track) {
+        let dir = cache.join("keeping");
+        std::fs::create_dir_all(&dir)?;
+        let (track, p) = provider::keep_tidal(track, &dir, quality)?;
+        wait(&p, canceled, told)?;
+        return Ok((track, p.done_path.clone()));
+    }
     let ready = provider::prepare(tools, track, cache, false, quality, canceled)?;
     anyhow::ensure!(ready.stream.is_none() && may(&ready.track).is_ok(), "It comes from a source you attached, and those are not saved.");
     let Some(p) = ready.progress.clone() else {
         anyhow::ensure!(ready.path.is_file(), "The file is not there any more.");
         return Ok((ready.track, ready.path));
     };
+    wait(&p, canceled, told)?;
+    Ok((ready.track, p.done_path.clone()))
+}
+
+/// Until a song is all here, saying how far it is.
+fn wait(p: &crate::stream::Progress, canceled: &dyn Fn() -> bool, told: &mut dyn FnMut(u64, u64)) -> Result<()> {
     let start = std::time::Instant::now();
     let mut last = (0, std::time::Instant::now());
     while !p.done() {
@@ -697,7 +762,7 @@ pub fn recording(tools: &Tools, track: &Track, cache: &Path, quality: crate::sou
     if let Some(e) = p.error() {
         anyhow::bail!(provider::explain(&e));
     }
-    Ok((ready.track, p.done_path.clone()))
+    Ok(())
 }
 
 /// A recording's outline, from left to right: how loud each part of it gets, 0 to 1.
@@ -907,9 +972,40 @@ mod tests {
         for source in ["Spotify", "Spotify import", "TIDAL import"] {
             assert!(may(&Track { source: source.into(), ..track() }).is_err(), "{source}");
         }
+        // TIDAL's own songs only for a listener signed in with a plan.
+        let tidal = Track { source: crate::source::tidal::SOURCE.into(), id: "tidal:1".into(), source_id: "1".into(), ..track() };
+        assert_eq!(may(&tidal).is_ok(), crate::source::tidal::signed_in() && !crate::source::tidal::previews_only());
         for source in ["Local", provider::MUSIC, "SoundCloud", crate::source::subsonic::SOURCE, crate::source::archive::SOURCE] {
             assert!(may(&Track { source: source.into(), ..track() }).is_ok(), "{source}");
         }
+    }
+
+    #[test]
+    fn a_song_kept_from_tidal_carries_its_id() {
+        let dir = std::env::temp_dir().join(format!("rillune-kept-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let tone: Vec<f32> = (0..44_100 * 2).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
+        let (kept, own) = (dir.join("kept.flac"), dir.join("own.flac"));
+        for f in [&kept, &own] {
+            crate::bare::encode(&mut tone.iter().copied(), 44_100, "flac", false, f, &|| false, &mut |_| ()).unwrap();
+        }
+        let tidal = Track { title: "Kept".into(), source: crate::source::tidal::SOURCE.into(), id: "tidal:164866043".into(), source_id: "164866043".into(), ..track() };
+        tag_for_test(&kept, &tidal);
+        tag_for_test(&own, &Track { title: "Mine".into(), ..track() });
+        assert_eq!(tidal_id_of(&kept).as_deref(), Some("164866043"));
+        assert_eq!(tidal_id_of(&own), None);
+        // In the other kinds of tags too, as a file made in another format has them.
+        let ffmpeg = provider::Tools::discover("", "").ffmpeg;
+        if ffmpeg.is_file() {
+            for (ending, codec) in [("mp3", "libmp3lame"), ("m4a", "aac"), ("opus", "libopus")] {
+                let f = dir.join(format!("kept.{ending}"));
+                let made = Command::new(&ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=330:d=2:r=48000", "-c:a", codec]).arg(&f).status().unwrap();
+                assert!(made.success(), "{ending}");
+                tag_for_test(&f, &tidal);
+                assert_eq!(tidal_id_of(&f).as_deref(), Some("164866043"), "{ending}");
+            }
+        }
+        let _ = std::fs::remove_dir_all(dir);
     }
 
     #[test]

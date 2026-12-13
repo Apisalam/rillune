@@ -6,6 +6,10 @@
 
 export global Theme {
     in property <bool> dark: true;
+    // TIDAL's mark is white on dark and black on light, as its design guidelines ask.
+    out property <color> tidal-ink: root.dark ? #ffffff : #000000;
+    // And on the accent: white where the accent's words are light, black where they are dark.
+    in property <color> tidal-on-accent: #000000;
     in property <color> background: #121214;
     in property <color> lowest: #0d0e0f;
     in property <color> low: #1a1b1e;

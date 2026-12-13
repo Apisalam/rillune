@@ -266,10 +266,10 @@ class _HomeState extends State<HomeScreen> {
       );
 
   Widget _jump(Tone t) {
-    final rest = jump.skip(1).take(wide(context) ? 6 : 4).toList();
-    wantOutline(jump.first);
+    final here = _jumpHere, rest = here.skip(1).take(wide(context) ? 6 : 4).toList();
+    wantOutline(here.first);
     return Column(spacing: 12, children: [
-      _hero(t, jump.first),
+      _hero(t, here.first),
       if (rest.isNotEmpty)
         Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -281,8 +281,15 @@ class _HomeState extends State<HomeScreen> {
     ]);
   }
 
+  /// TIDAL is never shown beside another service (its approval and design guidelines): its
+  /// row and what you were in on TIDAL are under the TIDAL chip only, and nothing of it elsewhere.
+  bool get onTidal => chip == 'TIDAL';
+  static bool _ofTidal(Map m) => '${m['key'] ?? m['id'] ?? ''}'.startsWith('tidal:') || '${m['song'] ?? ''}'.startsWith('tidal:');
+  static bool _tidalShelf(Map s) => '${s['more'] ?? ''}'.startsWith('tidal:') || mapsOf(s['cards']).any(_ofTidal);
+  List<Map> get _jumpHere => [for (final j in jump) if (_ofTidal(j) == onTidal) j];
+
   List<Widget> _part(Tone t, String key) => switch (key) {
-        'jump' => [if (jump.isNotEmpty && chip != 'Artists') _jump(t)],
+        'jump' => [if (_jumpHere.isNotEmpty && chip != 'Artists') _jump(t)],
         'dj' => [
             if (dj.isNotEmpty && (chip == 'All' || chip == 'Made for you'))
               Padding(padding: const EdgeInsets.fromLTRB(16, 4, 16, 8), child: _dj(t, dj.first)),
@@ -311,7 +318,7 @@ class _HomeState extends State<HomeScreen> {
           ],
         _ => [
             for (final s in shelves)
-              if (chip == 'All' || chip != 'Made for you' && mapsOf(s['cards']).any((c) => chip == 'Songs' ? c['track'] != null : chip == '${c['kind']}s')) serviceShelf(context, s)
+              if (_tidalShelf(s) ? onTidal : chip == 'All' || chip != 'Made for you' && chip != 'TIDAL' && mapsOf(s['cards']).any((c) => chip == 'Songs' ? c['track'] != null : chip == '${c['kind']}s')) serviceShelf(context, s)
           ],
       };
 
@@ -357,7 +364,7 @@ class _HomeState extends State<HomeScreen> {
           Tap('stats', 'Stats', () => Navigator.of(context).push(page(const StatsScreen())), size: 23),
           Tap('settings', 'Settings', () => Navigator.of(context).push(page(const SettingsScreen())), size: 23),
         ])),
-        one(Padding(padding: const EdgeInsets.only(top: 6, bottom: 10), child: choices(const ['All', 'Made for you', 'Songs', 'Albums', 'Artists'], chip, (c) => setState(() => chip = c)))),
+        one(Padding(padding: const EdgeInsets.only(top: 6, bottom: 10), child: choices(['All', 'Made for you', 'Songs', 'Albums', 'Artists', if (shelves.any(_tidalShelf)) 'TIDAL'], chip, (c) => setState(() => chip = c)))),
         if (App.it.settings['offline'] == true)
           one(Padding(
             padding: const EdgeInsets.fromLTRB(16, 0, 16, 12),
@@ -367,7 +374,7 @@ class _HomeState extends State<HomeScreen> {
             }, child: Padding(padding: const EdgeInsets.all(6), child: Text('Go online', style: t.t1.copyWith(fontSize: 13.5, color: t.lit))))]),
           )),
         // Nothing to go by yet: this is where they say whom they listen to.
-        if (ready && !empty && !making && jump.isEmpty && mixes.isEmpty && artists.isEmpty && chip != 'Songs' && chip != 'Albums') one(_invite(t)),
+        if (ready && !empty && !making && jump.isEmpty && mixes.isEmpty && artists.isEmpty && chip != 'Songs' && chip != 'Albums' && !onTidal) one(_invite(t)),
         for (final (i, p) in parts.indexed) one(Arrive(i, child: Padding(padding: EdgeInsets.only(top: i == 0 ? 0 : 18), child: p))),
         if (!ready && jump.isEmpty && mixes.isEmpty)
           one(Padding(

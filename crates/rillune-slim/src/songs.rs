@@ -9,9 +9,23 @@ use rillune_core::model::Track;
 use slint::{Model, ModelNotify, ModelTracker, SharedString};
 use std::{
     cell::{Cell, RefCell},
-    collections::BTreeSet,
+    collections::{BTreeSet, HashMap},
     rc::Rc,
 };
+
+/// How TIDAL has a song, in TIDAL's own words, for the badge on a TIDAL row.
+fn tidal_badge(quality: &str) -> &'static str {
+    let tags = quality.to_ascii_uppercase();
+    if tags.contains("HIRES") || tags.contains("ATMOS") || tags.contains("MAX") {
+        "HI-RES"
+    } else if tags.contains("LOSSLESS") {
+        "LOSSLESS"
+    } else if tags.contains("HIGH") {
+        "HIGH"
+    } else {
+        ""
+    }
+}
 
 pub fn clock(seconds: f64) -> String {
     let s = seconds.max(0.) as u64;
@@ -26,6 +40,8 @@ pub struct SongModel {
     top: Cell<u32>,
     covers: Rc<RefCell<Covers>>,
     size: u32,
+    /// Whether a TIDAL song is already in the library, worked out once per song.
+    have: RefCell<HashMap<String, SharedString>>,
     notify: ModelNotify,
 }
 
@@ -39,6 +55,7 @@ impl SongModel {
             top: Cell::new(0),
             covers,
             size,
+            have: RefCell::default(),
             notify: ModelNotify::default(),
         })
     }
@@ -54,6 +71,7 @@ impl SongModel {
         }
         self.top.set(tracks.iter().map(|t| t.plays).max().unwrap_or(0));
         *self.tracks.borrow_mut() = tracks;
+        self.have.borrow_mut().clear();
         self.notify.reset();
     }
 
@@ -119,6 +137,24 @@ impl SongModel {
         }
     }
 
+    /// Whether this TIDAL song is already in the library, and how its copy compares; blank
+    /// for anything that is not a TIDAL song. Worked out once, then kept.
+    fn have_of(&self, t: &Track) -> SharedString {
+        if !rillune_core::source::tidal::is_tidal(t) {
+            return SharedString::default();
+        }
+        if let Some(v) = self.have.borrow().get(&t.id) {
+            return v.clone();
+        }
+        let v: SharedString = match rillune_core::better::have(t) {
+            rillune_core::better::Have::Yes => "yes".into(),
+            rillune_core::better::Have::Lesser => "better".into(),
+            rillune_core::better::Have::No => SharedString::default(),
+        };
+        self.have.borrow_mut().insert(t.id.clone(), v.clone());
+        v
+    }
+
     fn song(&self, row: usize, t: &Track) -> Song {
         let cover = self.covers.borrow_mut().of(t, self.size);
         Song {
@@ -134,6 +170,8 @@ impl SongModel {
             share: if self.top.get() > 0 { t.plays as f32 / self.top.get() as f32 } else { 0. },
             count: crate::shared(&crate::plural(t.plays as usize, "play")),
             plays: if t.plays > 0 { crate::grouped(t.plays as usize).into() } else { SharedString::default() },
+            badge: if rillune_core::source::tidal::is_tidal(t) { tidal_badge(&t.quality).into() } else { SharedString::default() },
+            have: self.have_of(t),
         }
     }
 }
@@ -176,6 +214,20 @@ mod tests {
         model.update("c", |t| t.liked = true);
         assert!(model.row_data(2).unwrap().liked);
         assert!(model.row_data(3).is_none());
+    }
+
+    #[test]
+    fn a_tidal_row_wears_its_quality_badge_and_only_a_tidal_row() {
+        assert_eq!(tidal_badge("LOSSLESS HIRES_LOSSLESS"), "HI-RES");
+        assert_eq!(tidal_badge("LOSSLESS"), "LOSSLESS");
+        assert_eq!(tidal_badge("HIGH"), "HIGH");
+        assert_eq!(tidal_badge(""), "");
+        let model = SongModel::new(Rc::new(RefCell::new(Covers::default())), crate::covers::ROW);
+        let mine = Track { id: "y".into(), source: "YouTube Music".into(), quality: "HIRES".into(), ..track("own") };
+        let theirs = Track { id: "t".into(), source: rillune_core::source::tidal::SOURCE.into(), quality: "LOSSLESS".into(), ..track("tid") };
+        model.set(vec![mine, theirs]);
+        assert_eq!(model.row_data(0).unwrap().badge.as_str(), "", "a YouTube row wears no TIDAL badge");
+        assert_eq!(model.row_data(1).unwrap().badge.as_str(), "LOSSLESS");
     }
 
     #[test]

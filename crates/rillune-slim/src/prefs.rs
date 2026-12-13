@@ -696,10 +696,16 @@ pub(crate) fn sources(ui: &AppWindow, app: &App) {
         .map(|&name| crate::SourceRow {
             name: name.into(),
             note: match name {
-                n if n == tidal && source::tidal::previews_only() => "30-second previews, for now",
-                n if n == tidal => "Lossless and HiRes, with your subscription",
-                n if n == source::soundcloud::SOURCE => "Everything artists put up themselves",
-                _ => "Every song there is, Opus and AAC",
+                n if n == tidal => "Your TIDAL, with your plan",
+                n if n == source::soundcloud::SOURCE => "What artists put up themselves",
+                _ => "Every song there is",
+            }
+            .into(),
+            chip: match name {
+                n if n == tidal && source::tidal::previews_only() => "Previews for now",
+                n if n == tidal => "Lossless · HiRes",
+                n if n == source::soundcloud::SOURCE => "MP3 · AAC",
+                _ => "Opus · AAC",
             }
             .into(),
             chosen: name == searched,
@@ -732,25 +738,46 @@ pub(crate) fn sources(ui: &AppWindow, app: &App) {
         }
     };
     // SoundCloud has two steps: the rest of them are its best.
+    let cloud = searched == source::soundcloud::SOURCE;
     let qualities: Vec<crate::QualityRow> = steps
         .iter()
-        .filter(|&&q| searched != source::soundcloud::SOURCE || matches!(q, source::Quality::Low | source::Quality::High))
-        .map(|&q| {
+        .enumerate()
+        .filter(|&(_, &q)| !cloud || matches!(q, source::Quality::Low | source::Quality::High))
+        .map(|(i, &q)| {
             let (name, note, _) = named(q);
-            let is = if searched == source::soundcloud::SOURCE { (q == source::Quality::Low) == (chosen == source::Quality::Low) } else { q == chosen };
-            crate::QualityRow { key: format!("{q:?}").into(), name: name.into(), note: note.into(), chosen: is }
+            let is = if cloud { (q == source::Quality::Low) == (chosen == source::Quality::Low) } else { q == chosen };
+            let level = if cloud && q != source::Quality::Low { 4 } else { i as i32 + 1 };
+            crate::QualityRow { key: format!("{q:?}").into(), name: name.into(), note: note.into(), level, chosen: is }
         })
         .collect();
+    let step = qualities.iter().position(|q| q.chosen).unwrap_or(0);
+    let (now, detail) = qualities.get(step).map(|q| (q.note.to_string(), detail(&searched, &q.name, &q.note))).unwrap_or_default();
     let picker = ui.global::<crate::Sources>();
     picker.set_rows(ModelRc::new(VecModel::from(rows)));
     picker.set_qualities(ModelRc::new(VecModel::from(qualities)));
+    picker.set_step(step as i32);
+    picker.set_now(shared(&now));
+    picker.set_detail(shared(&detail));
     let previews = searched == tidal && source::tidal::previews_only();
     picker.set_badge(shared(if previews { "Preview" } else { named(chosen).2 }));
     picker.set_about(shared(match () {
-        _ if previews => "TIDAL gives Rillune's app 30-second previews for now, whatever your plan. Whole songs play here as soon as TIDAL opens them to Rillune. TIDAL is TIDAL's service; Rillune keeps no copy of it.",
+        _ if previews => "TIDAL gives Rillune's app 30-second previews for now, whatever your plan. Whole songs play here, and can be kept, as soon as TIDAL opens them to Rillune. A preview is never kept.",
         _ if searched == tidal => source::tidal::ABOUT,
         _ => "",
     }));
+}
+
+/// What a step of sound quality plays, said in one line under the steps.
+fn detail(service: &str, name: &str, note: &str) -> String {
+    match (service, name) {
+        (s, "Max") if s == source::tidal::SOURCE => "Max: up to FLAC 24-bit/192 kHz, as far as your plan goes.".to_owned(),
+        (s, _) if s == source::tidal::SOURCE => format!("{name}: {note}."),
+        (s, "Low") if s == source::soundcloud::SOURCE => "Low: the smallest stream SoundCloud sends, for little data.".to_owned(),
+        (s, _) if s == source::soundcloud::SOURCE => "Best: the best stream SoundCloud sends for each song.".to_owned(),
+        (_, "Max") => "Max: the best YouTube Music has for each song, Opus 160 kbps for most.".to_owned(),
+        (_, "Low") => "Low: Opus 50 kbps, for little data.".to_owned(),
+        _ => format!("{name}: {note}."),
+    }
 }
 
 pub(crate) fn open(ui: &AppWindow, app: &mut App, shown: bool) {

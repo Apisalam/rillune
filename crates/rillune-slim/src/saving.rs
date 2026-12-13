@@ -206,6 +206,22 @@ fn quick(ui: &AppWindow, app: &mut App) {
 
 /// The sheet, for one song or many.
 pub(crate) fn sheet(ui: &AppWindow, app: &mut App, tracks: Vec<Track>) {
+    // Keeping a TIDAL album, playlist or artist leaves out what the listener already owns as
+    // well as or better, and takes one edition of each recording — Waves' "skip what you
+    // have, fullest edition". A single song the listener chose by hand is always kept.
+    let tracks = if tracks.len() > 1 && tracks.iter().all(rillune_core::source::tidal::is_tidal) {
+        let kept = rillune_core::better::worth_keeping(tracks.clone());
+        if kept.is_empty() {
+            ui.global::<Nav>().invoke_say(shared("Every song here is already in your library."));
+            return;
+        }
+        if kept.len() < tracks.len() {
+            ui.global::<Nav>().invoke_say(shared(&format!("Keeping {} — the rest you already have.", plural(kept.len(), "song"))));
+        }
+        kept
+    } else {
+        tracks
+    };
     if tracks.is_empty() {
         return;
     }

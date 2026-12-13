@@ -117,6 +117,11 @@ fn elsewhere(t: &Track, file: &Path, quality: crate::source::Quality, canceled: 
 /// hour's mix it is minutes over a phone's connection: that comes as AAC, which is heard
 /// as it arrives and is as good as the same.
 fn prompt(quality: crate::source::Quality, seconds: f64) -> crate::source::Quality {
+    // A phone plays YouTube in AAC at every step: it needs no decoder of its own, is heard as
+    // it arrives and spares the battery. The step still counts for TIDAL and SoundCloud.
+    if cfg!(any(target_os = "android", target_os = "ios")) {
+        return crate::source::Quality::Medium;
+    }
     match quality {
         crate::source::Quality::High | crate::source::Quality::Max if seconds > 15. * 60. => crate::source::Quality::Medium,
         q => q,
@@ -896,18 +901,47 @@ thread_local! {
 }
 
 /// A TIDAL song, from the listener's own subscription, held in memory only.
-fn tidal(t: &Track, quality: crate::source::Quality, canceled: &dyn Fn() -> bool) -> Result<Ready> {
+/// What TIDAL gives for one song: its manifest, the addresses of its pieces, how it sounds,
+/// and whether it is FLAC.
+struct TidalParts {
+    m: crate::source::tidal::Manifest,
+    urls: Vec<String>,
+    sound: crate::source::tidal::Sound,
+    flac: bool,
+}
+fn tidal_parts(t: &Track, quality: crate::source::Quality, preview: bool) -> Result<TidalParts> {
     use crate::source::tidal;
     let account = tidal::fresh(&crate::store::data_dir())?;
-    // The listener's own plan decides; Max asks for the highest it has. A preview only for a
-    // song asked for from TIDAL itself, never in place of one from elsewhere.
-    let m = tidal::manifest(&account, &t.source_id, quality, !SWAPPING.with(std::cell::Cell::get))?;
+    // The listener's own plan decides; Max asks for the highest it has.
+    let m = tidal::manifest(&account, &t.source_id, quality, preview)?;
     let mpd = if m.mpd.is_empty() { crate::source::http::client().get(&m.uri).send()?.error_for_status()?.text()? } else { m.mpd.clone() };
     let base = if m.mpd.is_empty() { m.uri.rsplit_once('/').map_or("", |(b, _)| b) } else { "" };
     let urls = tidal::segments(&mpd, base)?;
     let sound = tidal::sound_of(&mpd);
     let flac = mpd.contains("codecs=\"flac\"");
-    let progress = crate::stream::fetch_segments_in_memory(&urls, flac.then_some(tidal::flac_of_piece as crate::stream::Unwrap));
+    Ok(TidalParts { m, urls, sound, flac })
+}
+
+/// A TIDAL song kept on this device, as TIDAL's approval allows a subscriber: whole, in the
+/// quality of the listener's plan, written into `dir` as it comes, with its playback session
+/// sent along as TIDAL's own Player does. A preview is never kept: a listener without a plan,
+/// or an app TIDAL gives only previews, keeps nothing. What it is, and how it is coming.
+pub fn keep_tidal(t: &Track, dir: &Path, quality: crate::source::Quality) -> Result<(Track, std::sync::Arc<crate::stream::Progress>)> {
+    let p = tidal_parts(t, quality, true)?;
+    anyhow::ensure!(p.m.preview.is_none(), crate::source::tidal::NOT_KEPT);
+    let name: String = t.source_id.chars().filter(char::is_ascii_alphanumeric).collect();
+    let file = dir.join(format!("tidal-{name}.{}", if p.flac { "flac" } else { "m4a" }));
+    let progress = crate::stream::fetch_segments_with(&p.urls, &file, p.flac.then_some(crate::source::tidal::flac_of_piece as crate::stream::Unwrap), Some(p.m.session.clone()));
+    let codec = if p.flac { "FLAC" } else { "AAC" };
+    let track = Track { codec: codec.into(), sample_rate: p.sound.sample_rate, bit_depth: p.sound.bit_depth, bitrate: p.sound.kbps, quality: String::new(), ..t.clone() };
+    Ok((track, progress))
+}
+
+fn tidal(t: &Track, quality: crate::source::Quality, canceled: &dyn Fn() -> bool) -> Result<Ready> {
+    use crate::source::tidal;
+    // A preview only for a song asked for from TIDAL itself, never in place of one from elsewhere.
+    let TidalParts { m, urls, sound, flac } = tidal_parts(t, quality, !SWAPPING.with(std::cell::Cell::get))?;
+    let progress = crate::stream::fetch_segments_in_memory(&urls, flac.then_some(tidal::flac_of_piece as crate::stream::Unwrap), Some(m.session.clone()));
     // A little of it before the player begins, as with every stream.
     if let Err(e) = progress.wait_for(64 * 1024, Duration::from_secs(30), canceled) {
         progress.abandon();
@@ -915,6 +949,14 @@ fn tidal(t: &Track, quality: crate::source::Quality, canceled: &dyn Fn() -> bool
     }
     let codec = if flac { "FLAC" } else { "AAC" };
     let mut track = Track { codec: codec.into(), sample_rate: sound.sample_rate, bit_depth: sound.bit_depth, bitrate: sound.kbps, ..t.clone() };
+    // What it is, for its play log once it sounds: the item and quality actually played.
+    let played = crate::source::tidal_log::Played {
+        session: m.session.clone(),
+        product: t.source_id.clone(),
+        quality: crate::source::tidal_log::quality_of(codec, u32::from(sound.bit_depth), sound.kbps),
+        presentation: if m.preview.is_some() { "PREVIEW" } else { "FULL" },
+    };
+    crate::source::tidal_log::prepared(&t.id, played);
     if m.preview.is_some() {
         // Said where it plays, and as long as it is.
         track.quality = "PREVIEW".into();
@@ -1017,11 +1059,13 @@ pub fn prepare(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Ready> {
     if t.is_local() {
+        // One kept from TIDAL plays as its approval allows.
+        crate::source::tidal_kept::before_playing(t)?;
         return Ok(Ready::file(t.clone(), PathBuf::from(&t.location)));
     }
     // TIDAL's songs are played from memory and never cached, kept or found elsewhere.
     if crate::source::tidal::is_tidal(t) {
-        anyhow::ensure!(!offline, "TIDAL songs play only online, and are never kept.");
+        anyhow::ensure!(!offline, "TIDAL plays online. A song you keep plays offline too.");
         return tidal(t, quality, canceled);
     }
     // A song from an attached source: an address FFmpeg plays, or a file. Nothing of it

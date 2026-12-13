@@ -16,6 +16,8 @@ export struct Song {
     chosen: bool,
     share: float,   // of the most plays in its list
     count: string,
+    badge: string,  // how TIDAL has it: "HI-RES", "LOSSLESS", "HIGH"
+    have: string,   // already owned: "yes", or "better" when TIDAL's is higher quality
 }
 
 // A cover card or quick tile: a song, an album, an artist or a playlist.
@@ -227,6 +229,7 @@ export global Tip {
 export struct SourceRow {
     name: string,   // as the settings know it
     note: string,   // what it is, in a few words
+    chip: string,   // what it plays in
     chosen: bool,
 }
 // One step of sound quality, as the chosen service calls it.
@@ -234,18 +237,23 @@ export struct QualityRow {
     key: string,    // Low, Medium, High, Max
     name: string,
     note: string,
+    level: int,     // 1 to 4 bars
     chosen: bool,
 }
 
 // Where songs come from, and how good they sound: the pill beside the search.
 export global Sources {
     in-out property <bool> shown;
-    in-out property <length> x;
+    in-out property <length> x;     // the middle of the pill, where the point is
+    in-out property <length> right; // the pill's right edge, which the picker lines up with
     in-out property <length> y;
     in property <[SourceRow]> rows;
     in property <[QualityRow]> qualities;
     in property <string> badge;     // the quality, in one word, on the pill
     in property <string> about;     // what the chosen service asks to be said
+    in property <string> now;       // the chosen step's format, beside the heading
+    in property <string> detail;    // what the chosen step plays, in one line
+    in property <int> step;         // which of the steps is chosen
     callback pick-source(string);
     callback pick-quality(string);
 }
@@ -256,6 +264,10 @@ export struct MenuEntry {
     what: string,
     line: bool,   // a line before it
     danger: bool,
+    accent: bool, // on: Liked, as a tile
+    more: bool,   // opens a step further in
+    has-cover: bool,
+    cover: image,
 }
 
 export global Menu {
@@ -264,6 +276,19 @@ export global Menu {
     in-out property <length> y;
     in property <string> title;
     in property <[MenuEntry]> entries;
+    // What it is for, over the entries: a cover, the title and a line under it.
+    in property <bool> head;
+    in property <string> sub;
+    in property <bool> has-cover;
+    in property <image> cover;
+    in property <string> icon;
+    in property <string> mark;    // the service it is from
+    in property <[MenuEntry]> quick;
+    // A step further in: Back, and a field to find a playlist by.
+    in property <bool> back;
+    in property <bool> finding;
+    in-out property <string> find-text;
+    callback find(string);
     in property <float> tall;   // of the menu, and of all that is in it
     in property <float> whole;
     // A playlist's name being written.
@@ -402,6 +427,10 @@ export global Lists {
     in property <string> page-key;
     // A page of the listener's TIDAL: played, never saved or downloaded.
     in property <bool> page-tidal;
+    // Its songs may be kept: not TIDAL's, or TIDAL's for a subscriber while it gives whole songs.
+    in property <bool> page-keeps: true;
+    // What a TIDAL page says under its buttons: a TIDAL service, not a local copy.
+    in property <string> tidal-about;
     in-out property <string> find;
     in property <[Song]> ideas;
     in property <string> ideas-title: "Recommended";
@@ -651,6 +680,8 @@ export global Pair {
 export global Welcome {
     in-out property <bool> shown;
     in-out property <bool> news;
+    // Whether this build offers TIDAL, and so tells of it in What is new.
+    in property <bool> tidal;
     in property <int> step;
     in-out property <string> query;
     in property <[Tile]> artists;

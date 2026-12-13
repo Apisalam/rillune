@@ -155,7 +155,8 @@ Streams protected by DRM are refused, never decrypted. Spotify is read for playl
 
 ## Get it
 
-Everything is on the [latest release](https://github.com/Apisalam/rillune/releases/latest), each file with its SHA-256.
+Everything is on the [latest release](https://github.com/Apisalam/rillune/releases/latest), each file with its SHA-256, and
+from 0.5.1 on in a list signed with Rillune's release key ([check a download](#check-a-download)).
 
 | | File | Good to know |
 |---|---|---|
@@ -168,7 +169,9 @@ Everything is on the [latest release](https://github.com/Apisalam/rillune/releas
 | **macOS** | `Rillune-<version>.dmg` | Not signed by Apple: the first time, right-click and choose Open. |
 
 New versions come to you: Rillune looks twice a day (you can turn it off), shows what is new, and installs it in one press,
-on every system but the iPhone, after checking its SHA-256. It opens again by itself. On the iPhone AltStore does it.
+on every system but the iPhone. It opens again by itself. On the iPhone AltStore does it. A new version is offered only
+when the release's list of files is signed with Rillune's release key, and installed only when the file that came is the
+one the list names, so somebody who could change the files on GitHub still could not make Rillune install anything else.
 
 Rillune brings what it needs: on macOS, Linux and Android a small FFmpeg is inside, built from the project's signed source by
 [`packaging/ffmpeg-desktop.sh`](packaging/ffmpeg-desktop.sh) and
@@ -188,6 +191,41 @@ time they are needed, and checks their checksums; or it uses your own copies.
 - **Televisions and speakers** are tested against emulated devices only, so they are called experimental.
 
 Something does not work? [Tell us](https://github.com/Apisalam/rillune/issues).
+
+</details>
+
+<details>
+<summary><b id="check-a-download">Check a download</b></summary>
+<br>
+
+Every release from 0.5.1 on has two small files beside the packages: `SHA256SUMS`, a line with the SHA-256 of each package
+under a first line that names the version, and `SHA256SUMS.sig`, its Ed25519 signature made with Rillune's release key.
+This is the public half of that key. Every copy of Rillune is built with it ([`update-key.pem`](crates/rillune-core/update-key.pem)):
+
+```
+-----BEGIN PUBLIC KEY-----
+MCowBQYDK2VwAyEAbJCerWE5Y/wmw1w81mpVDZO1P3bfBqn7Ets3GMJJifE=
+-----END PUBLIC KEY-----
+```
+
+On Linux or a Mac, in a folder with the package, `SHA256SUMS` and `SHA256SUMS.sig`, with OpenSSL 3 (on a Mac
+`brew install openssl@3`, because the one macOS brings cannot check it):
+
+```bash
+printf '%s\n' '-----BEGIN PUBLIC KEY-----' 'MCowBQYDK2VwAyEAbJCerWE5Y/wmw1w81mpVDZO1P3bfBqn7Ets3GMJJifE=' '-----END PUBLIC KEY-----' > rillune-release.pem
+base64 --decode < SHA256SUMS.sig > SHA256SUMS.sig.bin
+openssl pkeyutl -verify -pubin -inkey rillune-release.pem -rawin -in SHA256SUMS -sigfile SHA256SUMS.sig.bin
+grep -v '^#' SHA256SUMS | sha256sum --ignore-missing -c -
+```
+
+The third line has to say `Signature Verified Successfully` and the last one `OK` beside your package (on a Mac, use
+`shasum -a 256` for `sha256sum`). On Windows, in PowerShell, the two hashes have to be the same; Git Bash runs the lines
+above too:
+
+```powershell
+(Get-FileHash .\Rillune-Setup-0.5.1.exe).Hash.ToLower()
+Select-String -Path SHA256SUMS -Pattern Rillune-Setup-0.5.1.exe
+```
 
 </details>
 
@@ -272,8 +310,11 @@ tools/build-ios.sh simulator   # for the simulator
 
 1. Raise `version` in `Cargo.toml`.
 2. Run `.\tools\package-windows.ps1`.
-3. Run `.\tools\publish-github.ps1 -Release`. It tests, publishes the code, makes the tag and the release, and uploads
-   the installer with its `.sha256`.
+3. Run `.\tools\publish-github.ps1 -Release`. It tests, publishes the code, makes the tag and the release, uploads
+   the installer with its `.sha256`, and signs the release with the key in `%USERPROFILE%\.rillune-signing`
+   (`.\tools\make-update-key.ps1` made it once; keep a copy of it somewhere safe).
+4. When GitHub's Release workflow has attached the Linux and Mac packages, run `.\tools\sign-release.ps1`, so that they
+   are in the signed list too. Until then those copies are told the package is not there yet.
 
 Installed copies find the release within twelve hours, or straight away with **Settings → About → Check now**.
 

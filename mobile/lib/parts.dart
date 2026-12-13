@@ -1080,7 +1080,8 @@ class Act extends StatelessWidget {
       child: Padding(
         padding: const EdgeInsets.symmetric(horizontal: 24, vertical: 14),
         child: Row(spacing: 18, children: [
-          Glyph(icon, size: 22, color: ink),
+          // The words lead; the icon beside them is quieter, as in the window's menus.
+          Glyph(icon, size: 22, color: danger ? ink : t.muted),
           Expanded(child: Text(label, style: t.t1.copyWith(fontWeight: FontWeight.w500, fontSize: 15.5, color: ink))),
           if (note.isNotEmpty) ConstrainedBox(constraints: const BoxConstraints(maxWidth: 150), child: Text(note, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
         ]),

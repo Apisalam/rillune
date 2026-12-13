@@ -24,6 +24,7 @@ pub(crate) struct Welcome {
 /// new for someone who was here before this version.
 pub(crate) fn begin(ui: &AppWindow, app: &mut App) {
     let version = env!("CARGO_PKG_VERSION");
+    ui.global::<crate::Welcome>().set_tidal(rillune_core::source::tidal::OFFERED);
     if std::env::var_os("RILLUNE_SLIM_SHOTS").is_some() || part(&app.slim.seen) == part(version) {
         return;
     }

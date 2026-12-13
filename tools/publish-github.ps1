@@ -8,9 +8,12 @@
     history are not touched.
 
     With -Release it also tags that commit v<version> (the version in Cargo.toml),
-    creates the GitHub release and uploads the installer built by
-    tools\package-windows.ps1 together with its SHA-256, which installed copies of
-    Rillune check before they install an update.
+    creates the GitHub release, uploads the installer built by
+    tools\package-windows.ps1 (and the phone app, when there is one) with their SHA-256,
+    and signs the release with tools\sign-release.ps1: installed copies of Rillune install
+    an update only when its package is in the release's signed list. The Linux and Mac
+    packages come from GitHub's Release workflow afterwards; once it has finished, run
+    tools\sign-release.ps1 again so that they are in the list too.
 
     .\tools\publish-github.ps1 [-Release] [-Notes "What changed"] [-Message "..."]
 #>
@@ -121,6 +124,8 @@ try {
         }
         if ($LASTEXITCODE -ne 0) { throw 'gh release create failed' }
         Write-Output "Released $tag with $(Split-Path -Leaf $setup) (sha256 $hash)."
+        & (Join-Path $PSScriptRoot 'sign-release.ps1') -Tag $tag -Repo $Repo
+        Write-Output 'When the Release workflow has attached the Linux and Mac packages, run .\tools\sign-release.ps1 again.'
     }
 } finally {
     if ($env:GIT_INDEX_FILE) { Remove-Item env:GIT_INDEX_FILE }

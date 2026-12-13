@@ -284,8 +284,15 @@ impl Transfers {
         }
         say(0.7, "Making the file", (0, 0));
         let folder = if item.options.folder.trim().is_empty() { place.folder.clone() } else { PathBuf::from(item.options.folder.trim()) };
-        let files = render::make(&place.tools.ffmpeg, &file, &track, &item.options, &folder, &extras, &canceled, &mut |p| say(0.7 + p * 0.3, "Making the file", (0, 0)))?;
-        Ok((files, track))
+        let files = render::make(&place.tools.ffmpeg, &file, &track, &item.options, &folder, &extras, &canceled, &mut |p| say(0.7 + p * 0.3, "Making the file", (0, 0)));
+        // What was fetched from TIDAL is only the way to the file the listener keeps.
+        if crate::source::tidal::is_tidal(&item.track) {
+            let _ = std::fs::remove_file(&file);
+            if files.is_ok() {
+                crate::source::tidal_kept::kept(&crate::store::data_dir(), &item.track.source_id);
+            }
+        }
+        Ok((files?, track))
     }
     fn end(&self, id: u64, stop: &Arc<AtomicBool>, result: anyhow::Result<(Vec<PathBuf>, Track)>) {
         let database = self.lock().place.database.clone();

@@ -421,12 +421,18 @@ export component NewsLayer inherits Rectangle {
                 padding: 32px;
                 padding-top: 18px;
                 spacing: 18px;
-                for n in [
-                    { icon: Icons.search, name: "SoundCloud in every search", note: "Beside YouTube Music, and as a filter of its own." },
-                    { icon: Icons.headphones, name: "Your own files, filled in", note: "Artist, album and cover from MusicBrainz, where a file leaves them out." },
-                    { icon: Icons.devices, name: "On the iPhone too", note: "With CarPlay. It is on the releases page, beside Android." },
-                    { icon: Icons.lyrics, name: "Nothing gets stuck", note: "A song that is blocked where you are is passed over, and Home is always there." },
-                    { icon: Icons.stats, name: "Time that was really heard", note: "Your stats count what sounded, and not whole songs." },
+                for n in Welcome.tidal ? [
+                    { icon: Icons.tidal, name: "TIDAL, with your subscription", note: "Its artists, albums and playlists in your search, and the whole song in TIDAL's app." },
+                    { icon: Icons.artist, name: "Follow the artists you love", note: "Their new songs first on Home, and more of them in your mixes." },
+                    { icon: Icons.devices, name: "Your phone as a remote", note: "Pair it once in Settings, then steer this computer from the phone." },
+                    { icon: Icons.lyrics, name: "Lyrics from edge to edge", note: "Full-screen lyrics fill the whole screen, with no frame around them." },
+                    { icon: Icons.equalizer, name: "What you hear, said plainly", note: "Every song shows where it comes from and its quality." },
+                ] : [
+                    { icon: Icons.artist, name: "Follow the artists you love", note: "Their new songs first on Home, and more of them in your mixes." },
+                    { icon: Icons.devices, name: "Your phone as a remote", note: "Pair it once in Settings, then steer this computer from the phone." },
+                    { icon: Icons.lyrics, name: "Lyrics from edge to edge", note: "Full-screen lyrics fill the whole screen, with no frame around them." },
+                    { icon: Icons.equalizer, name: "What you hear, said plainly", note: "Every song shows where it comes from and its quality." },
+                    { icon: Icons.sun, name: "Light mode in soft peach", note: "For everyone who has not chosen an accent of their own." },
                 ]: HorizontalLayout {
                     spacing: 16px;
                     Rectangle {

@@ -292,7 +292,7 @@ pub(crate) fn pictured(ui: &AppWindow, app: &mut App, stage: i32) {
         notes: include_str!("../../../packaging/release-0.4.1.md").into(),
         page: String::new(),
         installer: None,
-        checksum: None,
+        sha256: None,
     };
     let going = Going::default();
     if let Ok(mut b) = going.bytes.lock() {

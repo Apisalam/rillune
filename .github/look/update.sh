@@ -45,5 +45,9 @@ sleep 12; shot 9-after
 } 2>&1 | tee -a "$out/said.txt"
 tail -n 5 "$out/app.log"
 kill "$now"; sleep 1
-case $kind in appimage) want=Rillune/0.3.1 ;; *) want=0.3.1 ;; esac
+# Whatever everybody gets now: the newest release.
+# The release page, where it leads: the interface allows a machine only so many questions.
+latest=$(curl -sI https://github.com/Apisalam/rillune/releases/latest | grep -i '^location:' | grep -oE '[0-9]+\.[0-9]+\.[0-9]+')
+echo "latest release: $latest" | tee -a "$out/said.txt"
+case $kind in appimage) want=Rillune/$latest ;; *) want=$latest ;; esac
 [ "$(version)" = "$want" ] && [ -n "$now" ] && [ "$now" != "$first" ]

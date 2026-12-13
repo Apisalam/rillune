@@ -1,5 +1,4 @@
 import 'dart:async';
-import 'dart:math' as math;
 
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
@@ -76,6 +75,15 @@ class SongRow extends StatelessWidget {
                 ]),
               ]),
             ),
+            if (track.tidalBadge.isNotEmpty)
+              Padding(
+                padding: const EdgeInsets.only(left: 6),
+                child: Container(
+                  padding: const EdgeInsets.symmetric(horizontal: 7, vertical: 2),
+                  decoration: BoxDecoration(color: track.tidalBadge == 'HI-RES' ? t.accent.withValues(alpha: .22) : t.box, borderRadius: BorderRadius.circular(7)),
+                  child: Text(track.tidalBadge, textScaler: TextScaler.noScaling, style: t.h3.copyWith(fontSize: 10, height: 1.3, fontWeight: FontWeight.w700, letterSpacing: .4, color: track.tidalBadge == 'HI-RES' ? t.lit : t.muted)),
+                ),
+              ),
             end ?? Tap('more', 'More', () => songMenu(context, track, list: list), size: 20, color: t.muted),
           ]),
         );
@@ -126,7 +134,6 @@ class _Quick extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
-    final ink = on ? t.onBox : t.text;
     return Expanded(
       child: Press(
         label: label,
@@ -134,14 +141,15 @@ class _Quick extends StatelessWidget {
           Navigator.pop(context);
           onTap();
         },
-        child: Container(
-          height: 80,
-          decoration: BoxDecoration(color: on ? t.box : t.tile, borderRadius: t.r(22)),
-          child: Column(mainAxisAlignment: MainAxisAlignment.center, spacing: 7, children: [
-            Glyph(icon, size: 24, color: ink),
-            Text(label, maxLines: 1, textScaler: TextScaler.noScaling, style: t.h3.copyWith(color: ink)),
-          ]),
-        ),
+        child: Column(mainAxisSize: MainAxisSize.min, spacing: 7, children: [
+          Container(
+            width: 56,
+            height: 56,
+            decoration: BoxDecoration(color: on ? t.box : t.tile, shape: BoxShape.circle),
+            child: Center(child: Glyph(icon, size: 23, color: on ? t.onBox : t.text)),
+          ),
+          Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.h3.copyWith(fontSize: 11.5, color: on ? t.lit : t.muted)),
+        ]),
       ),
     );
   }
@@ -157,35 +165,38 @@ Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? 
       return SingleChildScrollView(
         padding: const EdgeInsets.only(bottom: 14),
         child: Column(mainAxisSize: MainAxisSize.min, children: [
-          SizedBox(
-            height: 186,
-            child: Stack(alignment: Alignment.topCenter, clipBehavior: Clip.none, children: [
-              Positioned(top: 4, width: 106, height: 106, child: Halo(s.art, size: 120, strength: .6)),
-              Column(children: [
-                const SizedBox(height: 4),
-                DecoratedBox(decoration: BoxDecoration(borderRadius: t.r(24), boxShadow: t.shadow(.6)), child: Cover(s.art, size: 106, radius: 24)),
-                const SizedBox(height: 12),
-                Padding(padding: const EdgeInsets.symmetric(horizontal: 24), child: Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2)),
-                Padding(
-                  padding: const EdgeInsets.symmetric(horizontal: 24),
-                  child: Text([s.artist, if (s.seconds > 0) clock(s.seconds)].where((x) => x.isNotEmpty).join(', '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2),
-                ),
-              ]),
+          // The song first, so that it is clear what the sheet is for.
+          Padding(
+            padding: const EdgeInsets.fromLTRB(18, 2, 10, 12),
+            child: Row(spacing: 14, children: [
+              Cover(s.art, size: 58, radius: 12),
+              Expanded(
+                child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisSize: MainAxisSize.min, children: [
+                  Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontSize: 17)),
+                  Text([s.artist, if (s.album.isNotEmpty) s.album, if (s.album.isEmpty && s.seconds > 0) clock(s.seconds)].where((x) => x.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(fontSize: 13.5)),
+                ]),
+              ),
+              Tap('close', 'Close', () => Navigator.pop(c), size: 18, box: 40, color: t.muted, fill: t.tile),
             ]),
           ),
+          // What is pressed most, one press away.
           Padding(
-            padding: const EdgeInsets.fromLTRB(14, 0, 14, 6),
-            child: Row(spacing: 8, children: [
-              _Quick(s.liked ? 'liked' : 'like', s.liked ? 'Liked' : 'Like', () => App.it.like(s), on: s.liked),
-              _Quick('next', 'Next', () => queueNext([s])),
+            padding: const EdgeInsets.fromLTRB(10, 0, 10, 10),
+            child: Row(children: [
+              _Quick('next', 'Play next', () => queueNext([s])),
               _Quick('queue', 'Queue', () => queueLast([s])),
+              _Quick(s.liked ? 'liked' : 'like', s.liked ? 'Liked' : 'Like', () => App.it.like(s), on: s.liked),
               if (!s.local) _Quick('download', 'Download', () => saveSheet(at, s)),
             ]),
           ),
+          Divider(height: 1, thickness: 1, indent: 18, endIndent: 18, color: t.edge),
+          const SizedBox(height: 4),
           Act('new-playlist', 'Add to a playlist', () => addSheet(at, [s])),
           if (!s.local && App.it.settings['offline'] != true) Act('radio', 'Start radio', () => startRadio(s)),
-          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(Place.artist(s.artist.split(', ').first))),
-          if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(Place.album(s.album, s.artist))),
+          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(s.artistPage.isNotEmpty ? Place.remote(s.artistPage, s.artist.split(', ').first, round: true) : Place.artist(s.artist.split(', ').first))),
+          // The whole song plays in TIDAL's own app, with the listener's plan.
+          if (s.source == 'TIDAL' && '${s['location'] ?? ''}'.startsWith('https://tidal.com/')) Act('tidal', 'Open in TIDAL', () => App.it.here('open', '${s['location']}')),
+          if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(s.albumPage.isNotEmpty ? Place.remote(s.albumPage, s.album) : Place.album(s.album, s.artist))),
           Act('info', 'Song details', () => details(at, s), note: s.quality),
           Act('share', 'Share', () => shareSong(s)),
           if (list != null) ...[
@@ -316,9 +327,11 @@ class Shelf extends StatelessWidget {
 }
 
 class CardOf extends StatelessWidget {
-  const CardOf(this.name, this.note, this.picture, this.onTap, {super.key, this.width = 146, this.middle = false, this.onHold, this.lines = 1});
+  const CardOf(this.name, this.note, this.picture, this.onTap, {super.key, this.width = 146, this.middle = false, this.onHold, this.lines = 1, this.mark});
   final String name, note;
   final Widget picture;
+  /// Before the line under the name: where it comes from (TIDAL's mark).
+  final Widget? mark;
   final VoidCallback onTap;
   final VoidCallback? onHold;
   final double width;
@@ -336,7 +349,13 @@ class CardOf extends StatelessWidget {
           picture,
           const SizedBox(height: 8),
           if (name.isNotEmpty) Text(name, maxLines: 1, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t1.copyWith(fontSize: 14)),
-          if (note.isNotEmpty) Text(note, maxLines: name.isEmpty ? lines + 1 : lines, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t2),
+          if (note.isNotEmpty && mark == null) Text(note, maxLines: name.isEmpty ? lines + 1 : lines, overflow: TextOverflow.ellipsis, textAlign: middle ? TextAlign.center : null, style: t.t2),
+          if (note.isNotEmpty && mark != null)
+            Row(mainAxisSize: middle ? MainAxisSize.min : MainAxisSize.max, children: [
+              mark!,
+              const SizedBox(width: 6),
+              Flexible(child: Text(note, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
+            ]),
         ]),
       ),
     );
@@ -350,9 +369,10 @@ Widget serviceCard(BuildContext context, Map c, List<Track> songs, {double width
   return CardOf(
     '${c['title']}',
     '${c['subtitle'] ?? ''}'.isEmpty ? kind : '${c['subtitle']}',
-    // Where it comes from, as TIDAL asks: its mark, small, on the cover.
-    id.startsWith('tidal:') ? Stack(children: [cover, Positioned(left: 8, bottom: 8, child: TidalMark(size: math.max(20, width * .15), onCover: true))]) : cover,
+    // Where it comes from, as TIDAL asks: its mark beside the words, never over the picture.
+    cover,
     () => openCard(context, c, songs),
+    mark: id.startsWith('tidal:') ? const TidalMark(size: 14) : null,
     width: width,
     middle: round,
     onHold: track == null ? null : () => songMenu(context, track),
@@ -386,27 +406,17 @@ Widget serviceShelf(BuildContext context, Map s) {
   );
 }
 
-/// TIDAL's own mark, on what comes from the listener's TIDAL: TIDAL's approval asks for it.
-/// On a cover it is white on dark glass, so that it reads on any picture.
+/// TIDAL's own mark, beside what comes from the listener's TIDAL, as its design guidelines
+/// ask: never over a picture, and white on dark, black on light.
 class TidalMark extends StatelessWidget {
-  const TidalMark({super.key, this.size = 30, this.onCover = false});
+  const TidalMark({super.key, this.size = 30});
   final double size;
-  final bool onCover;
   @override
-  Widget build(BuildContext context) {
-    final t = context.tone;
-    return Semantics(
-      label: 'TIDAL',
-      child: Container(
-        width: size,
-        height: size,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: onCover ? const Color(0xB8000000) : t.box, borderRadius: BorderRadius.circular(size * .3)),
-        child: Glyph('tidal', size: size * .62, color: onCover ? const Color(0xFFFFFFFF) : t.onBox),
-      ),
-    );
-  }
+  Widget build(BuildContext context) => Semantics(label: 'TIDAL', child: Glyph('tidal', size: size, color: tidalInk(context.tone)));
 }
+
+/// TIDAL's mark is white on dark and black on light, never in another colour.
+Color tidalInk(Tone t) => t.light ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
 
 /// Favourites on TIDAL has no picture of its own: Rillune draws it, a heart on the accent.
 class Favourites extends StatelessWidget {

@@ -201,8 +201,8 @@ impl Player {
         unsafe { std::env::set_var("RILLUNE_DATA_DIR", &dir) };
         let store = Store::open(&dir.join("library.sqlite"))?;
         let mut settings: Settings = store.state("settings").unwrap_or_default();
-        // AAC plays without FFmpeg, whose own process costs a phone more.
-        settings.quality = "Medium".into();
+        // The quality is the listener's own, chosen under Play from: YouTube plays in AAC on a
+        // phone whatever it says (provider::prompt), TIDAL and SoundCloud as it says.
         // A phone has a volume of its own, which is the one that is set; the player gives it
         // the song as loud as it is. (It played at a third of that, quieter than other apps.)
         settings.volume = 1.;
@@ -429,8 +429,14 @@ impl Player {
                     s if s == subsonic::SOURCE => subsonic::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
                     s if s == soundcloud::SOURCE => soundcloud::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
                     s if s == rillune_core::source::tidal::SOURCE => {
-                        let account = rillune_core::source::tidal::fresh(&p.data)?;
-                        rillune_core::source::tidal::search(&account, query).map(|t| json!({"tracks": p.known(t), "cards": []}))
+                        use rillune_core::source::tidal;
+                        let account = tidal::fresh(&p.data)?;
+                        // The songs, and the artists, records and playlists, asked at the same time.
+                        let (songs, cards) = std::thread::scope(|s| {
+                            let cards = s.spawn(|| tidal::search_cards(&account, query).unwrap_or_default());
+                            (tidal::search(&account, query), cards.join().unwrap_or_default())
+                        });
+                        songs.map(|t| json!({"tracks": p.known(t), "cards": cards}))
                     }
                     "Local" => Ok(json!({"tracks": hold(&p.store).page(query, "", "Title", 0, 60)?, "cards": []})),
                     _ => {
@@ -747,7 +753,7 @@ impl Player {
                     s.clone()
                 };
                 hold(&p.store).save_state("settings", &now)?;
-                Ok(json!({"running": update::current(), "found": found?.map(|r| json!({"version": r.version, "notes": r.notes, "page": r.page, "file": r.here()}))}))
+                Ok(json!({"running": update::current(), "found": found?.map(|r| json!({"version": r.version, "notes": r.notes, "page": r.page, "file": r.here(), "url": r.installer.as_ref().map(|i| i.url.clone()).unwrap_or_default()}))}))
             }
             "update_due" => {
                 let s = hold(&p.settings);

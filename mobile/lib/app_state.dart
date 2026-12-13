@@ -21,6 +21,10 @@ extension TrackWords on Track {
   String get album => '${this['album'] ?? ''}';
   String get source => '${this['source'] ?? ''}';
 
+  /// TIDAL's own page of the song's record and artist, for a song of TIDAL's.
+  String get albumPage => '${this['album_id'] ?? ''}'.startsWith('tidal:') ? '${this['album_id']}' : '';
+  String get artistPage => '${this['artist_id'] ?? ''}'.startsWith('tidal:') ? '${this['artist_id']}' : '';
+
   /// A song's picture: from the service, or the one inside the file.
   String get art {
     final online = '${this['thumbnail'] ?? ''}';
@@ -48,6 +52,17 @@ extension TrackWords on Track {
       return '$codec $bits/$khz${kbps > 0 ? ' · $kbps kbps' : ''}';
     }
     return kbps > 0 ? '$codec $kbps kbps' : codec;
+  }
+
+  /// How TIDAL has the song, in TIDAL's own words, for the badge on a TIDAL row:
+  /// "HI-RES", "LOSSLESS" or "HIGH"; blank for anything that is not a TIDAL song.
+  String get tidalBadge {
+    if (source != 'TIDAL') return '';
+    final tags = '${this['quality'] ?? ''}'.toUpperCase();
+    if (tags.contains('HIRES') || tags.contains('ATMOS') || tags.contains('MAX')) return 'HI-RES';
+    if (tags.contains('LOSSLESS')) return 'LOSSLESS';
+    if (tags.contains('HIGH')) return 'HIGH';
+    return '';
   }
 
   /// Where it plays from, as a listener names it.

@@ -570,6 +570,8 @@ pub fn autoplay(listening: &Listening, pool: &[Track], online: bool, ticket: &Ti
 #[derive(Default)]
 pub struct Refill {
     asked_for: String,
+    /// Which choice of a list it was asked in (`Queue::chosen`).
+    asked_in: u64,
     waiting: Option<std::sync::mpsc::Receiver<Vec<Track>>>,
     again_at: Option<std::time::Instant>,
     misses: u32,
@@ -585,17 +587,24 @@ impl Refill {
             match rx.try_recv() {
                 Ok(list) => {
                     self.waiting = None;
-                    let have: HashSet<&str> = st.queue.tracks.iter().map(|t| t.id.as_str()).collect();
-                    let add: Vec<Track> = list.into_iter().filter(|t| !have.contains(t.id.as_str())).take(20).collect();
-                    if add.is_empty() {
-                        // Nothing came: ask again soon, then less often.
-                        self.misses += 1;
-                        self.again_at = Some(std::time::Instant::now() + std::time::Duration::from_secs([10, 30, 90][(self.misses as usize - 1).min(2)]));
-                    } else {
-                        self.misses = 0;
-                        self.again_at = None;
-                        let _ = store.ingest_all(&add);
-                        got = Some(add);
+                    // A list chosen since: this answer was for the one before, and goes; the
+                    // new list is asked for below.
+                    if st.queue.chosen == self.asked_in {
+                        let have: HashSet<&str> = st.queue.tracks.iter().map(|t| t.id.as_str()).collect();
+                        // After a TIDAL song nothing from another service, and the other way round.
+                        let here = st.queue.current().and_then(crate::source::tidal::side);
+                        let fits = |t: &Track| here.is_none_or(|h| crate::source::tidal::side(t).is_none_or(|s| s == h));
+                        let add: Vec<Track> = list.into_iter().filter(|t| !have.contains(t.id.as_str()) && fits(t)).take(20).collect();
+                        if add.is_empty() {
+                            // Nothing came: ask again soon, then less often.
+                            self.misses += 1;
+                            self.again_at = Some(std::time::Instant::now() + std::time::Duration::from_secs([10, 30, 90][(self.misses as usize - 1).min(2)]));
+                        } else {
+                            self.misses = 0;
+                            self.again_at = None;
+                            let _ = store.ingest_all(&add);
+                            got = Some(add);
+                        }
                     }
                 }
                 Err(std::sync::mpsc::TryRecvError::Disconnected) => self.waiting = None,
@@ -605,10 +614,15 @@ impl Refill {
         let track = st.queue.current()?;
         let left = st.queue.tracks.len().saturating_sub(st.queue.current.unwrap_or(0) + 1);
         let again = self.again_at.is_some_and(|at| std::time::Instant::now() >= at);
-        if !settings.autoplay || ends || st.queue.repeat != 0 || left > REFILL_AT || got.is_some() || (self.asked_for == track.id && !again) {
+        if !settings.autoplay || ends || st.queue.repeat != 0 || left > REFILL_AT || got.is_some() || (self.asked_for == track.id && self.asked_in == st.queue.chosen && !again) {
             return got;
         }
+        if self.asked_in != st.queue.chosen {
+            // A new list starts with no misses behind it.
+            self.misses = 0;
+        }
         self.asked_for = track.id.clone();
+        self.asked_in = st.queue.chosen;
         self.again_at = None;
         let listening = Listening::from_store(store, &st.queue, session, settings);
         let pool = store.radio_pool(300).unwrap_or_default();
@@ -674,6 +688,52 @@ mod tests {
         let more = more.expect("the second batch brought nothing");
         println!("then {}: {}", more.len(), more.iter().map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>().join(" | "));
         assert!(more.iter().all(|t| !keys.contains(&song_key(t))), "nothing of the first batch again");
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A song played again from Home ("Jump back in"), after autoplay already answered for it
+    /// once: the list is chosen anew, so autoplay asks again (it used to go quiet). The same
+    /// list is not asked for twice before the engine has put the answer in, and an answer for
+    /// a list chosen away from goes.
+    #[test]
+    fn a_list_chosen_again_is_followed_again_and_old_answers_go() {
+        let dir = std::env::temp_dir().join(format!("rillune-refill-again-{}-{:?}", std::process::id(), std::thread::current().id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let store = crate::store::Store::open(&dir.join("library.sqlite")).unwrap();
+        let library: Vec<Track> = (0..40)
+            .map(|n| Track { id: format!("local{n}"), title: format!("Song {n}"), artist: if n % 2 == 0 { "Nova".into() } else { "Rill".into() }, source: "Local".into(), ..Track::default() })
+            .collect();
+        store.ingest_all(&library).unwrap();
+        let settings = crate::model::Settings { offline: true, ..Default::default() };
+        let st = |q: &crate::model::Queue| crate::audio::State { queue: std::sync::Arc::new(q.clone()), ..Default::default() };
+        let choose = |q: &mut crate::model::Queue, songs: Vec<Track>| {
+            q.choose(songs, 0);
+            q.current = Some(0);
+        };
+        let wait = |refill: &mut Refill, q: &crate::model::Queue, secs: u64| {
+            let began = std::time::Instant::now();
+            while began.elapsed().as_secs() < secs {
+                if let Some(add) = refill.step(&st(q), &store, &[], &settings, false) {
+                    return Some(add);
+                }
+                std::thread::sleep(std::time::Duration::from_millis(20));
+            }
+            None
+        };
+        let mut queue = crate::model::Queue::default();
+        let mut refill = Refill::default();
+        choose(&mut queue, vec![library[0].clone()]);
+        assert!(wait(&mut refill, &queue, 10).is_some_and(|a| !a.is_empty()), "a song chosen alone is followed");
+        // The answer is on its way to the engine, which has not added it yet: no second ask.
+        assert!(wait(&mut refill, &queue, 1).is_none() && !refill.busy(), "the same list is asked for once");
+        // The same song chosen alone again.
+        choose(&mut queue, vec![library[0].clone()]);
+        assert!(wait(&mut refill, &queue, 10).is_some_and(|a| !a.is_empty()), "the same song chosen again is followed again");
+        // Asked for one list, then another chosen before the answer came: the old answer goes.
+        choose(&mut queue, vec![library[2].clone()]);
+        assert!(refill.step(&st(&queue), &store, &[], &settings, false).is_none());
+        choose(&mut queue, library[4..14].to_vec());
+        assert!(wait(&mut refill, &queue, 2).is_none(), "an answer for a list chosen away from is not added");
         std::fs::remove_dir_all(&dir).ok();
     }
 

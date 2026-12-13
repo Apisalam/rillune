@@ -220,23 +220,36 @@ impl Ask for Online {
         ytm::search(artist, Filter::Songs, &Ticket::detached()).map(|f| f.tracks).unwrap_or_default()
     }
     fn releases(&self, track: &Track) -> Vec<(Release, Vec<Track>)> {
+        let year = chrono_year(crate::integrations::unix_now());
+        let newest = |cards: &[crate::source::Card], open: &dyn Fn(&str) -> Vec<Track>| -> Vec<(Release, Vec<Track>)> {
+            // The newest record first; one dated this year or the last is new.
+            cards
+                .iter()
+                .find(|c| c.kind == Kind::Album && [year, year - 1].iter().any(|y| c.subtitle.contains(&y.to_string())))
+                .into_iter()
+                .map(|c| (Release { id: c.id.clone(), title: c.title.clone(), artist: track.artist.clone(), thumbnail: c.thumbnail.clone(), ..Release::default() }, open(&c.id).into_iter().take(2).collect()))
+                .collect()
+        };
+        // A TIDAL artist the listener follows: their records as TIDAL has them.
+        if track.artist_id.starts_with("tidal:artist:") {
+            use crate::source::tidal;
+            let Ok(account) = tidal::fresh(&crate::store::data_dir()) else { return Vec::new() };
+            let Ok(page) = tidal::page(&account, &track.artist_id) else { return Vec::new() };
+            let albums: Vec<crate::source::Card> = page.shelves.into_iter().find(|s| s.title == "Albums").map(|s| s.cards).unwrap_or_default();
+            return newest(&albums, &|id| tidal::page(&account, id).map(|p| p.tracks).unwrap_or_default());
+        }
         if !track.artist_id.starts_with("UC") {
             return Vec::new();
         }
         let ticket = Ticket::detached();
         let Ok(page) = ytm::page(&track.artist_id, &ticket) else { return Vec::new() };
-        let year = chrono_year(crate::integrations::unix_now());
-        // The newest record is the first; one of this year or the last is new.
-        page.shelves
-            .iter()
+        let cards: Vec<crate::source::Card> = page
+            .shelves
+            .into_iter()
             .filter(|s| ["single", "album", "release"].iter().any(|w| s.title.to_lowercase().contains(w)))
-            .filter_map(|s| s.cards.iter().find(|c| c.kind == Kind::Album && [year, year - 1].iter().any(|y| c.subtitle.contains(&y.to_string()))))
-            .take(1)
-            .map(|c| {
-                let songs = ytm::page(&c.id, &ticket).map(|p| p.tracks).unwrap_or_default();
-                (Release { id: c.id.clone(), title: c.title.clone(), artist: track.artist.clone(), thumbnail: c.thumbnail.clone(), ..Release::default() }, songs.into_iter().take(2).collect())
-            })
-            .collect()
+            .flat_map(|s| s.cards)
+            .collect();
+        newest(&cards, &|id| ytm::page(id, &ticket).map(|p| p.tracks).unwrap_or_default())
     }
     fn online(&self) -> bool {
         true
@@ -553,7 +566,7 @@ pub fn build(l: &Listener, kept: &Kept, ask: &dyn Ask) -> Kept {
     let mut releases: Vec<Release> = Vec::new();
     if ask.online() {
         // Who is followed first, then the artists that matter most.
-        let mut who: Vec<Track> = kept.followed.iter().take(30).filter(|f| f.id.starts_with("UC")).map(|f| Track { artist: f.name.clone(), artist_id: f.id.clone(), ..Track::default() }).collect();
+        let mut who: Vec<Track> = kept.followed.iter().take(30).filter(|f| f.id.starts_with("UC") || f.id.starts_with("tidal:artist:")).map(|f| Track { artist: f.name.clone(), artist_id: f.id.clone(), ..Track::default() }).collect();
         for t in artists.iter().take(14).filter_map(|(a, _)| songs.get(a)?.iter().map(|(_, t)| t).find(|t| !t.artist_id.is_empty()).cloned()) {
             if !who.iter().any(|w| w.artist_id == t.artist_id) {
                 who.push(t);
@@ -779,6 +792,17 @@ mod tests {
             k.opened(&first.id);
             assert!(k.out.iter().any(|r| r.id == first.id && r.opened));
         }
+    }
+
+    #[test]
+    fn a_followed_tidal_artist_feeds_just_in() {
+        let l = someone(6, 400);
+        let mut kept = Kept::default();
+        kept.follow(Followed { id: "tidal:artist:99".into(), name: "Nova".into(), ..Followed::default() }, true);
+        let k = build(&l, &kept, &Fake);
+        let rel = k.out.iter().find(|r| r.artist == "Nova").expect("a TIDAL artist you follow is in Just in");
+        assert!(rel.followed, "a record by someone you follow is marked followed");
+        assert!(!rel.opened && rel.found == k.day, "new until it is opened");
     }
 
     #[test]

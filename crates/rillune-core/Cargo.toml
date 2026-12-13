@@ -1,6 +1,6 @@
 [package]
 name = "rillune-core"
-version = "0.5.0"
+version = "0.5.1"
 edition = "2024"
 authors = ["apisalam"]
 publish = false
@@ -29,6 +29,8 @@ md-5 = "0.10"
 getrandom = "0.3"
 # For Cast devices, whose certificates are their own (devices/cast.rs). reqwest has it in already.
 rustls = { version = "0.23", default-features = false, features = ["std", "tls12", "aws_lc_rs"] }
+# To check the signature of an update's list of files (update.rs). rustls has it in already.
+aws-lc-rs = { version = "1.19", default-features = false, features = ["aws-lc-sys"] }
 # Independent pitch. Vendored with hand-written bindings instead of bindgen, so it
 # builds with MSVC and the Android NDK without libclang; see the folder's PATCH.md.
 signalsmith-stretch = { path = "../../vendor/signalsmith-stretch" }

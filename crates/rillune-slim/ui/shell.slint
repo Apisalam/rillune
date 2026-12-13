@@ -629,7 +629,7 @@ component SourcePill inherits Rectangle {
             border-radius: 18px;
             background: Lists.source != Lists.primary ? Theme.accent : Theme.accent.transparentize(0.82);
             animate background { duration: Theme.t-hover; }
-            SourceMark { name: Lists.source; size: 20px; ink: Lists.source != Lists.primary ? Theme.on-accent : Theme.lit; }
+            SourceMark { name: Lists.source; size: 20px; ink: Lists.source != Lists.primary ? Theme.on-accent : Theme.lit; on-accent: Lists.source != Lists.primary; }
         }
         if Sources.badge != "": Text {
             text: Sources.badge;
@@ -638,12 +638,20 @@ component SourcePill inherits Rectangle {
             color: Theme.foreground;
             vertical-alignment: center;
         }
+        if Sources.badge != "": Image {
+            y: (parent.height - self.height) / 2;
+            width: 14px;
+            height: 14px;
+            source: Sources.shown ? Icons.chevron-up : Icons.chevron-down;
+            colorize: Theme.muted;
+        }
     }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => {
             Sources.x = root.absolute-position.x + root.width / 2;
-            Sources.y = root.absolute-position.y + root.height + 8px;
+            Sources.right = root.absolute-position.x + root.width;
+            Sources.y = root.absolute-position.y + root.height + 14px;
             Sources.shown = !Sources.shown;
             Tip.text = "";
         }
@@ -1457,23 +1465,30 @@ export component PlayBar inherits Rectangle {
             HorizontalLayout {
                 alignment: center;
                 spacing: 18px;
-                IconButton {
-                    icon: Player.shuffle == 2 ? Icons.smart-shuffle : Icons.shuffle;
-                    size: 32px;
-                    glyph: 18px;
-                    active: Player.shuffle > 0;
-                    dot: true;
-                    tint: Theme.muted;
-                    label: Player.shuffle == 2 ? "Smart Shuffle is on" : Player.shuffle > 0 ? "Shuffle is on" : "Shuffle is off";
-                    clicked => { Player.cycle-shuffle(); }
+                // Each in a box as tall as the row, so that all stand in its middle, as play does.
+                Rectangle {
+                    width: 32px;
+                    IconButton {
+                        icon: Player.shuffle == 2 ? Icons.smart-shuffle : Icons.shuffle;
+                        size: 32px;
+                        glyph: 18px;
+                        active: Player.shuffle > 0;
+                        dot: true;
+                        tint: Theme.muted;
+                        label: Player.shuffle == 2 ? "Smart Shuffle is on" : Player.shuffle > 0 ? "Shuffle is on" : "Shuffle is off";
+                        clicked => { Player.cycle-shuffle(); }
+                    }
                 }
-                IconButton {
-                    icon: Icons.previous;
-                    size: 32px;
-                    glyph: 20px;
-                    tint: Theme.foreground;
-                    label: "Previous";
-                    clicked => { Player.previous(); }
+                Rectangle {
+                    width: 32px;
+                    IconButton {
+                        icon: Icons.previous;
+                        size: 32px;
+                        glyph: 20px;
+                        tint: Theme.foreground;
+                        label: "Previous";
+                        clicked => { Player.previous(); }
+                    }
                 }
                 IconButton {
                     icon: Player.playing ? Icons.pause : Icons.play;
@@ -1484,13 +1499,16 @@ export component PlayBar inherits Rectangle {
                     label: Player.playing ? "Pause" : "Play";
                     clicked => { Player.toggle(); }
                 }
-                IconButton {
-                    icon: Icons.next;
-                    size: 32px;
-                    glyph: 20px;
-                    tint: Theme.foreground;
-                    label: "Next";
-                    clicked => { Player.next(); }
+                Rectangle {
+                    width: 32px;
+                    IconButton {
+                        icon: Icons.next;
+                        size: 32px;
+                        glyph: 20px;
+                        tint: Theme.foreground;
+                        label: "Next";
+                        clicked => { Player.next(); }
+                    }
                 }
                 Rectangle {
                     width: 32px;

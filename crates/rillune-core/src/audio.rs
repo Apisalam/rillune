@@ -104,6 +104,8 @@ impl Engine {
                 // Beside the library, where a window keeps one.
                 let log = cache.ends_with("audio-cache").then(|| cache.parent().map(crate::stats::log_path)).flatten();
                 let mut listening = crate::stats::Listening::new(log);
+                // What is played from TIDAL is reported to TIDAL, as its approval asks.
+                let mut tidal_log = crate::source::tidal_log::Log::new(cache.parent().filter(|_| cache.ends_with("audio-cache")).map(Path::to_path_buf));
                 if let Some(data) = cache.parent().filter(|_| cache.ends_with("audio-cache")).map(Path::to_path_buf) {
                     let songs = settings.cache_mib;
                     let _ = std::thread::Builder::new().name("rillune-tidy".into()).spawn(move || crate::storage::tidy(&data, songs));
@@ -128,6 +130,7 @@ impl Engine {
                     let waits = owner.waiting.as_ref().is_some_and(|w| w.load(std::sync::atomic::Ordering::Acquire));
                     let sounds = owner.state.playing && !owner.state.loading && !waits;
                     listening.look(Instant::now(), owner.state.queue.current().map(|t| t.id.as_str()), sounds);
+                    tidal_log.look(crate::source::tidal_log::now_ms(), owner.state.queue.current(), sounds, owner.source_position());
                     let mut view = shared
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
@@ -146,6 +149,8 @@ impl Engine {
                     }
                 }
                 listening.keep(true);
+                tidal_log.close();
+                crate::source::tidal_log::flush();
                 owner.stop();
                 if let Some(remote) = owner.remote.take() {
                     remote.finish();
@@ -958,6 +963,10 @@ impl Owner {
         match command {
             Command::Choose(tracks, i) => {
                 self.by_itself = false;
+                let (tracks, i, gone) = crate::source::tidal::apart(tracks, i);
+                if gone > 0 {
+                    self.state.status = crate::source::tidal::APART.into();
+                }
                 let queue = Arc::make_mut(&mut self.state.queue);
                 let start = queue.choose(tracks, i);
                 self.select(start);
@@ -1132,13 +1141,20 @@ impl Owner {
                     Arc::make_mut(&mut self.state.queue).position = pos;
                 }
             }
-            Command::Queue(queue) => {
+            Command::Queue(mut queue) => {
+                // A list the listener changed is a new one to autoplay: emptied after the song
+                // that plays, it is filled again, and an answer asked for the old one goes.
+                queue.chosen = self.state.queue.chosen.wrapping_add(1);
+                if queue.keep_apart() > 0 {
+                    self.state.status = crate::source::tidal::APART.into();
+                }
                 self.state.queue = Arc::new(queue);
                 self.preload();
             }
             Command::Continue(tracks) => {
                 let before = self.state.queue.tracks.len();
-                self.command(Command::Append(tracks));
+                // Autoplay's songs that do not fit beside TIDAL go without a word.
+                self.add_to_end(tracks);
                 let queue = Arc::make_mut(&mut self.state.queue);
                 if queue.continued.is_none() {
                     queue.continued = queue.tracks.get(before).map(|t| t.id.clone());
@@ -1146,20 +1162,16 @@ impl Owner {
                 self.forget_played();
             }
             Command::Append(tracks) => {
-                let queue = Arc::make_mut(&mut self.state.queue);
-                let room = 5000usize.saturating_sub(queue.tracks.len());
-                // Another upload of a song already in the queue is the same song again.
-                let held: std::collections::HashSet<String> =
-                    queue.tracks.iter().map(crate::recommend::song_key).collect();
-                let fresh = crate::recommend::unique(tracks)
-                    .into_iter()
-                    .filter(|t| t.is_local() || !held.contains(&crate::recommend::song_key(t)));
-                queue.tracks.extend(fresh.take(room));
-                self.preload();
+                if self.add_to_end(tracks) > 0 {
+                    self.state.status = crate::source::tidal::APART.into();
+                }
             }
             Command::Suggest(picks) => {
                 let mut rng = fastrand::Rng::new();
-                if Arc::make_mut(&mut self.state.queue).add_suggestions(picks, &mut rng) > 0 {
+                let queue = Arc::make_mut(&mut self.state.queue);
+                let added = queue.add_suggestions(picks, &mut rng);
+                queue.keep_apart();
+                if added > 0 {
                     self.preload();
                 }
             }
@@ -1171,6 +1183,19 @@ impl Owner {
             Command::Shutdown => {}
         }
         self.changed = true;
+    }
+    /// Songs added to the end of the queue. How many were left out because TIDAL plays apart
+    /// from other services.
+    fn add_to_end(&mut self, tracks: Vec<Track>) -> usize {
+        let queue = Arc::make_mut(&mut self.state.queue);
+        let room = 5000usize.saturating_sub(queue.tracks.len());
+        // Another upload of a song already in the queue is the same song again.
+        let held: std::collections::HashSet<String> = queue.tracks.iter().map(crate::recommend::song_key).collect();
+        let fresh = crate::recommend::unique(tracks).into_iter().filter(|t| t.is_local() || !held.contains(&crate::recommend::song_key(t)));
+        queue.tracks.extend(fresh.take(room));
+        let gone = queue.keep_apart();
+        self.preload();
+        gone
     }
     /// An output that was unplugged, or that another program holds for itself, plays no
     /// more. It is opened again at the same place; one that is not there pauses the music.
