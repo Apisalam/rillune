@@ -1,0 +1,67 @@
+// Classic's window. The picture is made in Rust, a dot at a time, from the skin's sheets;
+// here it is a stack of strips, so that only the strips that changed are painted again. The
+// strips are pictures of dots: whole numbers of the screen's pixels, never smoothed.
+
+export component Classic inherits Window {
+    // How many of the screen's pixels a dot is, and how many dots tall the window is.
+    in property <int> dot: 2;
+    in property <int> high: 116;
+    in property <int> strip-high: 8;
+    in property <[image]> strips;
+
+    // Where the pointer is, in dots.
+    out property <float> at-x: area.mouse-x / (root.dot * 1phx);
+    out property <float> at-y: area.mouse-y / (root.dot * 1phx);
+
+    callback moved();
+    callback pressed();
+    callback released();
+    callback lost();
+    // By how much the wheel was turned, in pixels.
+    callback turned(length);
+    callback typed(string, bool);
+
+    title: "Rillune";
+    no-frame: true;
+    background: black;
+    // The listener does not size this window, what it shows does. A little under the whole
+    // number of pixels, or a display at 125% would round it up to one more.
+    min-width: (275 * root.dot - 0.05) * 1phx;
+    max-width: self.min-width;
+    min-height: (root.high * root.dot - 0.05) * 1phx;
+    max-height: self.min-height;
+    forward-focus: keys;
+
+    for strip[i] in root.strips: Image {
+        x: 0;
+        y: i * root.strip-high * root.dot * 1phx;
+        width: 275 * root.dot * 1phx;
+        height: min(root.strip-high, root.high - i * root.strip-high) * root.dot * 1phx;
+        source: strip;
+        image-fit: fill;
+        image-rendering: pixelated;
+    }
+
+    keys := FocusScope {
+        key-pressed(e) => {
+            root.typed(e.text, e.modifiers.control);
+            accept
+        }
+        area := TouchArea {
+            pointer-event(e) => {
+                if (e.kind == PointerEventKind.cancel) {
+                    root.lost();
+                } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.down) {
+                    root.pressed();
+                } else if (e.button == PointerEventButton.left && e.kind == PointerEventKind.up) {
+                    root.released();
+                }
+            }
+            moved => { root.moved(); }
+            scroll-event(e) => {
+                root.turned(e.delta-y);
+                accept
+            }
+        }
+    }
+}

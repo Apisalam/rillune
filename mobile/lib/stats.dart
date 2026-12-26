@@ -5,6 +5,7 @@ import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
 import 'pages.dart';
 import 'parts.dart';
+import 'recap.dart';
 import 'songs.dart';
 import 'tone.dart';
 
@@ -17,11 +18,21 @@ class StatsScreen extends StatefulWidget {
 class _StatsState extends State<StatsScreen> {
   String range = '4 weeks', error = '';
   Map? report;
+  List<Map> periods = [];
 
   @override
   void initState() {
     super.initState();
     read();
+    tell();
+  }
+
+  /// Which months and years there is a story of. Without an answer there is none.
+  Future<void> tell() async {
+    try {
+      final got = await App.it.ask('recap_periods', recapAsk());
+      if (mounted) setState(() => periods = mapsOf(got));
+    } catch (_) {}
   }
 
   Future<void> read() async {
@@ -117,6 +128,7 @@ class _StatsState extends State<StatsScreen> {
             decoration: BoxDecoration(color: t.tile, borderRadius: t.r(26)),
             child: Row(crossAxisAlignment: CrossAxisAlignment.start, children: [for (final (key, one) in const [('plays', 'play'), ('song_count', 'song'), ('artist_count', 'artist')]) number((r[key] as num).toInt(), (r[key] as num) == 1 ? one : '${one}s'), number((r['streak'] as num? ?? 0).toInt(), (r['streak'] as num? ?? 0) == 1 ? 'day in a row' : 'days in a row')]),
           )),
+          if (periods.isNotEmpty) one(Padding(padding: const EdgeInsets.only(top: 18), child: RecapShelf(periods))),
           one(Padding(padding: const EdgeInsets.fromLTRB(16, 22, 16, 12), child: Text('Top artists', style: t.h2))),
           one(Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Row(crossAxisAlignment: CrossAxisAlignment.end, children: [artist(1, 84), artist(0, 112), artist(2, 76)]))),
           if (artists.length > 3)

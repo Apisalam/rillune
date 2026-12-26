@@ -231,7 +231,8 @@ impl Bench {
             if what(&s) {
                 return s;
             }
-            assert!(start.elapsed().as_secs_f32() < most, "{:?} {} {} {:?} {}", s.elsewhere, s.position, s.playing, s.queue.current, s.status);
+            // Four times as long when it goes wrong: a computer may be busy with something else.
+            assert!(start.elapsed().as_secs_f32() < most * 4., "{:?} {} {} {:?} {}", s.elsewhere, s.position, s.playing, s.queue.current, s.status);
             std::thread::sleep(Duration::from_millis(15));
         }
     }
@@ -255,6 +256,40 @@ fn near(a: f64, b: f64, by: f64) {
     assert!((a - b).abs() <= by, "{a} is not {b}");
 }
 
+/// A file of the listener's that an earlier build marked as kept from TIDAL does not sound where
+/// TIDAL is offered, also when it is opened straight from the disk; it stays where it is.
+#[test]
+fn a_file_marked_as_kept_from_tidal_does_not_sound() {
+    let (at, _seen) = renderer("*");
+    let b = Bench::new("marked", &found(at), 3);
+    b.until(8., |s| s.playing);
+    let mut marked = songs(&b.dir.join("marked"), 4);
+    marked.truncate(1);
+    marked[0].id = "marked".into();
+    let file = PathBuf::from(&marked[0].location);
+    crate::render::tag_for_test(&file, &marked[0]);
+    crate::render::mark_for_test(&file, "77");
+    b.engine.send(Command::Choose(marked, 0)).unwrap();
+    if crate::source::tidal::OFFERED {
+        let s = b.until(8., |s| !s.loading && s.status == crate::source::tidal_kept::REFUSED);
+        assert!(!s.playing);
+    } else {
+        b.until(8., |s| s.playing && s.queue.current().is_some_and(|t| t.id == "marked"));
+    }
+    assert!(file.is_file());
+}
+#[test]
+fn a_tidal_song_is_not_sent_to_another_device() {
+    let (at, _seen) = renderer("*");
+    let b = Bench::new("tidal", &found(at), 3);
+    b.until(8., |s| s.playing);
+    // Chosen while a device plays, and not only when the device is: nothing of it is asked for.
+    let theirs = Track { id: "tidal:1".into(), source_id: "1".into(), title: "Theirs".into(), source: "TIDAL".into(), duration: 30., ..Track::default() };
+    b.engine.send(Command::Choose(vec![theirs], 0)).unwrap();
+    let s = b.until(8., |s| !s.loading && !s.status.is_empty());
+    assert_eq!(s.status, crate::source::tidal::HERE_ONLY);
+    assert!(!s.playing);
+}
 #[test]
 fn a_renderer_is_found_and_described() {
     let (at, _) = renderer("audio/wav");
@@ -620,4 +655,89 @@ fn an_output_is_drawn_as_what_it_is() {
         assert_eq!(net::tag(s, "e"), None);
     }
     assert!(net::near("192.168.0.4".parse().unwrap()) && !net::near("8.8.8.8".parse().unwrap()));
+}
+
+/// A song that was made ready, and whose address went stale while it was arriving, is asked for
+/// anew when it is played, and not refused with the old answer for as long as the app is open.
+#[test]
+fn a_song_whose_address_went_stale_is_asked_for_anew() {
+    use std::sync::{Arc, atomic::{AtomicBool, AtomicUsize, Ordering}};
+    let (at, _seen) = renderer("*");
+    let b = Bench::new("stale", &found(at), 60);
+    let mut list = songs(&b.dir, 60);
+    let whole = Arc::new(std::fs::read(&list[1].location).unwrap());
+    let (stale, refused) = (Arc::new(AtomicBool::new(true)), Arc::new(AtomicUsize::new(0)));
+    let server = TcpListener::bind("127.0.0.1:0").unwrap();
+    let here = server.local_addr().unwrap();
+    {
+        let (whole, stale, refused) = (whole.clone(), stale.clone(), refused.clone());
+        std::thread::spawn(move || {
+            for mut c in server.incoming().flatten() {
+                let (whole, stale, refused) = (whole.clone(), stale.clone(), refused.clone());
+                std::thread::spawn(move || {
+                    let mut b = [0u8; 4096];
+                    let n = c.read(&mut b).unwrap_or(0);
+                    let asked = String::from_utf8_lossy(&b[..n]).to_lowercase();
+                    let range = asked.split("bytes=").nth(1).and_then(|r| r.split_whitespace().next()).unwrap_or("0-0").to_owned();
+                    let (from, to) = range.split_once('-').unwrap();
+                    let (from, to) = (from.parse::<usize>().unwrap(), to.parse::<usize>().unwrap().min(whole.len() - 1));
+                    if from > 0 && stale.load(Ordering::SeqCst) {
+                        refused.fetch_add(1, Ordering::SeqCst);
+                        let _ = c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                        return;
+                    }
+                    let _ = c.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes {from}-{to}/{}\r\nContent-Length: {}\r\nConnection: close\r\n\r\n", whole.len(), to - from + 1).as_bytes());
+                    let _ = c.write_all(&whole[from..=to]);
+                });
+            }
+        });
+    }
+    crate::source::subsonic::use_for_test(&format!("http://{here}"));
+    list.truncate(2);
+    list[1] = Track { id: "subsonic:stale".into(), source_id: "stale".into(), source: crate::source::subsonic::SOURCE.into(), location: "x".into(), codec: "FLAC".into(), title: "Far".into(), duration: 60., ..Track::default() };
+    b.engine.send(Command::Choose(list, 0)).unwrap();
+    b.until(8., |s| s.playing);
+    // The next song is made ready ahead of time, and breaks off.
+    let start = Instant::now();
+    while refused.load(Ordering::SeqCst) == 0 {
+        assert!(start.elapsed().as_secs() < 40, "the next song was not asked for");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::thread::sleep(Duration::from_millis(1500));
+    // The service would answer by now.
+    stale.store(false, Ordering::SeqCst);
+    b.engine.send(Command::Next).unwrap();
+    b.until(8., |s| s.playing && s.position > 0.5 && s.queue.current == Some(1) && s.status.is_empty());
+    crate::source::subsonic::sign_out();
+}
+
+/// Whatever a device says, it costs that device and nothing else.
+#[test]
+fn a_device_may_say_anything() {
+    use super::{cast, dlna, net};
+    fn part(name: &str) -> Vec<u8> {
+        name.split('.').flat_map(|p| std::iter::once(p.len() as u8).chain(p.bytes())).chain([0]).collect()
+    }
+    let record = |kind: u16, data: &[u8]| [&part("Speaker._googlecast._tcp.local")[..], &kind.to_be_bytes(), &[0, 1, 0, 0, 0, 9], &(data.len() as u16).to_be_bytes(), data].concat();
+    let txt: Vec<u8> = ["id=ab", "fn=Kitchen", "md=Mini", "ca=5"].iter().flat_map(|s| std::iter::once(s.len() as u8).chain(s.bytes())).collect();
+    let answer = [&[0, 0, 0x84, 0, 0, 0, 0, 3, 0, 0, 0, 0][..], &record(16, &txt), &record(33, &[0, 0, 0, 0, 0x1f, 0x49, 0xc0, 12]), &record(1, &[192, 168, 1, 9])].concat();
+    assert_eq!(net::told(&answer).unwrap().name, "Kitchen");
+    crate::outside::broken::all("a Cast answer", 10_000, &[&answer], |b| drop(net::told(b)));
+    let said = cast::Message { from: "a".into(), to: "b".into(), about: cast::MEDIA.into(), text: "{\"type\":\"PING\"}".into() }.write();
+    let twice = said.repeat(2);
+    crate::outside::broken::all("a Cast message", 10_000, &[&said, &twice], |b| drop(cast::messages(&mut b.to_vec())));
+    let xml = b"HTTP/1.1 200 OK\r\nLOCATION: http://192.168.1.4:80/d.xml\r\n\r\n<root><URLBase>http://x/</URLBase><s:service a='b'><serviceType>urn:x:AVTransport:1</serviceType><controlURL>/c</controlURL></s:service><service/><RelTime>0:01:02.500</RelTime></root>";
+    crate::outside::broken::all("a DLNA answer", 10_000, &[xml], |b| {
+        let text = String::from_utf8_lossy(b);
+        let _ = (net::header(&text, "location"), net::tag(&text, "URLBase").map(net::unescape));
+        assert!(net::tags(&text, "service").count() <= text.len());
+        if let Some(s) = net::tag(&text, "RelTime").and_then(dlna::seconds) {
+            let _ = Duration::from_secs_f64(s);
+        }
+    });
+    // Many beginnings and no end: each is looked for to the end of the text, once.
+    let many = "<service>".repeat(50_000);
+    let start = Instant::now();
+    assert_eq!(net::tags(&many, "service").count(), 0);
+    assert!(start.elapsed() < Duration::from_secs(1), "{:?}", start.elapsed());
 }

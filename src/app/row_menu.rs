@@ -44,8 +44,8 @@ pub(super) fn row_offers(action: RowAction, track: &Track) -> bool {
     match action {
         RowAction::Artist => !track.artist.trim().is_empty(),
         RowAction::Album => !track.album.trim().is_empty(),
-        // A song from an attached source is played from it, and not copied.
-        RowAction::Download => !track.is_local() && rillune_core::plugin::manager().named(&track.source).is_none(),
+        // A song from an attached source, or from TIDAL, is played from it, and not copied.
+        RowAction::Download => !track.is_local() && !rillune_core::source::tidal::is_tidal(track) && rillune_core::plugin::manager().named(&track.source).is_none(),
         RowAction::Link => track.location.starts_with("https://"),
         _ => true,
     }
@@ -147,6 +147,7 @@ impl PlayerApp {
                 saved.blocked = !saved.blocked;
                 match self.store.upsert(&saved) {
                     Ok(()) => {
+                        self.columns_touch(&saved);
                         self.status = if saved.blocked {
                             format!(
                                 "{} is hidden from searches. Unblock it from its menu.",
@@ -159,6 +160,15 @@ impl PlayerApp {
                     }
                     Err(error) => self.status = error.to_string(),
                 }
+            }
+            // Columns has no artist or album page: its collection narrowed to them is one.
+            RowAction::Artist | RowAction::Album if crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns => {
+                self.columns.facet = if action == RowAction::Artist {
+                    super::columns::Facet { artist: Some(track.artist.trim().to_string()), ..Default::default() }
+                } else {
+                    super::columns::Facet { album: Some(track.album.trim().to_string()), ..Default::default() }
+                };
+                self.navigate(Page::Library, cx);
             }
             RowAction::Artist => self.navigate(Page::Group { kind: "Artist", name: track.artist.clone() }, cx),
             RowAction::Album => self.navigate(Page::Group { kind: "Album", name: track.album.clone() }, cx),
@@ -193,6 +203,8 @@ mod tests {
         let file = crate::model::Track { source: "Local".into(), artist: "A".into(), ..Default::default() };
         assert!(row_offers(RowAction::Artist, &file) && !row_offers(RowAction::Album, &file));
         assert!(!row_offers(RowAction::Download, &file) && !row_offers(RowAction::Link, &file));
+        let theirs = crate::model::Track { source: "TIDAL".into(), id: "tidal:1".into(), location: "https://tidal.com/browse/track/1".into(), ..Default::default() };
+        assert!(!row_offers(RowAction::Download, &theirs) && row_offers(RowAction::Link, &theirs), "TIDAL's songs are not downloaded");
         let at = |location: &str| crate::model::Track { location: location.into(), ..Default::default() };
         assert_eq!(row_label(RowAction::Like, false, false), "Like");
         assert_eq!(row_label(RowAction::Like, true, false), "Unlike");

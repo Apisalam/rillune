@@ -1,17 +1,20 @@
 // The update: what it brings, one press, and the new Rillune opens. It never leaves Rillune.
 
-import { Theme } from "theme.slint";
+import { Theme, KeysIn, KeysRound } from "theme.slint";
 import { Updater, Prefs } from "state.slint";
 import { Button, Scrim, Sheet } from "widgets.slint";
 import { Mark } from "welcome.slint";
 
 export component UpdateLayer inherits Rectangle {
-    Scrim { }
+    in property <bool> leaving;
+    Scrim { leaving: root.leaving; }
+    first := KeysIn { leaving: root.leaving; }
     // While it is being put in place there is nothing to go back to.
-    TouchArea { clicked => { if (Updater.stage == 0 || Updater.stage == 4) { Updater.later(); } } }
+    TouchArea { enabled: !root.leaving; clicked => { if (Updater.stage == 0 || Updater.stage == 4) { Updater.later(); } } }
     Sheet {
+        leaving: root.leaving;
         width: min(580px, root.width - 48px);
-        height: min(Updater.stage == 0 ? 560px : 372px, root.height - 32px);
+        height: min(Updater.stage == 0 ? 560px : Updater.stage == 4 ? 296px : 336px, root.height - 32px);
         radius: 28px * Theme.corner;
         rise: 18px;
         TouchArea { }
@@ -55,8 +58,8 @@ export component UpdateLayer inherits Rectangle {
                     x: 32px;
                     width: parent.width - 64px;
                     height: parent.height;
-                    viewport-width: self.width;
-                    viewport-height: list.preferred-height;
+                    content-width: self.width;
+                    content-height: list.preferred-height;
                     list := VerticalLayout {
                         width: notes.width;
                         padding-top: 6px;
@@ -104,7 +107,7 @@ export component UpdateLayer inherits Rectangle {
                         x: 0;
                         width: parent.width * max(0.02, Updater.part);
                         border-radius: 4px;
-                        background: Theme.accent;
+                        background: Theme.lit;
                         animate width { duration: Theme.t-normal; }
                     }
                 }
@@ -139,4 +142,5 @@ export component UpdateLayer inherits Rectangle {
             }
         }
     }
+    KeysRound { round => { first.focus(); } }
 }

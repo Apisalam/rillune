@@ -11,6 +11,14 @@ class SceneDelegate: FlutterSceneDelegate {
       self.window = window
       window.makeKeyAndVisible()
     }
+    // There is one player, and one window can show it. A second one on an iPad would leave the
+    // first standing still, so that one goes.
+    let app = UIApplication.shared
+    if app.supportsMultipleScenes {
+      for other in app.openSessions where other != session && other.role == session.role {
+        app.requestSceneSessionDestruction(other, options: nil, errorHandler: nil)
+      }
+    }
     super.scene(scene, willConnectTo: session, options: connectionOptions)
     if let url = connectionOptions.urlContexts.first?.url { Phone.shared.opened(url.absoluteString) }
   }

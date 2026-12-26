@@ -1,10 +1,11 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
-import 'dart:typed_data';
 import 'dart:ui' as ui;
 
+import 'package:flutter/foundation.dart';
 import 'package:flutter/gestures.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -173,7 +174,7 @@ class _HaloState extends State<Halo> {
         maxWidth: size,
         maxHeight: size,
         child: AnimatedSwitcher(
-          duration: const Duration(milliseconds: 600),
+          duration: t.moves ? const Duration(milliseconds: 600) : Duration.zero,
           child: Opacity(key: ValueKey(on), opacity: t.light ? widget.strength * .55 : widget.strength, child: RawImage(image: image, width: size, height: size, fit: BoxFit.fill, filterQuality: FilterQuality.medium)),
         ),
       ),
@@ -294,13 +295,16 @@ class _DiscPainter extends CustomPainter {
 
 /// A song as its waveform. It is pulled, or pressed, to another place.
 class Tide extends StatefulWidget {
-  const Tide({super.key, required this.levels, required this.share, this.height = 56, this.onSeek, this.live = false, this.knob = true, this.label});
+  const Tide({super.key, required this.levels, required this.share, this.tick, this.height = 56, this.onSeek, this.live = false, this.knob = true, this.label});
   final List<int>? levels;
   final double Function() share;
   final double height;
   final void Function(double)? onSeek;
   final bool live, knob;
   final String Function(double)? label;
+
+  /// When it is drawn again. Nothing is built or laid out for that.
+  final Listenable? tick;
   @override
   State<Tide> createState() => _TideState();
 }
@@ -309,10 +313,29 @@ class _TideState extends State<Tide> with SingleTickerProviderStateMixin {
   late final grow = AnimationController(vsync: this, duration: const Duration(milliseconds: 620), value: widget.levels == null ? 0 : 1);
   List<int>? old;
   double? held;
+  Timer? stays;
+  String? said;
+
+  double get share => held ?? widget.share();
+
+  @override
+  void initState() {
+    super.initState();
+    widget.tick?.addListener(says);
+  }
+
+  /// Whoever listens to the screen hears where the song is now, and not where it was.
+  void says() {
+    if (widget.label != null && SemanticsBinding.instance.semanticsEnabled && widget.label!(share) != said) setState(() {});
+  }
 
   @override
   void didUpdateWidget(Tide before) {
     super.didUpdateWidget(before);
+    if (before.tick != widget.tick) {
+      before.tick?.removeListener(says);
+      widget.tick?.addListener(says);
+    }
     if (!identical(before.levels, widget.levels)) {
       old = before.levels;
       context.tone.moves ? grow.forward(from: 0) : grow.value = 1;
@@ -321,32 +344,43 @@ class _TideState extends State<Tide> with SingleTickerProviderStateMixin {
 
   @override
   void dispose() {
+    widget.tick?.removeListener(says);
+    stays?.cancel();
     grow.dispose();
     super.dispose();
   }
 
-  void to(double x, double w) => setState(() => held = (x / w).clamp(0, 1));
+  void to(double x, double w) {
+    stays?.cancel();
+    setState(() => held = (x / w).clamp(0, 1));
+  }
+
   void leave() {
     final to = held;
     if (to != null) widget.onSeek?.call(to);
     // It stays where it was let go until the player says it is there.
-    Future<void>.delayed(const Duration(milliseconds: 320), () => mounted ? setState(() => held = null) : null);
+    stays?.cancel();
+    stays = Timer(const Duration(milliseconds: 320), drop);
   }
+
+  /// The finger went another way: down, to close the player. Nothing was chosen.
+  void drop() => mounted && held != null ? setState(() => held = null) : null;
 
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
-    return LayoutBuilder(builder: (_, box) {
+    final share = this.share;
+    said = widget.label?.call(share);
+    // Its size is settled from outside, so nothing round it is laid out when it changes.
+    return SizedBox(height: widget.onSeek == null ? widget.height : math.max(widget.height, finger), width: double.infinity, child: LayoutBuilder(builder: (_, box) {
       final w = box.maxWidth;
-      final share = held ?? widget.share();
-      Widget tide = AnimatedBuilder(
-        animation: grow,
-        builder: (_, _) => CustomPaint(
-          size: Size(w, widget.height),
-          painter: _TidePainter(widget.levels, old, Curves.easeOutCubic.transform(grow.value), share, t.accent, t.rest, t.on, widget.knob, held != null, widget.live && t.moves ? DateTime.now().millisecondsSinceEpoch / 1000 : null, !t.plain),
-        ),
+      Widget tide = CustomPaint(
+        size: Size(w, widget.height),
+        painter: _TidePainter(widget.levels, old, grow, () => this.share, t.accent, t.rest, t.on, widget.knob, held != null, widget.live && t.moves, !t.plain, widget.tick),
       );
       if (widget.onSeek == null) return tide;
+      // Drawn as low as it is asked for, and pressed anywhere around it.
+      if (widget.height < finger) tide = SizedBox(height: finger, child: Center(child: tide));
       tide = Stack(clipBehavior: Clip.none, children: [
         tide,
         if (held != null && widget.label != null)
@@ -365,7 +399,7 @@ class _TideState extends State<Tide> with SingleTickerProviderStateMixin {
       return Semantics(
         slider: true,
         label: 'Where the song is',
-        value: widget.label?.call(share),
+        value: said,
         increasedValue: widget.label?.call((share + .05).clamp(0, 1)),
         decreasedValue: widget.label?.call((share - .05).clamp(0, 1)),
         onIncrease: () => widget.onSeek!((share + .05).clamp(0, 1)),
@@ -374,6 +408,7 @@ class _TideState extends State<Tide> with SingleTickerProviderStateMixin {
           behavior: HitTestBehavior.opaque,
           onTapDown: (d) => to(d.localPosition.dx, w),
           onTapUp: (_) => leave(),
+          onTapCancel: drop,
           onHorizontalDragStart: (d) {
             HapticFeedback.selectionClick();
             to(d.localPosition.dx, w);
@@ -383,20 +418,22 @@ class _TideState extends State<Tide> with SingleTickerProviderStateMixin {
           child: tide,
         ),
       );
-    });
+    }));
   }
 }
 
 class _TidePainter extends CustomPainter {
-  _TidePainter(this.levels, this.old, this.grown, this.share, this.accent, this.rest, this.on, this.knob, this.held, this.time, this.shines);
+  _TidePainter(this.levels, this.old, this.grow, this.of, this.accent, this.rest, this.on, this.knob, this.held, this.live, this.shines, Listenable? tick) : super(repaint: Listenable.merge([grow, tick]));
   final List<int>? levels, old;
-  final double grown, share;
+  final Animation<double> grow;
+  final double Function() of;
   final Color accent, rest, on;
-  final bool knob, held, shines;
-  final double? time;
+  final bool knob, held, live, shines;
 
   @override
   void paint(Canvas canvas, Size size) {
+    final share = this.of().clamp(0.0, 1.0), grown = Curves.easeOutCubic.transform(grow.value);
+    final time = live ? DateTime.now().millisecondsSinceEpoch / 1000 : null;
     final n = (size.width / 5.2).floor().clamp(12, 96), gap = size.width / n * .4, w = size.width / n - gap, mid = size.height / 2;
     double of(List<int>? l, int i) {
       // Until there is an outline it is a calm line.
@@ -414,7 +451,7 @@ class _TidePainter extends CustomPainter {
     for (var i = 0; i < n; i++) {
       var h = ui.lerpDouble(of(old, i), of(levels, i), grown)!;
       // Where the song is, the water moves.
-      if (time != null && (i - at).abs() < 9) h *= 1 + .26 * math.sin(time! * 7 + i * 1.3) * (1 - (i - at).abs() / 9);
+      if (time != null && (i - at).abs() < 9) h *= 1 + .26 * math.sin(time * 7 + i * 1.3) * (1 - (i - at).abs() / 9);
       final half = (h.clamp(.05, 1) * size.height / 2);
       final rect = RRect.fromRectAndRadius(Rect.fromLTRB(i * (w + gap) + gap / 2, mid - half, i * (w + gap) + gap / 2 + w, mid + half), Radius.circular(w / 2));
       final part = (at - i).clamp(0.0, 1.0);
@@ -440,7 +477,7 @@ class _TidePainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_TidePainter old) => old.share != share || old.grown != grown || old.time != time || old.levels != levels || old.accent != accent || old.held != held || old.rest != rest;
+  bool shouldRepaint(_TidePainter old) => true;
 }
 
 /// A slider of the plain kind.
@@ -479,16 +516,19 @@ class _LineState extends State<Line> {
       widget.onEnd?.call(v);
     }
 
-    return Semantics(
-      slider: true,
-      label: widget.label,
-      value: widget.say?.call(widget.value) ?? '${(p * 100).round()}%',
-      increasedValue: widget.say?.call((widget.value + span * .05).clamp(widget.low, widget.high)) ?? '',
-      decreasedValue: widget.say?.call((widget.value - span * .05).clamp(widget.low, widget.high)) ?? '',
-      onIncrease: () => step(.05),
-      onDecrease: () => step(-.05),
-      child: LayoutBuilder(
-        builder: (_, box) => Pulled(
+    String say(double by) => widget.say?.call((widget.value + span * by).clamp(widget.low, widget.high)) ?? '${((p + by).clamp(0, 1) * 100).round()}%';
+    // What is laid out goes round what is said, and not the other way: a slider that is drawn
+    // again from inside its own words is lost to TalkBack.
+    return LayoutBuilder(
+      builder: (_, box) => Semantics(
+        slider: true,
+        label: widget.label,
+        value: say(0),
+        increasedValue: say(.05),
+        decreasedValue: say(-.05),
+        onIncrease: () => step(.05),
+        onDecrease: () => step(-.05),
+        child: Pulled(
           behavior: HitTestBehavior.opaque,
           onHorizontalDragStart: (_) => setState(() => held = true),
           onHorizontalDragUpdate: (d) => widget.onChanged(at(d.localPosition.dx, box.maxWidth)),
@@ -502,7 +542,7 @@ class _LineState extends State<Line> {
             widget.onEnd?.call(v);
           },
           child: SizedBox(
-            height: 40,
+            height: finger,
             width: box.maxWidth,
             child: Stack(alignment: Alignment.centerLeft, clipBehavior: Clip.none, children: [
               Container(height: 5, decoration: BoxDecoration(color: t.rest, borderRadius: BorderRadius.circular(3))),
@@ -564,31 +604,24 @@ class Bars extends StatefulWidget {
   State<Bars> createState() => _BarsState();
 }
 
-class _BarsState extends State<Bars> with SingleTickerProviderStateMixin {
-  late final beat = AnimationController(vsync: this, duration: const Duration(milliseconds: 1100));
-  @override
-  void dispose() {
-    beat.dispose();
-    super.dispose();
-  }
-
+class _BarsState extends State<Bars> {
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
-    widget.on && t.moves ? (beat.isAnimating ? null : beat.repeat()) : beat.stop();
-    return RepaintBoundary(child: CustomPaint(size: Size.square(widget.size), painter: _BarsPainter(beat, widget.color ?? t.lit)));
+    return Pace(on: widget.on && t.moves, fps: _BarsPainter.fps, builder: (_, tick) => CustomPaint(size: Size.square(widget.size), painter: _BarsPainter(tick, widget.color ?? t.lit)));
   }
 }
 
 class _BarsPainter extends CustomPainter {
   _BarsPainter(this.beat, this.color) : super(repaint: beat);
-  final Animation<double> beat;
+  static const fps = 30;
+  final ValueListenable<int> beat;
   final Color color;
   @override
   void paint(Canvas canvas, Size size) {
-    final w = size.width / 5;
+    final w = size.width / 5, at = beat.value / fps / 1.1;
     for (var i = 0; i < 3; i++) {
-      final h = size.height * (.35 + .65 * (.5 + .5 * math.sin((beat.value + i * .31) * 2 * math.pi)) * const [.7, 1, .8][i]);
+      final h = size.height * (.35 + .65 * (.5 + .5 * math.sin((at + i * .31) * 2 * math.pi)) * const [.7, 1, .8][i]);
       canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromLTWH(i * 2 * w, size.height - h, w, h), Radius.circular(w / 2)), Paint()..color = color);
     }
   }
@@ -631,6 +664,16 @@ class _SkyPainter extends CustomPainter {
 /// How much of the bottom the dock takes, so that the last row can be scrolled above it.
 double dockRoom(BuildContext context) => MediaQuery.viewPaddingOf(context).bottom + (wide(context) ? 116 : 158);
 bool wide(BuildContext context) => MediaQuery.sizeOf(context).width >= 760;
+
+/// A phone on its side: hardly any height, so that what stands above a list goes with it.
+bool low(BuildContext context) => MediaQuery.sizeOf(context).height < 560;
+
+/// Low, and with room for two things beside each other. Half a phone's screen is low and
+/// narrow: there one stays under the other, until hardly anything is left.
+bool lying(BuildContext context) => low(context) && (MediaQuery.sizeOf(context).width > 560 || MediaQuery.sizeOf(context).height < 380);
+
+/// Text so large that a word and what is chosen for it no longer fit in one line.
+bool roomy(BuildContext context) => MediaQuery.textScalerOf(context).scale(14) > 17.4;
 
 /// A page that scrolls under the dock, with the sky behind it.
 class Sheet extends StatelessWidget {
@@ -692,6 +735,111 @@ class _VeiledState extends State<_Veiled> {
   }
 }
 
+/// Something that is asked again and again while the app is seen. Behind another app, or with
+/// the screen off, it rests, and it is asked at once when the app is back.
+class Beat with WidgetsBindingObserver {
+  Beat(this.every, this.what) {
+    WidgetsBinding.instance.addObserver(this);
+    final now = WidgetsBinding.instance.lifecycleState;
+    if (now == null || _seen(now)) _on();
+  }
+  final Duration every;
+  final void Function() what;
+  Timer? _timer;
+  static bool _seen(AppLifecycleState s) => s == AppLifecycleState.resumed || s == AppLifecycleState.inactive;
+  void _on() => _timer ??= Timer.periodic(every, (_) => what());
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    if (!_seen(state)) {
+      _timer?.cancel();
+      _timer = null;
+    } else if (_timer == null) {
+      _on();
+      what();
+    }
+  }
+
+  void end() {
+    WidgetsBinding.instance.removeObserver(this);
+    _timer?.cancel();
+  }
+}
+
+/// Tells what moves slowly when to draw itself again, so many times a second and only while it is
+/// wanted and seen. An animation asks the phone for every picture its screen can show, sixty or a
+/// hundred and twenty a second, also where it uses four of them.
+class Pace extends StatefulWidget {
+  const Pace({super.key, required this.on, required this.fps, required this.builder});
+  final bool on;
+  final int fps;
+  final Widget Function(BuildContext, ValueListenable<int> tick) builder;
+  @override
+  State<Pace> createState() => _PaceState();
+}
+
+class _PaceState extends State<Pace> {
+  final tick = ValueNotifier(0);
+  Beat? beat;
+  int pace = 0;
+
+  void check() {
+    final now = widget.on && TickerMode.valuesOf(context).enabled ? widget.fps : 0;
+    if (now == pace) return;
+    pace = now;
+    beat?.end();
+    beat = now == 0 ? null : Beat(Duration(microseconds: 1000000 ~/ now), () => tick.value++);
+  }
+
+  @override
+  void didChangeDependencies() {
+    super.didChangeDependencies();
+    check();
+  }
+
+  @override
+  void didUpdateWidget(Pace old) {
+    super.didUpdateWidget(old);
+    check();
+  }
+
+  @override
+  void dispose() {
+    beat?.end();
+    tick.dispose();
+    super.dispose();
+  }
+
+  @override
+  Widget build(BuildContext context) => RepaintBoundary(child: widget.builder(context, tick));
+}
+
+/// Passes a beat on only when what is seen would be another: a screen on which nothing moved
+/// is not drawn again.
+class Changed implements Listenable {
+  Changed(this.tick, this.seen);
+  final Listenable tick;
+  final Object Function() seen;
+  final _told = <VoidCallback, VoidCallback>{};
+  @override
+  void addListener(VoidCallback listener) {
+    var was = seen();
+    void look() {
+      final now = seen();
+      if (now == was) return;
+      was = now;
+      listener();
+    }
+
+    tick.addListener(_told[listener] = look);
+  }
+
+  @override
+  void removeListener(VoidCallback listener) {
+    final look = _told.remove(listener);
+    if (look != null) tick.removeListener(look);
+  }
+}
+
 SliverToBoxAdapter one(Widget child) => SliverToBoxAdapter(child: child);
 
 /// The head of a page inside another: the way back, its name and what can be done.
@@ -710,7 +858,7 @@ class Head extends StatelessWidget {
         child: Row(children: [
           if (back && !mark) Tap(icon, 'Back', () => Navigator.maybePop(context)),
           if (mark && !wide(context)) ...[const Mark(size: 38), const SizedBox(width: 12)],
-          Expanded(child: Padding(padding: EdgeInsets.only(left: back && !mark ? 4 : 0), child: Semantics(header: true, child: mark ? FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(title, maxLines: 1, style: t.h1.copyWith(fontSize: 28))) : Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2)))),
+          Expanded(child: Padding(padding: EdgeInsets.only(left: back && !mark ? 4 : 0), child: Semantics(header: true, child: mark ? FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(title, maxLines: 1, style: t.h1.copyWith(fontSize: 28))) : Text(title, maxLines: roomy(context) ? 2 : 1, overflow: TextOverflow.ellipsis, style: t.h2)))),
           ...actions,
         ]),
       ),
@@ -719,9 +867,9 @@ class Head extends StatelessWidget {
 }
 
 class Choice extends StatelessWidget {
-  const Choice(this.label, {super.key, this.on = false, required this.onTap, this.icon, this.soft = false, this.height = 37, this.room = 0});
+  const Choice(this.label, {super.key, this.on = false, required this.onTap, this.icon, this.soft = false, this.pick = false, this.height = 37, this.room = 0});
   final String label;
-  final bool on, soft;
+  final bool on, soft, pick;
   final VoidCallback? onTap;
   final String? icon;
   final double height;
@@ -735,9 +883,10 @@ class Choice extends StatelessWidget {
     return Press(
       onTap: onTap,
       on: on,
+      pick: pick,
       label: label,
       child: Padding(
-        padding: EdgeInsets.symmetric(vertical: room),
+        padding: EdgeInsets.symmetric(vertical: math.max(room, (finger - height) / 2)),
         child: AnimatedContainer(
           duration: t.quick,
           constraints: BoxConstraints(minHeight: height),
@@ -754,13 +903,13 @@ class Choice extends StatelessWidget {
 }
 
 Widget choices(List<String> names, String on, void Function(String) tap, {double pad = 16}) => SizedBox(
-      height: 44,
+      height: finger,
       child: ListView.separated(
         scrollDirection: Axis.horizontal,
         padding: EdgeInsets.symmetric(horizontal: pad),
         itemCount: names.length,
         separatorBuilder: (_, _) => const SizedBox(width: 8),
-        itemBuilder: (_, i) => Choice(names[i], on: names[i] == on, onTap: () => tap(names[i]), room: 3.5),
+        itemBuilder: (_, i) => Choice(names[i], on: names[i] == on, pick: true, onTap: () => tap(names[i])),
       ),
     );
 
@@ -788,7 +937,8 @@ class Big extends StatelessWidget {
           decoration: BoxDecoration(color: on ? t.accent : t.tile, borderRadius: BorderRadius.circular(height / 2)),
           child: Row(mainAxisAlignment: MainAxisAlignment.center, spacing: 10, children: [
             if (icon != null) Glyph(icon!, size: 21, color: ink),
-            Flexible(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontSize: 16, color: ink))),
+            // Rather a little smaller than cut off.
+            Flexible(child: FittedBox(fit: BoxFit.scaleDown, child: Text(label, maxLines: 1, style: t.t1.copyWith(fontSize: 16, color: ink)))),
           ]),
         ),
       ),
@@ -806,16 +956,24 @@ class Flip extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
+    // Drawn 27 high, and pressed anywhere around it.
     final seen = GestureDetector(
       onTap: onTap,
+      behavior: HitTestBehavior.opaque,
       excludeFromSemantics: true,
-      child: AnimatedContainer(
-        duration: t.quick,
-        width: 46,
-        height: 27,
-        padding: const EdgeInsets.all(3),
-        decoration: BoxDecoration(color: on ? t.accent : t.high, borderRadius: BorderRadius.circular(14)),
-        child: AnimatedAlign(duration: t.quick, curve: Tone.ease, alignment: on ? Alignment.centerRight : Alignment.centerLeft, child: Container(width: 21, height: 21, decoration: BoxDecoration(color: on ? t.onAccent : t.faint, shape: BoxShape.circle))),
+      child: SizedBox(
+        width: finger,
+        height: finger,
+        child: Center(
+          child: AnimatedContainer(
+            duration: t.quick,
+            width: 46,
+            height: 27,
+            padding: const EdgeInsets.all(3),
+            decoration: BoxDecoration(color: on ? t.accent : t.high, borderRadius: BorderRadius.circular(14)),
+            child: AnimatedAlign(duration: t.quick, curve: Tone.ease, alignment: on ? Alignment.centerRight : Alignment.centerLeft, child: Container(width: 21, height: 21, decoration: BoxDecoration(color: on ? t.onAccent : t.faint, shape: BoxShape.circle))),
+          ),
+        ),
       ),
     );
     return label == null ? seen : Semantics(toggled: on, label: label, onTap: onTap, child: seen);
@@ -831,27 +989,61 @@ class Segments extends StatelessWidget {
   final double height;
   @override
   Widget build(BuildContext context) {
-    final t = context.tone;
+    final t = context.tone, scaler = MediaQuery.textScalerOf(context);
+    final style = t.t1.copyWith(fontSize: 13.5, fontWeight: FontWeight.w600);
     return Container(
-      padding: const EdgeInsets.all(4),
+      padding: const EdgeInsets.symmetric(horizontal: 4),
       decoration: BoxDecoration(color: t.tile, borderRadius: BorderRadius.circular(17)),
-      child: Row(spacing: 3, children: [
+      child: LayoutBuilder(builder: (_, box) {
+        // Where the longest does not fit, all of them are drawn smaller, and not that one alone.
+        final room = (box.maxWidth - 3 * (names.length - 1)) / names.length - 6;
+        var widest = 1.0;
+        for (final n in names) {
+          final p = TextPainter(text: TextSpan(text: n, style: style), textScaler: scaler, textDirection: TextDirection.ltr, maxLines: 1)..layout();
+          widest = math.max(widest, p.width);
+          p.dispose();
+        }
+        // Several words stand on two lines before they become too small to read.
+        final two = room / widest < .8 && names.every((n) => n.contains(' ')), size = scaler.scale(13.5) * math.min(1, room * (two ? 1.7 : 1) / widest);
+        return Row(spacing: 3, children: [
         for (final n in names)
           Expanded(
             child: Press(
               on: n == on,
+              pick: true,
               label: n,
               onTap: () => tap(n),
-              child: AnimatedContainer(
-                duration: t.quick,
-                constraints: BoxConstraints(minHeight: height),
-                alignment: Alignment.center,
-                decoration: BoxDecoration(color: n == on ? t.box : t.box.withValues(alpha: 0), borderRadius: BorderRadius.circular(13)),
-                child: FittedBox(fit: BoxFit.scaleDown, child: Text(n, style: t.t1.copyWith(fontSize: 13.5, color: n == on ? t.onBox : t.muted, fontWeight: n == on ? FontWeight.w600 : FontWeight.w500))),
+              // The rim above and below is pressed as well.
+              child: Padding(
+                padding: const EdgeInsets.symmetric(vertical: 4),
+                child: AnimatedContainer(
+                  duration: t.quick,
+                  constraints: BoxConstraints(minHeight: math.max(height, finger - 8)),
+                  alignment: Alignment.center,
+                  decoration: BoxDecoration(color: n == on ? t.box : t.box.withValues(alpha: 0), borderRadius: BorderRadius.circular(13)),
+                  child: two ? Text(n, maxLines: 2, textAlign: TextAlign.center, textScaler: TextScaler.noScaling, style: t.t1.copyWith(fontSize: size, color: n == on ? t.onBox : t.muted, fontWeight: n == on ? FontWeight.w600 : FontWeight.w500)) : FittedBox(fit: BoxFit.scaleDown, child: Text(n, textScaler: TextScaler.noScaling, style: t.t1.copyWith(fontSize: size, color: n == on ? t.onBox : t.muted, fontWeight: n == on ? FontWeight.w600 : FontWeight.w500))),
+                ),
               ),
             ),
           ),
-      ]),
+        ]);
+      }),
+    );
+  }
+}
+
+/// A word and what is chosen for it: side by side, and one above the other when text is large.
+class Pick extends StatelessWidget {
+  const Pick(this.name, this.child, {super.key, this.width = 84});
+  final String name;
+  final Widget child;
+  final double width;
+  @override
+  Widget build(BuildContext context) {
+    final word = Text(name, style: context.tone.t1);
+    return Padding(
+      padding: const EdgeInsets.symmetric(vertical: 5),
+      child: roomy(context) ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 6, children: [word, child]) : Row(children: [SizedBox(width: width, child: word), Expanded(child: child)]),
     );
   }
 }
@@ -885,9 +1077,10 @@ class Entry extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.tone;
     final body = Padding(
-      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 10),
+      // As high as ever: a switch at the end fills more of it.
+      padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 8),
       child: ConstrainedBox(
-        constraints: const BoxConstraints(minHeight: 44),
+        constraints: const BoxConstraints(minHeight: finger),
         child: Row(spacing: 14, children: [
           ?lead,
           if (icon != null) Plate(icon!),
@@ -977,7 +1170,10 @@ class Failed extends StatelessWidget {
   final VoidCallback again;
   @override
   Widget build(BuildContext context) => App.it.settings['offline'] == true
-      ? const Nothing('New moon', 'You are offline. Your own songs and downloads still play.', icon: 'offline', moon: .04)
+      ? Nothing('New moon', 'You are offline. Your own songs and downloads still play.', icon: 'offline', moon: .04, action: 'Go online', onTap: () async {
+          await App.it.set('offline', false);
+          again();
+        })
       : Nothing('That did not work', why, icon: 'alert', moon: .1, action: 'Try again', onTap: again);
 }
 
@@ -1001,6 +1197,8 @@ class Arrive extends StatefulWidget {
 
 class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
   late final a = AnimationController(vsync: this, duration: const Duration(milliseconds: 460));
+  late final c = CurvedAnimation(parent: a, curve: Tone.ease);
+  late final up = Tween(begin: const Offset(0, .06), end: Offset.zero).animate(c);
   @override
   void initState() {
     super.initState();
@@ -1009,16 +1207,13 @@ class _ArriveState extends State<Arrive> with SingleTickerProviderStateMixin {
 
   @override
   void dispose() {
+    c.dispose();
     a.dispose();
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) {
-    if (!context.tone.moves) return widget.child;
-    final c = CurvedAnimation(parent: a, curve: Tone.ease);
-    return FadeTransition(opacity: c, child: SlideTransition(position: Tween(begin: const Offset(0, .06), end: Offset.zero).animate(c), child: widget.child));
-  }
+  Widget build(BuildContext context) => context.tone.moves ? FadeTransition(opacity: c, child: SlideTransition(position: up, child: widget.child)) : widget.child;
 }
 
 // ------------------------------------------------------------------------- sheets
@@ -1142,7 +1337,7 @@ Future<String?> askName(BuildContext context, String title, String start, {Strin
       padding: const EdgeInsets.fromLTRB(16, 4, 16, 16),
       child: Column(mainAxisSize: MainAxisSize.min, spacing: 12, children: [Field(field, auto: true, onDone: (_) => done(c), hint: 'Name'), Big(button, () => done(c), on: true)]),
     ),
-  );
+  ).whenComplete(field.dispose);
 }
 
 Future<bool> sure(BuildContext context, String title, String note, String yes, {bool danger = true}) async =>
@@ -1161,7 +1356,21 @@ Future<bool> sure(BuildContext context, String title, String note, String yes, {
     ) ==
     true;
 
-Route<T> page<T>(Widget child) => MaterialPageRoute(builder: (_) => child);
+Route<T> page<T>(Widget child) => _Page(builder: (_) => child);
+
+/// Android tells every page that is the last of its own navigator about a back gesture. One in
+/// a tab leaves it alone while the player, a page or a sheet lies over it, and while another tab
+/// is seen: it closed along with what was in front, or in its place.
+class _Page<T> extends MaterialPageRoute<T> {
+  _Page({required super.builder});
+  @override
+  bool get popGestureEnabled {
+    final own = navigator;
+    if (own == null || !super.popGestureEnabled) return false;
+    final root = Navigator.of(own.context, rootNavigator: true);
+    return own == root || !root.canPop() && TickerMode.getValuesNotifier(own.context).value.enabled;
+  }
+}
 
 /// What is moved under the finger, taken hold of as soon as it is touched: the sheet it is
 /// in does not scroll instead. It tells where the finger is, and when it is lifted.
@@ -1221,7 +1430,7 @@ class _GrabState extends State<Grab> {
 /// Controls that are pulled in one direction inside something that scrolls in the other: a
 /// short pull is enough.
 class Pulled extends GestureDetector {
-  Pulled({super.key, super.behavior, super.onHorizontalDragStart, super.onHorizontalDragUpdate, super.onHorizontalDragEnd, super.onHorizontalDragCancel, super.onTapDown, super.onTapUp, super.child});
+  Pulled({super.key, super.behavior, super.onHorizontalDragStart, super.onHorizontalDragUpdate, super.onHorizontalDragEnd, super.onHorizontalDragCancel, super.onTapDown, super.onTapUp, super.onTapCancel, super.child});
   @override
   Widget build(BuildContext context) => MediaQuery(
         data: MediaQuery.of(context).copyWith(gestureSettings: const DeviceGestureSettings(touchSlop: 4)),

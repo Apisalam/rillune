@@ -33,9 +33,12 @@ class _HomeState extends State<HomeScreen> {
   List<Map> jump = [], mixes = [], artists = [], out = [], shelves = [], dj = [];
   bool ready = false, making = false;
   String chip = 'All', failed = '';
+
+  /// Why the listener's own part could not be read.
+  String unread = '';
   Timer? settle;
   DateTime asked = DateTime.fromMillisecondsSinceEpoch(0);
-  int version = -1;
+  int version = -1, services = App.it.services;
 
   @override
   void initState() {
@@ -55,6 +58,14 @@ class _HomeState extends State<HomeScreen> {
   }
 
   void changed() {
+    // Signed in to a service, or out of one: what it brings to Home comes, or goes, at once.
+    if (services != App.it.services) {
+      services = App.it.services;
+      version = App.it.libraryVersion;
+      if (!App.it.tidalIn && chip == 'TIDAL') chip = 'All';
+      load();
+      return;
+    }
     if (version == App.it.libraryVersion) return mounted ? setState(() {}) : null;
     version = App.it.libraryVersion;
     front();
@@ -79,8 +90,11 @@ class _HomeState extends State<HomeScreen> {
         jump = mapsOf(got['jump']);
         artists = mapsOf(got['artists']);
         out = mapsOf(got['out']);
+        unread = '';
       });
-    } catch (_) {}
+    } catch (e) {
+      if (mounted) setState(() => unread = '$e');
+    }
   }
 
   Future<void> today() async {
@@ -155,7 +169,8 @@ class _HomeState extends State<HomeScreen> {
       small: .985,
       onTap: () => openIt(j),
       child: LayoutBuilder(builder: (_, box) {
-        final w = box.maxWidth, h = wide(context) ? 210.0 : 178.0;
+        // Large text has more room, and is not cut off.
+        final w = box.maxWidth, h = (wide(context) ? 210.0 : 178.0) + 44 * math.max(0, MediaQuery.textScalerOf(context).scale(14) / 14 - 1);
         return Container(
           height: h,
           margin: const EdgeInsets.symmetric(horizontal: 16),
@@ -163,7 +178,8 @@ class _HomeState extends State<HomeScreen> {
           clipBehavior: Clip.antiAlias,
           child: Stack(children: [
             Positioned(right: 0, top: (h - 250) / 2, child: j['kind'] == 'mix' ? MixArt(MixArt.of(tracksOf(mixes.where((m) => m['key'] == j['key']).firstOrNull?['tracks'])), '', size: 250, radius: 0) : Cover('${j['art']}', size: 250, radius: 0, icon: j['kind'] == 'liked' ? 'liked' : 'note')),
-            Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [t.box, t.box, t.box.withValues(alpha: .78), t.box.withValues(alpha: 0)], stops: [0, math.max(.1, 1 - 262 / w), .58, .96])))),
+            // Only over the picture, so that it comes out of the card softly on every width.
+            Positioned(top: 0, bottom: 0, right: 0, width: 262, child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [t.box, t.box, t.box.withValues(alpha: .78), t.box.withValues(alpha: 0)], stops: const [0, .05, .4, .94])))),
             Positioned(
               left: 20,
               top: 16,
@@ -281,7 +297,7 @@ class _HomeState extends State<HomeScreen> {
     ]);
   }
 
-  /// TIDAL is never shown beside another service (its approval and design guidelines): its
+  /// TIDAL is never shown beside another service (TIDAL's design guidelines): its
   /// row and what you were in on TIDAL are under the TIDAL chip only, and nothing of it elsewhere.
   bool get onTidal => chip == 'TIDAL';
   static bool _ofTidal(Map m) => '${m['key'] ?? m['id'] ?? ''}'.startsWith('tidal:') || '${m['song'] ?? ''}'.startsWith('tidal:');
@@ -371,8 +387,9 @@ class _HomeState extends State<HomeScreen> {
             child: Row(spacing: 10, children: [Glyph('offline', size: 18, color: t.muted), Expanded(child: Text('Working offline', style: t.t2)), Press(onTap: () async {
               await App.it.set('offline', false);
               await load();
-            }, child: Padding(padding: const EdgeInsets.all(6), child: Text('Go online', style: t.t1.copyWith(fontSize: 13.5, color: t.lit))))]),
+            }, child: Container(constraints: const BoxConstraints(minHeight: finger, minWidth: finger), padding: const EdgeInsets.symmetric(horizontal: 6), alignment: Alignment.center, child: Text('Go online', style: t.t1.copyWith(fontSize: 13.5, color: t.lit))))]),
           )),
+        if (onTidal) one(const TidalAbout()),
         // Nothing to go by yet: this is where they say whom they listen to.
         if (ready && !empty && !making && jump.isEmpty && mixes.isEmpty && artists.isEmpty && chip != 'Songs' && chip != 'Albums' && !onTidal) one(_invite(t)),
         for (final (i, p) in parts.indexed) one(Arrive(i, child: Padding(padding: EdgeInsets.only(top: i == 0 ? 0 : 18), child: p))),
@@ -387,8 +404,8 @@ class _HomeState extends State<HomeScreen> {
           )),
         if (empty && chip != 'All')
           one(Nothing('Nothing of that here now', 'Search finds all of it.', icon: 'filter', small: true, action: 'Show everything', onTap: () => setState(() => chip = 'All')))
-        else if (empty && failed.isNotEmpty)
-          one(Failed(failed, load))
+        else if (empty && (failed.isNotEmpty || unread.isNotEmpty))
+          one(Failed(failed.isEmpty ? unread : failed, load))
         else if (empty)
           one(Nothing('Your mixes start with the first song', 'Pick the artists you listen to, or play something, and this page is yours.', moon: .12, action: 'Pick artists', onTap: pick)),
       ],

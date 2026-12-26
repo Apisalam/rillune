@@ -11,9 +11,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-export WINIT_UNIX_BACKEND=wayland
+. tools/linux-screen.sh
 build=${BUILD:-release}
 seconds=${WATCH_SECONDS:-10}
 ceiling=${IDLE_FPS_CEILING:-30}
@@ -60,7 +58,7 @@ watch() {
   shift
   env RILLUNE_OFFLINE=1 RILLUNE_DATA_DIR="$data" \
     RILLUNE_WATCH="$data/$label.json" RILLUNE_WATCH_MS=$((seconds * 1000)) "$@" \
-    timeout $((seconds + 20)) "$binary" >"$data/$label.log" 2>&1
+    timeout $((seconds + 20)) "$binary" --full >"$data/$label.log" 2>&1
   printf '%-10s exit=%s\n' "$label" "$?"
 }
 watch home
@@ -70,7 +68,7 @@ watch mini env RILLUNE_MINI=1
 
 # One run with the threads read out, so a worker that spins while nothing is asked of it
 # shows up here rather than in a listener's battery.
-env RILLUNE_OFFLINE=1 RILLUNE_DATA_DIR="$data" RILLUNE_PAGE=library "$binary" >/dev/null 2>&1 &
+env RILLUNE_OFFLINE=1 RILLUNE_DATA_DIR="$data" RILLUNE_PAGE=library "$binary" --full >/dev/null 2>&1 &
 pid=$!
 sleep "$seconds"
 python3 - "$pid" > "$data/threads.json" <<'PY'

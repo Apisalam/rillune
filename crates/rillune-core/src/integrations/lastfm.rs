@@ -313,19 +313,22 @@ impl Api {
                 .post(API)
                 .header("Content-Type", "application/x-www-form-urlencoded")
                 .body(encoded)
-                .send()?
+                .send()
         } else {
-            self.client.get(format!("{API}?{encoded}")).send()?
+            self.client.get(format!("{API}?{encoded}")).send()
         };
-        let value: serde_json::Value = response.json()?;
+        // The error's own words would carry the address, and with it the key and the token.
+        let response = response.map_err(|e| anyhow::anyhow!(crate::source::http::explain(&e.without_url())))?;
+        let value: serde_json::Value = serde_json::from_slice(&crate::source::http::body(response, 1024 * 1024)?)
+            .map_err(|_| anyhow::anyhow!("Last.fm answered in a way Rillune cannot read. Try again later."))?;
         if let Some(code) = value.get("error").and_then(|code| code.as_i64()) {
             return Err(Refused {
                 code,
                 message: value
                     .get("message")
                     .and_then(|m| m.as_str())
-                    .unwrap_or("no reason given")
-                    .to_string(),
+                    .map(|m| crate::outside::line(&crate::secret::clean(m), 200))
+                    .unwrap_or_else(|| "no reason given".into()),
             }
             .into());
         }
@@ -421,27 +424,23 @@ fn write_private(path: &Path, text: &str) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
     }
-    let temporary = path.with_extension("tmp");
-    std::fs::write(&temporary, text)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&temporary, std::fs::Permissions::from_mode(0o600));
-    }
-    std::fs::rename(&temporary, path)
+    crate::outside::write(path, text.as_bytes(), true)
 }
 
 fn load_queue(data: &Path) -> Vec<Pending> {
-    std::fs::read_to_string(queue_path(data))
-        .ok()
-        .and_then(|text| serde_json::from_str(&text).ok())
-        .unwrap_or_default()
+    let path = queue_path(data);
+    let Ok(bytes) = std::fs::read(&path) else { return Vec::new() };
+    serde_json::from_slice(&bytes).unwrap_or_else(|_| {
+        // Weeks of listening may be in it: it is not written over.
+        crate::outside::set_aside(&path);
+        Vec::new()
+    })
 }
 
 fn store_queue(data: &Path, queue: &[Pending]) {
     let path = queue_path(data);
     if queue.is_empty() {
-        let _ = std::fs::remove_file(path);
+        let _ = crate::outside::forget(&path);
     } else if let Ok(text) = serde_json::to_string(queue) {
         let _ = write_private(&path, &text);
     }
@@ -502,16 +501,18 @@ fn run(data: PathBuf, mut api: Api, jobs: mpsc::Receiver<Job>, report: async_cha
         // Whatever a previous run could not send goes now.
         flush(&api, found, &mut queue, &data, &tell);
     }
-    while let Ok(job) = jobs.recv() {
+    // What was asked while the browser was open comes first.
+    let mut later = std::collections::VecDeque::new();
+    while let Some(job) = later.pop_front().or_else(|| jobs.recv().ok()) {
         match job {
             Job::Account { key, secret } => api = Api::new(&key, &secret),
             Job::Cancel => {}
             Job::Disconnect => {
                 session = None;
-                let _ = std::fs::remove_file(session_path(&data));
+                let _ = crate::outside::forget(&session_path(&data));
                 tell(Report::Disconnected);
             }
-            Job::Connect => match approve(&api, &jobs, &tell) {
+            Job::Connect => match approve(&api, &jobs, &mut later, &tell) {
                 Ok(Some(found)) => {
                     if let Ok(text) = serde_json::to_string(&found) {
                         let _ = write_private(&session_path(&data), &text);
@@ -603,6 +604,7 @@ fn flush(
 fn approve(
     api: &Api,
     jobs: &mpsc::Receiver<Job>,
+    later: &mut std::collections::VecDeque<Job>,
     tell: &impl Fn(Report),
 ) -> anyhow::Result<Option<Session>> {
     let token = api.token()?;
@@ -615,8 +617,16 @@ fn approve(
     while started.elapsed() < APPROVAL_FOR {
         match jobs.recv_timeout(APPROVAL_EVERY) {
             Ok(Job::Cancel) | Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
-            // Anything else that arrives while the browser is open waits for a session.
-            Ok(_) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            Ok(Job::Connect) | Err(mpsc::RecvTimeoutError::Timeout) => {}
+            // Anything else that arrives while the browser is open waits for a session. Only
+            // the newest song is still playing by then.
+            Ok(job) => {
+                if matches!(job, Job::NowPlaying(_)) {
+                    later.retain(|j| !matches!(j, Job::NowPlaying(_)));
+                }
+                later.push_back(job);
+                continue;
+            }
         }
         match api.session(&token) {
             Ok(session) if !session.key.is_empty() => return Ok(Some(session)),
@@ -769,6 +779,28 @@ mod tests {
         assert_eq!(song.title, "Queen - Live (Remix)");
         let song = Song::tidy("", "", "", 0.);
         assert_eq!((song.artist.as_str(), song.title.as_str()), ("Unknown Artist", "Untitled"));
+    }
+
+    #[test]
+    fn a_queue_that_cannot_be_read_is_kept_aside() {
+        let dir = std::env::temp_dir().join(format!("rillune-lastfm-torn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(queue_path(&dir), "[{\"song\":{\"artist\":\"A").unwrap();
+        assert!(load_queue(&dir).is_empty());
+        store_queue(&dir, &[Pending { song: Song::default(), timestamp: 1 }]);
+        assert_eq!(std::fs::read_to_string(dir.join("lastfm-queue.json.unreadable")).unwrap(), "[{\"song\":{\"artist\":\"A");
+        assert_eq!(load_queue(&dir).len(), 1);
+        std::fs::write(session_path(&dir), "{\"key\":").unwrap();
+        assert_eq!(saved_session(&dir), None);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn broken_names_are_tidied_like_any_other() {
+        crate::outside::broken::all("lastfm names", 8000, &["Daft İ - One [HD] (Official Video) - x".as_bytes(), "M83 - Topic".as_bytes()], |b| {
+            let text = crate::outside::text(b);
+            Song::tidy(&text, &text, &text, f64::INFINITY);
+        });
     }
 
     #[test]

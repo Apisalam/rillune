@@ -1,5 +1,6 @@
 import 'dart:async';
 import 'dart:io';
+import 'dart:math' as math;
 
 import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
@@ -41,7 +42,7 @@ Widget flag(String key, String title, [String note = '', bool phone = false]) {
 }
 
 const gap = SizedBox(height: 12);
-Widget small(BuildContext context, String text) => Padding(padding: const EdgeInsets.fromLTRB(22, 14, 22, 8), child: Text(text, style: context.tone.h3));
+Widget small(BuildContext context, String text) => Padding(padding: const EdgeInsets.fromLTRB(22, 14, 22, 8), child: Semantics(header: true, child: Text(text, style: context.tone.h3)));
 Widget words(BuildContext context, String text) => Padding(padding: const EdgeInsets.fromLTRB(22, 8, 22, 0), child: Text(text, style: context.tone.t2));
 void go(BuildContext context, Widget to) => Navigator.of(context).push(page(to));
 
@@ -85,6 +86,12 @@ class _SettingsState extends State<SettingsScreen> {
     ('First steps again', 'Welcome, setup', () => const AboutScreen()),
     ('Stats', 'What you played', () => const StatsScreen()),
   ];
+
+  @override
+  void dispose() {
+    field.dispose();
+    super.dispose();
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -164,6 +171,7 @@ class Preview extends StatelessWidget {
     return Expanded(
       child: Press(
         on: on,
+        pick: true,
         label: name,
         onTap: onTap,
         child: Column(spacing: 9, children: [
@@ -183,13 +191,14 @@ class Preview extends StatelessWidget {
                   child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                     Container(height: 9, width: 48, decoration: BoxDecoration(color: p.text, borderRadius: BorderRadius.circular(5))),
                     const SizedBox(height: 9),
-                    Row(spacing: 5, children: [for (final c in [p.box, p.accent]) Expanded(child: AspectRatio(aspectRatio: 1, child: DecoratedBox(decoration: BoxDecoration(color: c, borderRadius: t.r(9)))))]),
+                    // On a wide screen they grow no higher than there is room for.
+                    ConstrainedBox(constraints: const BoxConstraints(maxHeight: 62), child: Row(spacing: 5, children: [for (final c in [p.box, p.accent]) Expanded(child: AspectRatio(aspectRatio: 1, child: DecoratedBox(decoration: BoxDecoration(color: c, borderRadius: t.r(9)))))])),
                     const Spacer(),
                     Container(
                       height: 26,
                       padding: const EdgeInsets.symmetric(horizontal: 4),
                       decoration: BoxDecoration(gradient: p.barFill, borderRadius: BorderRadius.circular(13), border: Border.all(color: p.edge)),
-                      child: Row(spacing: 5, children: [
+                      child: Row(spacing: 4, children: [
                         Container(width: 18, height: 18, decoration: BoxDecoration(color: p.high, shape: BoxShape.circle)),
                         Expanded(child: Container(height: 5, decoration: BoxDecoration(color: p.rest, borderRadius: BorderRadius.circular(3)))),
                         Container(width: 18, height: 18, decoration: BoxDecoration(color: p.accent, shape: BoxShape.circle)),
@@ -200,7 +209,7 @@ class Preview extends StatelessWidget {
               },
             ),
           ),
-          Text(name, maxLines: 1, style: t.t1.copyWith(fontSize: 13.5)),
+          Text(name, maxLines: 2, textAlign: TextAlign.center, style: t.t1.copyWith(fontSize: 13.5)),
         ]),
       ),
     );
@@ -214,28 +223,31 @@ class AccentRow extends StatelessWidget {
   Widget build(BuildContext context) {
     final t = context.tone, now = '${App.it.settings['accent']}'.toUpperCase();
     Color of(String hex) => Color(0xff000000 | (int.tryParse(hex.replaceFirst('#', ''), radix: 16) ?? 0));
-    Widget dot(double size, Color c, bool on, String label, VoidCallback tap, [Widget? child]) => Press(
+    Widget dot(double each, double size, Color c, bool on, String label, VoidCallback tap, [Widget? child]) => Press(
           on: on,
+          pick: true,
           label: label,
           haptic: true,
           onTap: tap,
-          child: AnimatedContainer(
+          // As high as a finger wants it, and pressed up to the next one.
+          child: SizedBox(width: each, height: finger, child: Center(child: AnimatedContainer(
             duration: t.quick,
             width: size,
             height: size,
             padding: const EdgeInsets.all(4),
             decoration: BoxDecoration(shape: BoxShape.circle, border: Border.all(color: on ? c : c.withValues(alpha: 0), width: 2.5)),
             child: Container(decoration: BoxDecoration(color: child == null ? c : null, shape: BoxShape.circle, border: child == null ? null : Border.all(color: t.faint, width: 1.5)), alignment: Alignment.center, child: child),
-          ),
+          ))),
         );
     final first = t.light ? const Color(0xffd49c83) : const Color(0xffa49fe0);
     final own = !accents.contains(now);
     return LayoutBuilder(builder: (_, box) {
-      final size = ((box.maxWidth - 28) / 8).clamp(34.0, 48.0);
-      return Wrap(spacing: 4, runSpacing: 4, children: [
-      dot(size, now == accents.first ? t.accent : first, now == accents.first, t.light ? 'Peach' : 'Lavender', () => App.it.set('accent', accents.first)),
-      for (final (i, a) in accents.skip(1).indexed) dot(size, of(a), now == a, const ['Blue', 'Teal', 'Green', 'Amber', 'Coral', 'Pink'][i], () => App.it.set('accent', a)),
-      dot(size, own ? t.accent : t.faint, own, 'Your own', () => ownAccent(context), Glyph('add', size: 17, color: t.muted)),
+      // Eight in a line where every one is wide enough for a finger, and else four above four.
+      final line = box.maxWidth / 8 >= 44, each = math.min(box.maxWidth / (line ? 8 : 4), 68.0).floorToDouble(), size = math.min(each - 4, 44.0);
+      return Wrap(children: [
+      dot(each, size, now == accents.first ? t.accent : first, now == accents.first, t.light ? 'Peach' : 'Lavender', () => App.it.set('accent', accents.first)),
+      for (final (i, a) in accents.skip(1).indexed) dot(each, size, of(a), now == a, const ['Blue', 'Teal', 'Green', 'Amber', 'Coral', 'Pink'][i], () => App.it.set('accent', a)),
+      dot(each, size, own ? t.accent : t.faint, own, 'Your own', () => ownAccent(context), Glyph('add', size: 17, color: t.muted)),
       ]);
     });
   }
@@ -256,11 +268,17 @@ Future<void> ownAccent(BuildContext context) async {
         settle = Timer(const Duration(milliseconds: 120), () => App.it.set('accent', '#${(color.toARGB32() & 0xffffff).toRadixString(16).padLeft(6, '0').toUpperCase()}'));
       }
 
-      Widget band(List<Color> colors, double at, void Function(double) to, String label) => Semantics(
-            slider: true,
-            label: label,
-            child: LayoutBuilder(
-              builder: (_, box) => Grab(
+      String share(double v) => '${(v.clamp(0, 1) * 100).round()}%';
+      Widget band(List<Color> colors, double at, void Function(double) to, String label) => LayoutBuilder(
+              builder: (_, box) => Semantics(
+                slider: true,
+                label: label,
+                value: share(at),
+                increasedValue: share(at + .05),
+                decreasedValue: share(at - .05),
+                onIncrease: () => to((at + .05).clamp(0, 1)),
+                onDecrease: () => to((at - .05).clamp(0, 1)),
+                child: Grab(
                 down: (o) => to((o.dx / box.maxWidth).clamp(0, 1)),
                 move: (o, _) => to((o.dx / box.maxWidth).clamp(0, 1)),
                 end: (_) {},
@@ -271,8 +289,7 @@ Future<void> ownAccent(BuildContext context) async {
                     Positioned(left: at * (box.maxWidth - 32), child: Container(width: 32, height: 32, decoration: BoxDecoration(color: color, shape: BoxShape.circle, border: Border.all(color: Colors.white, width: 3), boxShadow: t.shadow(.4)))),
                   ]),
                 ),
-              ),
-            ),
+              )),
           );
       return Padding(
         padding: const EdgeInsets.fromLTRB(22, 4, 22, 20),
@@ -301,14 +318,14 @@ class LookScreen extends StatelessWidget {
         return [
           Padding(
             padding: const EdgeInsets.symmetric(horizontal: 16),
-            child: Row(spacing: 12, children: [
+            child: Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 12, children: [
               Preview('Light', true, mode == 'Light', () => App.it.set('color_mode', 'Light')),
               Preview('Dark', false, mode == 'Dark', () => App.it.set('color_mode', 'Dark')),
               Preview('As the phone', null, mode != 'Light' && mode != 'Dark', () => App.it.set('color_mode', 'System')),
             ]),
           ),
           gap,
-          const Group([AccentRow()], pad: EdgeInsets.fromLTRB(12, 12, 12, 12)),
+          const Group([AccentRow()], pad: EdgeInsets.symmetric(horizontal: 12, vertical: 7)),
           gap,
           Group([
             flag('follow', 'Songs may change the accent', 'The whole app, and never a part of it', true),
@@ -320,20 +337,8 @@ class LookScreen extends StatelessWidget {
               ('Corners', 'corner_style', ['Sharp', 'Soft', 'Round'], ['Sharp', 'Soft', 'Round']),
               ('Rows', 'density', ['Compact', 'Comfortable', 'Spacious'], ['Tight', 'Normal', 'Wide']),
             ])
-              Padding(
-                padding: const EdgeInsets.symmetric(vertical: 5),
-                child: Row(children: [
-                  SizedBox(width: 84, child: Text(name, style: t.t1)),
-                  Expanded(child: Segments(shown, shown[options.indexOf('${s[key]}').clamp(0, 2)], (v) => App.it.set(key, options[shown.indexOf(v)]))),
-                ]),
-              ),
-            Padding(
-              padding: const EdgeInsets.symmetric(vertical: 5),
-              child: Row(children: [
-                SizedBox(width: 84, child: Text('Size', style: t.t1)),
-                Expanded(child: Segments(const ['Small', 'Normal', 'Large'], size < .95 ? 'Small' : size > 1.05 ? 'Large' : 'Normal', (v) => App.it.keep('text_size', v == 'Small' ? .9 : v == 'Large' ? 1.14 : 1.0))),
-              ]),
-            ),
+              Pick(name, Segments(shown, shown[options.indexOf('${s[key]}').clamp(0, 2)], (v) => App.it.set(key, options[shown.indexOf(v)]))),
+            Pick('Size', Segments(const ['Small', 'Normal', 'Large'], size < .95 ? 'Small' : size > 1.05 ? 'Large' : 'Normal', (v) => App.it.keep('text_size', v == 'Small' ? .9 : v == 'Large' ? 1.14 : 1.0))),
           ]),
         ];
       });
@@ -408,10 +413,12 @@ class _PlayingState extends State<PlayingSettings> {
           gap,
           Group([
             flag('normalize', 'Even loudness', 'Songs are as loud as each other'),
+            flag('automix', 'Automix', 'Where two songs fit, the beat of one runs into the beat of the next. Records stay as they were made.'),
             flag('autoplay', 'Keep playing similar songs', 'When the queue ends'),
             flag('best_copy', 'Play the best copy', 'Your own file or server first'),
             flag('offline', 'Work offline', 'Only what is on this phone'),
           ]),
+          words(context, 'Rillune listens to your songs for Automix on this phone itself. TIDAL\'s are never analysed, mixed or kept: they play as they are.'),
         ];
       });
 }
@@ -438,8 +445,8 @@ class LyricsSettings extends StatelessWidget {
           ),
           gap,
           Group(pad: const EdgeInsets.fromLTRB(16, 10, 16, 12), [
-            Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(children: [SizedBox(width: 92, child: Text('Size', style: t.t1)), Expanded(child: Segments(const ['Small', 'Normal', 'Large', 'Huge'], size < .9 ? 'Small' : size > 1.3 ? 'Huge' : size > 1.1 ? 'Large' : 'Normal', (v) => App.it.keep('words_size', switch (v) { 'Small' => .82, 'Large' => 1.18, 'Huge' => 1.4, _ => 1.0 })))])),
-            Padding(padding: const EdgeInsets.symmetric(vertical: 5), child: Row(children: [SizedBox(width: 92, child: Text('Typeface', style: t.t1)), Expanded(child: Segments(const ['Sans', 'Serif', 'Mono'], font, (v) => App.it.keep('words_font', v)))])),
+            Pick('Size', width: 92, Segments(const ['Small', 'Normal', 'Large', 'Huge'], size < .9 ? 'Small' : size > 1.3 ? 'Huge' : size > 1.1 ? 'Large' : 'Normal', (v) => App.it.keep('words_size', switch (v) { 'Small' => .82, 'Large' => 1.18, 'Huge' => 1.4, _ => 1.0 }))),
+            Pick('Typeface', width: 92, Segments(const ['Sans', 'Serif', 'Mono'], font, (v) => App.it.keep('words_font', v))),
           ]),
           gap,
           Group([
@@ -481,10 +488,11 @@ class _ServicesState extends State<ServicesScreen> {
     if (mounted && all is Map) setState(() => accounts = all);
   }
 
-  Future<void> out(String what) async {
-    await App.it.act(what);
+  Future<void> out(String what, [String said = '']) async {
+    if (await App.it.act(what) == null) return;
+    if (said.isNotEmpty) App.it.say(said);
     await read();
-    App.it.changed();
+    await App.it.readServices();
   }
 
   Future<void> server() => _form(context, 'Your music server', const [('Address', 'https://music.example.org'), ('Name', ''), ('Password', '')], 'Navidrome, Jellyfin with the Subsonic plugin, Airsonic and others. The password stays on this phone.', (f) => App.it.ask('server', {'server': f[0], 'user': f[1], 'password': f[2]})).then((_) async {
@@ -492,15 +500,37 @@ class _ServicesState extends State<ServicesScreen> {
         App.it.changed();
       });
 
-  /// TIDAL's own page, in the browser; it sends the listener back to the app, which finishes it.
+  /// The client ID a sign-in to TIDAL uses. Another one than was in use signs out of TIDAL, and
+  /// an empty one is the default of this build again.
+  Future<void> tidalClient() async {
+    await _form(context, 'TIDAL client ID', const [('Client ID', '')], 'From developer.tidal.com, for a build of your own. There is no secret. Leave it empty for the default of this build. Another one signs you out of TIDAL.', start: ['${App.it.settings['tidal_client'] ?? ''}'], (f) => App.it.ask('set', {'values': {'tidal_client': f[0].trim()}}), go: 'Save');
+    await read();
+    await App.it.readServices();
+  }
+
+  /// TIDAL's own page, in the browser. The browser brings the listener back to the app when it
+  /// can, and very often it cannot: TIDAL sends it to an address with no page behind it, so it
+  /// stands on one that cannot be found with the answer still in the bar. So the box for pasting
+  /// that address is open right away, and the sign-in finishes from either of the two — whichever
+  /// comes first, since TIDAL lets the address be used once. A sign-in that still waits is gone
+  /// on with rather than started again.
   Future<void> tidalIn() async {
     if (accounts['tidal']?['ready'] != true) {
-      await _form(context, 'TIDAL client ID', const [('Client ID', '')], 'From developer.tidal.com, for a build of your own. There is no secret.', start: ['${App.it.settings['tidal_client'] ?? ''}'], (f) => App.it.ask('set', {'values': {'tidal_client': f[0].trim()}}));
-      await read();
+      await tidalClient();
       if (accounts['tidal']?['ready'] != true) return;
     }
-    final url = await App.it.ask('tidal');
-    if (url is String && url.isNotEmpty) await App.it.here('open', url);
+    if (((accounts['tidal']?['left'] as num?) ?? 0) <= 0) {
+      // What went wrong is said: a sign-in that cannot start is not a button that does nothing.
+      final url = await App.it.act('tidal');
+      if (url is! String || url.isEmpty) return;
+      await App.it.browse(url);
+    }
+    if (!mounted) return;
+    final pasted = await sheet<bool>(context, title: 'Finish signing in to TIDAL', (c) => const TidalSignIn());
+    // Brought back by the browser instead, the app has said so already.
+    if (pasted == true) App.it.say('Signed in to TIDAL.');
+    await read();
+    await App.it.readServices();
   }
 
   Future<void> lastfm() => _form(context, 'Last.fm', const [('API key', ''), ('Shared secret', '')], 'From your own API account at last.fm/api. They stay on this phone.', start: ['${App.it.settings['lastfm_key'] ?? ''}'], (f) async {
@@ -528,10 +558,28 @@ class _ServicesState extends State<ServicesScreen> {
   Widget build(BuildContext context) => _Page('Music and services', (context, t) {
         final server_ = accounts['server'] as Map?, fm = accounts['lastfm'] as Map? ?? const {}, tidal = accounts['tidal'] as Map? ?? const {};
         Widget button(String label, bool strong, VoidCallback tap) => Choice(label, on: strong, onTap: tap, height: 40);
+        // A sign-in that waits for the browser goes on from where it was.
+        final waiting = tidal['in'] != true && ((tidal['left'] as num?) ?? 0) > 0;
         return [
           Group([
             if (tidal['offered'] == true)
-              Entry('TIDAL', icon: 'server', note: tidal['in'] == true ? '${tidal['about']}' : tidal['ready'] == true ? 'With your own subscription, in its full quality' : 'Needs a client ID from developer.tidal.com', end: button(tidal['in'] == true ? 'Sign out' : 'Sign in', tidal['in'] != true, tidal['in'] == true ? () => out('tidal_out') : tidalIn)),
+              Entry('TIDAL',
+                  icon: 'server',
+                  note: '${tidal['trouble'] ?? ''}'.isNotEmpty && !waiting
+                      ? '${tidal['trouble']}'
+                      : tidal['in'] == true
+                      ? '${tidal['about']}'
+                      : waiting
+                          ? 'Waiting for TIDAL\'s page in your browser'
+                          : tidal['ready'] == true
+                              ? '30-second previews; whole songs play in TIDAL\'s own app'
+                              : 'Needs a client ID from developer.tidal.com',
+                  end: button(tidal['in'] == true ? 'Sign out' : waiting ? 'Finish' : 'Sign in', tidal['in'] != true, tidal['in'] == true ? () => out('tidal_out', 'Signed out of TIDAL.') : tidalIn)),
+            if (tidal['offered'] == true)
+              Entry('TIDAL client ID',
+                  icon: 'link',
+                  note: tidal['client'] == null ? 'None yet' : '${tidal['client']} · ${tidal['own'] == true ? 'set by you' : 'the default of this build'}',
+                  end: button('Change', false, tidalClient)),
             Entry('Music server', icon: 'server', note: server_ == null ? 'Navidrome, Jellyfin, Subsonic' : '${server_['user']} on ${server_['server']}', end: button(server_ == null ? 'Sign in' : 'Sign out', server_ == null, server_ == null ? server : () => out('server_out'))),
             Entry('Last.fm', icon: 'stats', note: fm['user'] == null ? ('${fm['note'] ?? ''}'.isEmpty ? 'Counts what you listen to' : '${fm['note']}') : '${fm['user']}', end: button(fm['user'] == null ? 'Connect' : 'Disconnect', fm['user'] == null, fm['user'] == null ? lastfm : () => out('lastfm_out'))),
             if (fm['user'] != null) flag('lastfm_scrobble', 'Scrobble', 'Tell Last.fm what plays'),
@@ -553,10 +601,11 @@ class _ServicesState extends State<ServicesScreen> {
       });
 }
 
-Future<void> _form(BuildContext context, String title, List<(String, String)> names, String note, Future<void> Function(List<String>) send, {List<String> start = const []}) async {
+Future<void> _form(BuildContext context, String title, List<(String, String)> names, String note, Future<void> Function(List<String>) send, {List<String> start = const [], String go = 'Connect'}) async {
   final fields = [for (var i = 0; i < names.length; i++) TextEditingController(text: i < start.length ? start[i] : '')];
   var error = '', busy = false;
-  await sheet<void>(
+  try {
+    await sheet<void>(
     context,
     title: title,
     (c) => StatefulBuilder(
@@ -566,7 +615,7 @@ Future<void> _form(BuildContext context, String title, List<(String, String)> na
           Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text(note, style: c.tone.t2)),
           for (final (i, n) in names.indexed) Field(fields[i], hint: n.$2.isEmpty ? n.$1 : '${n.$1}: ${n.$2}', hidden: n.$1 == 'Password' || n.$1 == 'Shared secret', auto: i == 0, type: i == 0 && n.$1 == 'Address' ? TextInputType.url : null),
           if (error.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text(error, style: c.tone.t2.copyWith(color: c.tone.danger))),
-          Big(busy ? 'Connecting' : 'Connect', busy
+          Big(busy ? 'Connecting' : go, busy
               ? null
               : () async {
                   set(() {
@@ -588,7 +637,122 @@ Future<void> _form(BuildContext context, String title, List<(String, String)> na
         ]),
       ),
     ),
-  );
+    );
+  } finally {
+    // The boxes go with their sheet, and are not left behind.
+    for (final f in fields) {
+      f.dispose();
+    }
+  }
+}
+
+/// A TIDAL sign-in that waits for the browser, as the window's row has it: the time it has
+/// left, the box for the address the browser ended on, TIDAL's page again for a browser that
+/// did not open, and a new sign-in when TIDAL wants a new code. It goes by itself once the
+/// browser brought the answer back to the app; what was pasted and refused stays in the box.
+class TidalSignIn extends StatefulWidget {
+  const TidalSignIn({super.key});
+  @override
+  State<TidalSignIn> createState() => _TidalSignInState();
+}
+
+class _TidalSignInState extends State<TidalSignIn> {
+  final address = TextEditingController();
+  Timer? every;
+  int? left;
+  String page = '', error = '';
+  bool busy = false, read = false, done = false;
+
+  @override
+  void initState() {
+    super.initState();
+    look();
+    every = Timer.periodic(const Duration(seconds: 1), (_) => look());
+  }
+
+  @override
+  void dispose() {
+    every?.cancel();
+    address.dispose();
+    super.dispose();
+  }
+
+  /// Leaves once, whichever way the sign-in finished.
+  void leave(bool pasted) {
+    if (done || !mounted) return;
+    done = true;
+    Navigator.pop(context, pasted);
+  }
+
+  Future<void> look() async {
+    try {
+      final tidal = ((await App.it.ask('accounts')) as Map)['tidal'] as Map? ?? const {};
+      if (!mounted || done) return;
+      if (tidal['in'] == true) return leave(false);
+      setState(() {
+        read = true;
+        left = (tidal['left'] as num?)?.toInt();
+        page = '${tidal['page'] ?? ''}';
+      });
+    } catch (_) {}
+  }
+
+  Future<void> finish() async {
+    if (busy || address.text.trim().isEmpty) return;
+    setState(() {
+      busy = true;
+      error = '';
+    });
+    try {
+      await App.it.ask('tidal_finish', {'link': address.text.trim()});
+      leave(true);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          busy = false;
+          error = '$e';
+        });
+      }
+    }
+  }
+
+  /// A new sign-in, and so a new code: the old one is given up.
+  Future<void> again() async {
+    try {
+      final url = await App.it.ask('tidal');
+      if (url is String && url.isNotEmpty) await App.it.browse(url);
+      address.clear();
+      if (mounted) setState(() => error = '');
+      await look();
+    } catch (e) {
+      if (mounted) setState(() => error = '$e');
+    }
+  }
+
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone, waits = (left ?? 0) > 0;
+    final said = !read
+        ? ''
+        : left == null
+            ? 'That sign-in is over. Start again for a new one.'
+            : !waits
+                ? 'That sign-in waited too long for the browser. Start again.'
+                : 'Waiting for TIDAL, ${clock(left!)} left. Its page very often ends on one that cannot be found, which is nothing wrong: copy the whole address from the browser\'s bar and paste it here. If the browser brings you back to Rillune instead, this closes by itself.';
+    return SingleChildScrollView(
+      padding: const EdgeInsets.fromLTRB(16, 0, 16, 18),
+      child: Column(mainAxisSize: MainAxisSize.min, crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 10, children: [
+        if (error.isNotEmpty) Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Semantics(liveRegion: true, child: Text(error, style: t.t2.copyWith(color: t.danger)))),
+        Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text(said, style: t.t2)),
+        Field(address, hint: 'Address from the browser', auto: true, type: TextInputType.url, action: TextInputAction.done, onDone: (_) => finish()),
+        Big(busy ? 'Signing in' : 'Finish signing in', busy || !waits ? null : finish, on: true),
+        Row(spacing: 8, children: [
+          Expanded(child: Big('The page again', page.isEmpty || !waits ? null : () => App.it.browse(page), icon: 'globe', height: 48)),
+          Expanded(child: Big('Start again', busy ? null : again, icon: 'reset', height: 48)),
+        ]),
+      ]),
+    );
+  }
 }
 
 // ----------------------------------------------------------------- files on the phone

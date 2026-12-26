@@ -148,7 +148,8 @@ object Phone {
                 Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, with as String), null)))
             "share_file" -> {
                 val uri = FileProvider.getUriForFile(app, "${app.packageName}.files", File(with as String))
-                val send = Intent(Intent.ACTION_SEND).setType("audio/*").putExtra(Intent.EXTRA_STREAM, uri)
+                val send = Intent(Intent.ACTION_SEND).setType(if (with.endsWith(".png")) "image/png" else "audio/*")
+                    .putExtra(Intent.EXTRA_STREAM, uri)
                     .addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION)
                 send.clipData = ClipData.newRawUri(null, uri)
                 result.success(start(app, Intent.createChooser(send, null)))

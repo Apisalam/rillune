@@ -261,7 +261,7 @@ impl Cast {
             (RECEIVER, "RECEIVER_STATUS") => {
                 let status = &v["status"];
                 if let Some(level) = status["volume"]["level"].as_f64() {
-                    self.last.volume = Some(if status["volume"]["muted"] == json!(true) { 0. } else { level as f32 });
+                    self.last.volume = Some(if status["volume"]["muted"] == json!(true) { 0. } else { (level as f32).clamp(0., 1.) });
                 }
                 // The player of somebody else may be running: what is ours is the one we started.
                 let ours = status["applications"].as_array().and_then(|a| a.iter().find(|a| a["appId"] == json!(PLAYER)));
@@ -285,7 +285,7 @@ impl Cast {
             (MEDIA, "MEDIA_STATUS") => {
                 if let Some(s) = v["status"].as_array().and_then(|a| a.first()) {
                     self.media = s["mediaSessionId"].as_u64().or(self.media);
-                    self.last.position = s["currentTime"].as_f64().or(self.last.position);
+                    self.last.position = s["currentTime"].as_f64().map(crate::outside::seconds).or(self.last.position);
                     self.last.phase = match s["playerState"].as_str().unwrap_or_default() {
                         "PLAYING" => Phase::Playing,
                         "PAUSED" => Phase::Paused,

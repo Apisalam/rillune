@@ -2,9 +2,10 @@
 // field that looks through all of them, and the rows the program describes (`prefs.rs`).
 
 import { ScrollView, AboutSlint, Palette } from "std-widgets.slint";
-import { Theme, Type } from "theme.slint";
+import { Theme, Type, Turn, Reach, Reached, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Choice, Pref, PrefGroup, Prefs, Nav, ThemeCard } from "state.slint";
+import { Choice, Pref, PrefGroup, Prefs, Nav, Tip, ThemeCard } from "state.slint";
+import { Columns } from "columns_state.slint";
 import { Switch, Segment, Field, Button, IconButton, Bar, Sheet, Scrim } from "widgets.slint";
 
 component AccentDot inherits Rectangle {
@@ -32,6 +33,7 @@ component AccentDot inherits Rectangle {
         height: 14px;
         colorize: Theme.background;
     }
+    Reach { radius: 14px; away: 4px; says: root.label; used => { root.clicked(); } }
 }
 
 component Block inherits Rectangle {
@@ -81,6 +83,7 @@ component DesignCard inherits Rectangle {
         Text { text: root.name; font-size: 15px; font-weight: 700; color: Theme.foreground; overflow: elide; }
         Text { text: root.note; font-size: 13px; color: Theme.muted; overflow: elide; }
     }
+    Reach { height: 130px; radius: 16px * Theme.corner; away: 3px; used => { root.clicked(); } }
 }
 
 component SmallTheme inherits Rectangle {
@@ -114,6 +117,7 @@ component SmallTheme inherits Rectangle {
         color: root.t.ink;
         overflow: elide;
     }
+    Reach { radius: root.border-radius; away: 3px; used => { root.clicked(); } }
     if root.removable: Rectangle {
         x: parent.width - 24px;
         y: 4px;
@@ -126,6 +130,10 @@ component SmallTheme inherits Rectangle {
             mouse-cursor: pointer;
             clicked => { root.removed(); }
         }
+        accessible-role: button;
+        accessible-label: "Remove " + root.t.label;
+        accessible-action-default => { root.removed(); }
+        Reach { radius: 10px; away: 1px; used => { root.removed(); } }
     }
 }
 
@@ -229,6 +237,72 @@ component Control inherits HorizontalLayout {
             clicked => { Prefs.server(url.text, who.text, word.text); word.text = ""; }
         }
     }
+    // TIDAL: its sign-in, and the box an address from the browser is pasted into when TIDAL's
+    // own page cannot reach Rillune. `p.on` says a sign-in is waiting.
+    if p.kind == "tidal": HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        if p.on: Field {
+            y: (parent.height - self.height) / 2;
+            width: clamp(root.room - 400px, 130px, 330px);
+            height: 38px;
+            placeholder: root.p.placeholder;
+            text <=> Prefs.tidal-paste;
+            accepted(v) => { if (v != "") { Prefs.tidal("paste", v); } }
+        }
+        if p.on: Button {
+            y: (parent.height - self.height) / 2;
+            height: 36px;
+            primary: true;
+            enabled: Prefs.tidal-paste != "";
+            text: root.p.action2;
+            clicked => { Prefs.tidal("paste", Prefs.tidal-paste); }
+        }
+        if p.on: Button {
+            y: (parent.height - self.height) / 2;
+            height: 36px;
+            ghost: true;
+            text: "The page again";
+            clicked => { Prefs.tidal("open", ""); }
+        }
+        Button {
+            y: (parent.height - self.height) / 2;
+            height: 36px;
+            primary: root.p.primary;
+            text: root.p.action;
+            clicked => { Prefs.tidal(root.p.value, ""); }
+        }
+    }
+    // TIDAL's client ID: saved only when it is asked for, by the button or with Enter, so that
+    // a press elsewhere does not sign anyone out. `p.on` says the last one was refused.
+    if p.kind == "client": HorizontalLayout {
+        spacing: 8px;
+        alignment: end;
+        Field {
+            y: (parent.height - self.height) / 2;
+            width: clamp(root.room - 270px, 160px, 300px);
+            height: 38px;
+            placeholder: root.p.placeholder;
+            text <=> Prefs.tidal-client;
+            edited => { if (root.p.on) { Prefs.set(root.p.key + "_typed", ""); } }
+            done => { Prefs.set(root.p.key, Prefs.tidal-client); }
+        }
+        Button {
+            y: (parent.height - self.height) / 2;
+            height: 36px;
+            primary: true;
+            enabled: Prefs.tidal-client != root.p.value;
+            text: root.p.action;
+            clicked => { Prefs.set(root.p.key, Prefs.tidal-client); }
+        }
+        if root.p.action2 != "": Button {
+            y: (parent.height - self.height) / 2;
+            height: 36px;
+            ghost: true;
+            text: root.p.action2;
+            clicked => { Prefs.set(root.p.key + "_default", ""); }
+        }
+    }
     if p.kind == "slider": HorizontalLayout {
         spacing: 12px;
         Bar {
@@ -237,6 +311,12 @@ component Control inherits HorizontalLayout {
             always-knob: true;
             fill: Theme.accent;
             value: (root.p.number - root.p.low) / max(0.001, root.p.high - root.p.low);
+            function nudge(n: float) { Prefs.set(root.p.key, clamp(root.p.number + n * (root.p.high - root.p.low) * 0.05, root.p.low, root.p.high)); }
+            accessible-label: root.p.label;
+            accessible-value: root.p.value;
+            accessible-action-increment => { self.nudge(1); }
+            accessible-action-decrement => { self.nudge(-1); }
+            Turn { radius: 8px; by(n) => { parent.nudge(n); } end(top) => { parent.nudge(top ? 20 : -20); } }
             released(v) => { Prefs.set(root.p.key, root.p.low + v * (root.p.high - root.p.low)); }
         }
         Text { width: 44px; text: root.p.value; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
@@ -259,7 +339,7 @@ component Control inherits HorizontalLayout {
         width: 300px;
         height: 44px;
         border-radius: 12px * Theme.corner;
-        background: ot.has-hover ? Theme.highest : Theme.raised;
+        background: ot.pressed ? Theme.border : ot.has-hover ? Theme.highest : Theme.raised;
         accessible-role: button;
         accessible-label: "Output device: " + root.p.value;
         accessible-action-default => { Prefs.set("devices", ""); }
@@ -267,6 +347,7 @@ component Control inherits HorizontalLayout {
             mouse-cursor: pointer;
             clicked => { Prefs.set("devices", ""); }
         }
+        Reach { radius: parent.border-radius; used => { Prefs.set("devices", ""); } }
         HorizontalLayout {
             padding-left: 14px;
             padding-right: 14px;
@@ -289,7 +370,7 @@ component Row inherits Rectangle {
     in property <Pref> p;
     in property <length> room;
     property <bool> wide: p.kind == "pick" && p.options.length * 92px > root.room * 0.6;
-    property <bool> under: wide || (p.kind == "server" && root.room < 900px) || (p.kind != "switch" && root.room < 460px);
+    property <bool> under: wide || (p.kind == "server" && root.room < 900px) || ((p.kind == "tidal" || p.kind == "client") && root.room < 820px) || (p.kind != "switch" && root.room < 460px);
     min-height: max(60px, all.preferred-height);
     all := VerticalLayout {
         padding-left: 20px;
@@ -316,7 +397,7 @@ component Row inherits Rectangle {
                 if root.p.note != "": Text {
                     text: root.p.note;
                     font-size: 13px;
-                    color: Theme.muted;
+                    color: root.p.kind == "client" && root.p.on ? Theme.danger : Theme.muted;
                     wrap: word-wrap;
                     min-width: 0px;
                 }
@@ -339,14 +420,16 @@ component Device inherits Rectangle {
         width: parent.width - 24px;
         height: 44px;
         border-radius: 10px * Theme.corner;
-        background: root.p.on ? Theme.accent-container : dt.has-hover ? Theme.hover : transparent;
+        background: root.p.on ? Theme.accent-container : dt.pressed ? Theme.pressed : dt.has-hover ? Theme.hover : transparent;
         accessible-role: button;
         accessible-label: root.p.label;
         accessible-checked: root.p.on;
+        accessible-action-default => { Prefs.set("device", root.p.value); }
         dt := TouchArea {
             mouse-cursor: pointer;
             clicked => { Prefs.set("device", root.p.value); }
         }
+        Reach { radius: parent.border-radius; away: -1px; used => { Prefs.set("device", root.p.value); } }
         HorizontalLayout {
             padding-left: 12px;
             padding-right: 12px;
@@ -379,7 +462,8 @@ component Section inherits VerticalLayout {
         d1 := DesignCard {
             name: "Rillune";
             note: "This window";
-            on: true;
+            on: !Columns.on;
+            clicked => { Prefs.set("design", "Rillune"); }
             Block { x: 0; y: 0; width: 22%; height: 76%; background: Theme.raised; }
             Block { x: d1.w * 0.01 * 26; y: 0; width: 46%; height: 76%; background: Theme.accent-container; }
             Block { x: d1.w * 0.01 * 76; y: 0; width: 24%; height: 76%; background: Theme.highest; }
@@ -388,6 +472,7 @@ component Section inherits VerticalLayout {
         d3 := DesignCard {
             name: "Columns";
             note: "Your own layout";
+            on: Columns.on;
             clicked => { Prefs.set("design", "Columns"); }
             for i in 8: Block { x: d3.w * 0.01 * 4; y: i * 12px + 6px; width: 26%; height: 5px; border-radius: 1px; background: i == 3 ? Theme.accent : Theme.raised; }
             for i in 8: Block { x: d3.w * 0.01 * 35; y: i * 12px + 6px; width: 40%; height: 5px; border-radius: 1px; background: i == 3 ? Theme.accent : Theme.raised; }
@@ -474,16 +559,34 @@ component Section inherits VerticalLayout {
 }
 
 export component SettingsLayer inherits Rectangle {
-    Scrim { }
+    in property <bool> leaving;
+    // What scrolls is all inside the card, so nothing is painted under it that it hides.
+    Scrim {
+        leaving: root.leaving;
+        property <length> from: ceil((card.y + card.solid-from) / 1px) * 1px;
+        property <length> to: floor((card.y + card.solid-to) / 1px) * 1px;
+        hole-x: ceil(card.x / 1px) * 1px + 2px;
+        hole-y: self.from;
+        hole-width: card.still ? floor((card.x + card.width) / 1px) * 1px - 2px - self.hole-x : 0px;
+        hole-height: max(0px, self.to - self.from);
+    }
     property <bool> narrow: self.width < 900px;
-    TouchArea { clicked => { Nav.show-settings(false); } }
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea {
+        enabled: !root.leaving;
+        clicked => { Nav.show-settings(false); }
+        // What Settings has no use for, as on a page shorter than the card, does not move the page behind.
+        scroll-event(e) => { accept }
+    }
     card := Sheet {
+        leaving: root.leaving;
         width: min(1240px, root.width * 0.94);
         // The window's own buttons stay free.
         height: min(900px, root.height - 112px);
         radius: 28px * Theme.corner;
         fill: Theme.low;
         rise: 18px;
+        hollow: true;
         TouchArea { }
         HorizontalLayout {
             Rectangle {
@@ -506,6 +609,8 @@ export component SettingsLayer inherits Rectangle {
                         height: 42px;
                         border-radius: 21px;
                         background: Theme.raised;
+                        border-width: 2px;
+                        border-color: look.has-focus ? Theme.lit : transparent;
                         HorizontalLayout {
                             padding-left: 16px;
                             padding-right: 12px;
@@ -514,7 +619,9 @@ export component SettingsLayer inherits Rectangle {
                             Rectangle {
                                 horizontal-stretch: 1;
                                 if Prefs.filter == "": Text { x: 0; text: "Search settings"; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
-                                TextInput {
+                                look := TextInput {
+                                    property <int> asked: Prefs.look;
+                                    changed asked => { self.focus(); self.select-all(); }
                                     text <=> Prefs.filter;
                                     color: Theme.foreground;
                                     font-size: 14px;
@@ -542,7 +649,7 @@ export component SettingsLayer inherits Rectangle {
                         property <bool> on: Prefs.tab == i && !Prefs.filtered;
                         height: 48px;
                         border-radius: 14px * Theme.corner;
-                        background: on ? Theme.accent-container : nt.has-hover ? Theme.hover : transparent;
+                        background: on ? Theme.accent-container : nt.pressed ? Theme.pressed : nt.has-hover ? Theme.hover : transparent;
                         accessible-role: tab;
                         accessible-label: t.label;
                         accessible-checked: on;
@@ -550,7 +657,13 @@ export component SettingsLayer inherits Rectangle {
                         nt := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { Prefs.turn(i); }
+                            changed has-hover => {
+                                if (!root.narrow) { return; }
+                                if (self.has-hover) { Tip.over(self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height, t.label); }
+                                else { Tip.gone(t.label); }
+                            }
                         }
+                        Reach { radius: parent.border-radius; away: -1px; says: root.narrow ? t.label : ""; used => { Prefs.turn(i); } }
                         HorizontalLayout {
                             padding-left: root.narrow ? 16px : 18px;
                             spacing: 14px;
@@ -569,6 +682,13 @@ export component SettingsLayer inherits Rectangle {
                     content-width: self.visible-width;
                     property <int> at: Prefs.tab;
                     changed at => { self.content-y = 0; }
+                    // It follows the keyboard, when that is in it and not in the tabs beside it.
+                    property <int> came: Reached.times;
+                    changed came => {
+                        if (Reached.left < self.absolute-position.x) { return; }
+                        if (Reached.top < self.absolute-position.y + 16px) { self.content-y = min(0px, self.content-y + self.absolute-position.y + 40px - Reached.top); }
+                        else if (Reached.top + Reached.tall + 24px > self.absolute-position.y + self.height) { self.content-y = max(min(0px, self.visible-height - self.content-height), self.content-y - (Reached.top + Reached.tall + 24px - self.absolute-position.y - self.height)); }
+                    }
                     body := VerticalLayout {
                         width: pane.visible-width;
                         padding-left: 32px;
@@ -607,5 +727,6 @@ export component SettingsLayer inherits Rectangle {
             label: "Close settings";
             clicked => { Nav.show-settings(false); }
         }
+        KeysRound { round => { first.focus(); } }
     }
 }

@@ -6,7 +6,7 @@ set -euo pipefail
 cd "$(dirname "$0")/.."
 binary=${BINARY:-target/dist/rillune}
 version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
-picture=assets/hicolor/256x256/apps/rillune.png
+picture=assets/mac/rillune.png
 stage=dist/dmg
 app="$stage/Rillune.app/Contents"
 rm -rf "$stage"
@@ -24,11 +24,12 @@ else
 fi
 set_dir=$(mktemp -d)/rillune.iconset
 mkdir -p "$set_dir"
-for size in 16 32 128 256; do
+for size in 16 32 128 256 512; do
   sips -z $size $size "$picture" --out "$set_dir/icon_${size}x${size}.png" > /dev/null
+  sips -z $((size * 2)) $((size * 2)) "$picture" --out "$set_dir/icon_${size}x${size}@2x.png" > /dev/null
 done
-sips -z 32 32 "$picture" --out "$set_dir/icon_16x16@2x.png" > /dev/null
-sips -z 256 256 "$picture" --out "$set_dir/icon_128x128@2x.png" > /dev/null
+# The smallest has a larger mark of its own.
+cp assets/hicolor/16x16/apps/rillune.png "$set_dir/icon_16x16.png"
 iconutil -c icns "$set_dir" -o "$app/Resources/rillune.icns"
 cat > "$app/Info.plist" <<PLIST
 <?xml version="1.0" encoding="UTF-8"?>
@@ -47,6 +48,8 @@ cat > "$app/Info.plist" <<PLIST
 <key>LSMinimumSystemVersion</key><string>11.0</string>
 <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
 <key>NSHighResolutionCapable</key><true/>
+<!-- A Mac with two graphics chips stays on the one that saves power. -->
+<key>NSSupportsAutomaticGraphicsSwitching</key><true/>
 <!-- What macOS asks the listener about, in words that say why. -->
 <key>NSLocalNetworkUsageDescription</key><string>Rillune looks for your televisions, speakers and music server.</string>
 <key>NSBonjourServices</key><array><string>_googlecast._tcp</string></array>

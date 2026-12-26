@@ -96,6 +96,141 @@ pub fn ring(share: f32, accent: Color, track: Color) -> Image {
     picture(200., 200., &body)
 }
 
+/// How lively each song of a set is, as a line over it with a dot for every one; and its part
+/// up to the song that plays, to be laid over it in the accent. Nothing for fewer than two.
+pub fn energies(values: &[Option<f32>], at: Option<usize>, w: f32, h: f32) -> Option<(Image, Image)> {
+    let known: Vec<f32> = values.iter().flatten().copied().collect();
+    if known.len() < 2 {
+        return None;
+    }
+    // Sets are more alike than songs can be: their own range fills the picture, but a small
+    // difference is not made a large one.
+    let (low, high) = known.iter().fold((f32::MAX, f32::MIN), |(l, h), v| (l.min(*v), h.max(*v)));
+    let (middle, reach) = ((low + high) / 2., ((high - low) / 2.).max(0.12));
+    let step = w / values.len() as f32;
+    let x = |i: usize| (i as f32 + 0.5) * step;
+    let y = |v: f32| h * 0.5 - (v - middle) / reach * (h * 0.5 - 16.);
+    // Of thousands of songs a part is enough for a line.
+    let skip = (values.len() / 400).max(1);
+    let dots: Vec<(usize, f32, f32)> = values.iter().enumerate().filter_map(|(i, v)| v.map(|v| (i, x(i), y(v)))).filter(|(i, ..)| i % skip == 0 || Some(*i) == at).collect();
+    let bent = |points: &[(usize, f32, f32)]| {
+        let mut path = String::new();
+        let (mut from_x, mut from_y) = (0., points.first().map_or(h / 2., |p| p.2));
+        let _ = write!(path, "M0 {from_y:.1}");
+        for (_, x, y) in points {
+            let half = (from_x + x) / 2.;
+            let _ = write!(path, "C{half:.1} {from_y:.1} {half:.1} {y:.1} {x:.1} {y:.1}");
+            (from_x, from_y) = (*x, *y);
+        }
+        path
+    };
+    let path = format!("{}H{w}", bent(&dots));
+    let mut body = format!("<path d='{path}V{h}H0Z' fill='#fff' fill-opacity='.1'/><path d='{path}' fill='none' stroke='#fff' stroke-width='2.5'/>");
+    if step * skip as f32 > 9. {
+        for (_, x, y) in &dots {
+            let _ = write!(body, "<circle cx='{x:.1}' cy='{y:.1}' r='3' fill='#fff'/>");
+        }
+    }
+    let lit = match at {
+        Some(at) if values.get(at).copied().flatten().is_some() => {
+            let until: Vec<_> = dots.iter().copied().filter(|(i, ..)| *i <= at).collect();
+            let (_, x, y) = until[until.len() - 1];
+            format!("<path d='{}' fill='none' stroke='#fff' stroke-width='2.5'/><circle cx='{x:.1}' cy='{y:.1}' r='6' fill='#fff'/>", bent(&until))
+        }
+        _ => String::new(),
+    };
+    Some((picture(w, h, &body), if lit.is_empty() { Image::default() } else { picture(w, h, &lit) }))
+}
+
+/// A song's outline as bars round a middle line, 0 to 1 each. Where there is none, nothing.
+pub fn bars(values: &[Option<f32>], pitch: f32, h: f32) -> Image {
+    let mut body = String::new();
+    let wide = pitch * 0.6;
+    for (i, v) in values.iter().enumerate() {
+        if let Some(v) = v {
+            let tall = (v.clamp(0., 1.) * h).max(wide);
+            let _ = write!(body, "<rect x='{:.1}' y='{:.1}' width='{wide:.1}' height='{tall:.1}' rx='{:.1}' fill='#fff'/>", i as f32 * pitch, (h - tall) / 2., wide / 2.);
+        }
+    }
+    picture((values.len() as f32 * pitch).max(1.), h, &body)
+}
+
+/// The beats under two songs, at shares of the width; the strong ones stronger.
+pub fn beats(at: &[(f32, bool)], w: f32, h: f32) -> Image {
+    let mut body = String::new();
+    for (x, strong) in at {
+        let (wide, how) = if *strong { (2, ".16") } else { (1, ".07") };
+        let _ = write!(body, "<rect x='{:.1}' width='{wide}' height='{h}' fill='#fff' fill-opacity='{how}'/>", x * w);
+    }
+    picture(w, h, &body)
+}
+
+/// Lines with round ends on a square of so many pixels, in white: from where, to where, how
+/// thick. A picture made of an SVG is drawn anew every time something in front of it moves;
+/// this one is only copied, which is what turns beside the beat needs.
+fn lines(px: u32, all: impl IntoIterator<Item = [f32; 5]>) -> Image {
+    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(px, px);
+    let to = out.make_mut_slice();
+    let within = |v: f32| v.clamp(0., px as f32) as u32;
+    for [x0, y0, x1, y1, thick] in all {
+        let half = thick / 2.;
+        let (dx, dy) = (x1 - x0, y1 - y0);
+        let long = (dx * dx + dy * dy).max(1e-6);
+        for y in within(y0.min(y1) - half - 1.)..within(y0.max(y1) + half + 2.) {
+            for x in within(x0.min(x1) - half - 1.)..within(x0.max(x1) + half + 2.) {
+                let (px_x, px_y) = (x as f32 + 0.5 - x0, y as f32 + 0.5 - y0);
+                let along = ((px_x * dx + px_y * dy) / long).clamp(0., 1.);
+                let far = (px_x - along * dx).hypot(px_y - along * dy);
+                let there = ((half + 0.5 - far).clamp(0., 1.) * 255.) as u8;
+                let p = &mut to[(y * px + x) as usize];
+                if there > p.a {
+                    *p = slint::Rgba8Pixel { r: 255, g: 255, b: 255, a: there };
+                }
+            }
+        }
+    }
+    Image::from_rgba8(out)
+}
+/// How loud a song is, as lines round its disc, from the top and the way a clock goes; those of
+/// `which` only. The disc is so many pixels wide.
+pub fn disc(values: &[f32], which: std::ops::Range<usize>, px: u32) -> Image {
+    let middle = px as f32 / 2.;
+    // The board's disc is 338 wide, its lines begin 35 from the edge.
+    let unit = middle / 169.;
+    let turn = std::f32::consts::TAU / values.len().max(1) as f32;
+    lines(
+        px,
+        values.iter().enumerate().filter(|(i, _)| which.contains(i)).map(|(i, v)| {
+            let (sin, cos) = (i as f32 * turn).sin_cos();
+            let (from, to) = ((134. + 1.6) * unit, (134. + 8.4 + 24.3 * v.clamp(0., 1.)) * unit);
+            [middle + sin * from, middle - cos * from, middle + sin * to, middle - cos * to, 3.2 * unit]
+        }),
+    )
+}
+/// The hand of a knob: up in its middle, and three eighths of a turn to either side.
+pub fn hand(value: f32, px: u32) -> Image {
+    let middle = px as f32 / 2.;
+    let (sin, cos) = (value.clamp(-1., 1.) * 0.375 * std::f32::consts::TAU).sin_cos();
+    let long = 15. / 26. * middle;
+    lines(px, [[middle, middle, middle + sin * long, middle - cos * long, 4. / 26. * middle]])
+}
+/// The same for one without a middle: from its lowest place, with a line round it as far as it
+/// has been turned.
+pub fn level(value: f32, px: u32) -> Image {
+    let middle = px as f32 / 2.;
+    let at = |v: f32, far: f32| {
+        let (sin, cos) = ((v * 2. - 1.) * 0.375 * std::f32::consts::TAU).sin_cos();
+        [middle + sin * far * middle, middle - cos * far * middle]
+    };
+    let value = value.clamp(0., 1.);
+    let ([hx, hy], parts) = (at(value, 0.52), (value * 48.).ceil() as usize);
+    let round = (0..parts).map(|i| {
+        let ([x0, y0], [x1, y1]) = (at(i as f32 / 48., 0.93), at(((i + 1) as f32 / 48.).min(value), 0.93));
+        [x0, y0, x1, y1, 0.1 * middle]
+    });
+    lines(px, round.chain([[middle, middle, hx, hy, 4. / 26. * middle]]))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -113,9 +248,25 @@ mod tests {
             ring(0.3, c, c),
             ring(0.8, c, c),
             ring(1., c, c),
+            disc(&[0.5; 96], 0..96, 338),
+            hand(0.4, 52),
+            level(0., 36),
+            level(0.7, 36),
+            beats(&[(0., true), (0.5, false)], 884., 236.),
+            bars(&[Some(0.), None, Some(1.), Some(7.)], 4., 34.),
+            energies(&[Some(0.4), None, Some(0.4)], Some(2), 300., 92.).unwrap().1,
+            energies(&vec![Some(0.7); 3000], Some(2999), 700., 92.).unwrap().0,
         ] {
             assert!(image.size().width > 0 && image.size().height > 0);
         }
+    }
+
+    #[test]
+    fn a_line_needs_two_songs_that_are_known() {
+        assert!(energies(&[Some(0.4), None], None, 300., 92.).is_none() && energies(&[], None, 300., 92.).is_none());
+        // The song that plays is not known: nothing is lit.
+        let (_, lit) = energies(&[Some(0.1), None, Some(0.9)], Some(1), 300., 92.).unwrap();
+        assert_eq!(lit.size().width, 0);
     }
 
     #[test]

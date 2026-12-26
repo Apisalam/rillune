@@ -10,7 +10,7 @@ use rillune_core::{
     work::Ticket,
 };
 use serde::{Deserialize, Serialize};
-use slint::{ComponentHandle, Image, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
+use slint::{ComponentHandle, Image, Model, ModelRc, Rgba8Pixel, SharedPixelBuffer, VecModel};
 use std::{
     cell::RefCell,
     collections::HashMap,
@@ -69,6 +69,14 @@ impl Home {
     pub(crate) fn forget_art(&mut self) {
         self.art.clear();
     }
+    /// Signed in to TIDAL or out of it: what Home kept of the last account is let go of, and the
+    /// listener's TIDAL is asked for again at once, not an hour later.
+    pub(crate) fn tidal_changed(&mut self) {
+        self.tidal.clear();
+        self.tidal_asked = None;
+        self.pages.retain(|(id, _)| !id.starts_with("tidal:"));
+        crate::wake();
+    }
 }
 
 fn offset() -> i64 {
@@ -84,10 +92,12 @@ pub(crate) fn step(app: &mut App) {
     let wait = app.home.tried.is_some_and(|t| t.elapsed() < Duration::from_secs(600));
     if !app.home.making && !wait && app.home.kept.due(local(), online) {
         (app.home.making, app.home.tried) = (true, Some(Instant::now()));
-        let listener = Listener::read(&app.store, &app.data, &app.settings.blocked_artists, offset());
-        let pool = app.store.radio_pool(1500).unwrap_or_default();
-        let (kept, data) = (app.home.kept.clone(), app.data.clone());
+        let (kept, data, blocked, library) = (app.home.kept.clone(), app.data.clone(), app.settings.blocked_artists.clone(), app.store.path());
         app.prefs.away(move || {
+            // Everything heard is read there too: thousands of songs, just after the start.
+            let store = library.and_then(|path| rillune_core::store::Store::to_read(&path).ok());
+            let listener = store.as_ref().map(|store| Listener::read(store, &data, &blocked, offset())).unwrap_or_default();
+            let pool = store.and_then(|store| store.radio_pool(1500).ok()).unwrap_or_default();
             let mut made = if online { mixes::build(&listener, &kept, &Online) } else { mixes::build(&listener, &kept, &Library(pool.clone())) };
             // The services did not answer: the library does, and they are asked again later.
             if online && made.mixes.iter().all(|m| m.fresh == 0) && !listener.heard.is_empty() {
@@ -112,8 +122,12 @@ pub(crate) fn step(app: &mut App) {
     if online && rillune_core::source::tidal::signed_in() && app.home.tidal_asked.is_none_or(|t| t.elapsed() > Duration::from_secs(3600)) {
         app.home.tidal_asked = Some(Instant::now());
         app.prefs.away(|| {
-            let shelves = rillune_core::source::tidal::fresh(&rillune_core::store::data_dir()).map(|a| rillune_core::source::tidal::yours(&a)).unwrap_or_default();
+            let shelves = rillune_core::source::tidal::catalogue().yours(&rillune_core::store::data_dir()).unwrap_or_default();
             Box::new(move |ui, app| {
+                // Signed out while it was asked: nothing of that account is shown.
+                if !rillune_core::source::tidal::signed_in() {
+                    return;
+                }
                 if shelves.is_empty() {
                     app.home.tidal_asked = Instant::now().checked_sub(Duration::from_secs(3600 - 600));
                 }
@@ -149,7 +163,7 @@ pub(crate) fn step(app: &mut App) {
 }
 
 /// Whether Home is the listener's TIDAL: TIDAL is chosen beside the search, and signed in.
-/// TIDAL is never shown beside another service (its approval and design guidelines), so Home
+/// TIDAL is never shown beside another service (TIDAL's design guidelines), so Home
 /// is either TIDAL's or the other services', whichever is chosen.
 pub(crate) fn of_tidal(app: &App) -> bool {
     app.searched() == rillune_core::source::tidal::SOURCE && rillune_core::source::tidal::signed_in()
@@ -177,6 +191,7 @@ pub(crate) fn title_of(app: &App, kind: &str, key: &str) -> String {
         "liked" => "Liked Songs".into(),
         "playlist" => app.store.playlists().unwrap_or_default().into_iter().find(|(i, _)| i.to_string() == key).map(|(_, n)| n).unwrap_or_default(),
         "mix" => app.home.kept.mix(key).map(|m| m.title.clone()).unwrap_or_default(),
+        "smart" => app.smart.name(key).unwrap_or_default(),
         "remote" => app.home.pages.iter().find(|(id, _)| id == key).map(|(_, p)| p.title.clone()).unwrap_or_default(),
         _ => key.to_owned(),
     }
@@ -200,6 +215,12 @@ pub(crate) fn here(app: &App) -> (String, String) {
         (Page::Liked, _) => ("liked".into(), String::new()),
         _ => Default::default(),
     }
+}
+
+/// Whether what plays was begun from the list that is open.
+pub(crate) fn from_here(app: &App) -> bool {
+    let (kind, key) = here(app);
+    app.home.from.as_ref().is_some_and(|(k, i, _)| *k == kind && *i == key)
 }
 
 /// Another song has come on: it is what the listener is in, or the list it is from is.
@@ -240,6 +261,10 @@ fn resume(app: &mut App, b: &Back) {
         if b.seconds > 10. && !near_end {
             let _ = app.engine.send(Command::Seek(b.seconds as f32));
         }
+        return;
+    }
+    if b.kind == "smart" {
+        crate::smart::resume(app, &b.key, &b.song, b.seconds, b.long);
         return;
     }
     let tracks = songs(app, &b.kind, &b.key);
@@ -360,6 +385,7 @@ fn back_tile(app: &mut App, b: &Back, now: &str) -> Option<Tile> {
                 "artist" => "Artist",
                 "mix" => "Made for you",
                 "playlist" => "Playlist",
+                "smart" => "Fills itself",
                 _ => "From the service",
             };
             let image = match kind {
@@ -386,7 +412,7 @@ fn back_tile(app: &mut App, b: &Back, now: &str) -> Option<Tile> {
             (image, if b.of > 1 && b.at > 0 { format!("{what}, song {} of {}", b.at + 1, b.of) } else { what.into() }, share)
         }
     };
-    let title = if b.kind == "playlist" { title_of(app, "playlist", &b.key) } else { b.title.clone() };
+    let title = if matches!(b.kind.as_str(), "playlist" | "smart") { title_of(app, &b.kind, &b.key) } else { b.title.clone() };
     if title.trim().is_empty() {
         return None;
     }
@@ -449,8 +475,9 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
         add("today", "Made for you today", "Renewed at 4:00", list);
     }
     if filter != 2 {
-        if wants("out") && !tidal {
-            let out = app.home.kept.out.clone();
+        // New records: on TIDAL's Home those of the TIDAL artists followed, elsewhere the rest.
+        if wants("out") {
+            let out: Vec<_> = app.home.kept.out.iter().filter(|r| r.id.starts_with("tidal:") == tidal).cloned().collect();
             let list = out
                 .iter()
                 .take(14)
@@ -465,12 +492,9 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
             add("out", if followed { "New from who you follow" } else { "New from your artists" }, "", list);
         }
         if wants("artists") && !tidal {
-            let mut artists = app.store.groups("Artist", 0, 20_000).unwrap_or_default();
-            artists.retain(|(name, _)| named(name));
-            artists.sort_by(|a, b| b.1.cmp(&a.1));
-            let list = artists
-                .iter()
-                .take(14)
+            let all = app.store.all_groups("Artist").unwrap_or_default();
+            let list = most(&all, 14)
+                .into_iter()
                 .map(|(name, n)| {
                     let cover = group_cover(app, "Artist", name);
                     tile(app, name, &plural(*n, "song"), cover.as_deref(), "artist", name)
@@ -504,11 +528,39 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
     let lists = ui.global::<Lists>();
     lists.set_greeting(shared(crate::greeting()));
     let back_empty = back.is_empty();
-    lists.set_jump(tiles(back));
-    lists.set_shelves(ModelRc::new(VecModel::from(shelves)));
+    crate::renew(&lists.get_jump(), back, true, |m| lists.set_jump(m));
+    shelve(&lists.get_shelves(), shelves, |m| lists.set_shelves(m));
     lists.set_offline(app.settings.offline);
     lists.set_home_empty(if tidal { back_empty && app.home.tidal.is_empty() } else { app.slim.back_in.is_empty() && app.home.kept.mixes.is_empty() && app.home.shelves.is_empty() });
     lists.set_home_making(app.home.making);
+}
+
+/// The `n` artists with the most songs, those of as many in the order they are listed. The names
+/// are looked at only where there are enough songs: for thousands of artists it is the names
+/// that take long.
+fn most(all: &[(String, usize)], n: usize) -> Vec<&(String, usize)> {
+    let mut best: Vec<&(String, usize)> = Vec::with_capacity(n + 1);
+    for one in all {
+        if best.len() == n && best.last().is_some_and(|last| last.1 >= one.1) || !named(&one.0) {
+            continue;
+        }
+        best.insert(best.partition_point(|b| b.1 >= one.1), one);
+        best.truncate(n);
+    }
+    best
+}
+
+/// The shelves that are shown already keep their cards but for those that are different: with
+/// every song that starts Home is made again, and mostly one card of it is another.
+fn shelve(shown: &ModelRc<HomeShelf>, list: Vec<HomeShelf>, set: impl FnOnce(ModelRc<HomeShelf>)) {
+    let same = shown.row_count() == list.len() && shown.iter().zip(&list).all(|(a, b)| a.key == b.key && a.title == b.title && a.note == b.note);
+    if !same || list.is_empty() {
+        set(ModelRc::new(VecModel::from(list)));
+        return;
+    }
+    for (i, (old, new)) in shown.iter().zip(list).enumerate() {
+        crate::renew(&old.tiles, new.tiles.iter().collect(), true, |m| shown.set_row_data(i, HomeShelf { tiles: m, ..new.clone() }));
+    }
 }
 
 /// The head of a mix's page, or of a page of the service.
@@ -556,7 +608,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
             let id = key.to_owned();
             app.prefs.away(move || {
                 let page = if id.starts_with("tidal:") {
-                    rillune_core::source::tidal::fresh(&rillune_core::store::data_dir()).and_then(|a| rillune_core::source::tidal::page(&a, &id))
+                    rillune_core::source::tidal::catalogue().page(&rillune_core::store::data_dir(), &id)
                 } else {
                     ytm::page(&id, &Ticket::detached())
                 };
@@ -598,6 +650,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
         _ if key == "tidal:favourites" || key == "tidal:collection" => "TIDAL",
         Kind::Album => "TIDAL album",
         Kind::Artist => "TIDAL artist",
+        Kind::Song => "TIDAL song",
         _ => "TIDAL playlist",
     }));
     lists.set_header_title(shared(&p.title));
@@ -716,6 +769,31 @@ pub(crate) fn refuse(ui: &AppWindow, app: &mut App, track: &Track) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Home made again keeps the shelves and cards that are the same.
+    #[test]
+    fn a_shelf_that_is_shown_takes_only_what_is_new() {
+        let shelf = |key: &str, cards: &[&str]| HomeShelf { key: key.into(), title: key.into(), tiles: tiles(cards.iter().map(|c| Tile { key: (*c).into(), title: (*c).into(), ..Tile::default() }).collect()), ..HomeShelf::default() };
+        let shown = ModelRc::new(VecModel::from(vec![shelf("today", &["a", "b"]), shelf("artists", &["x"])]));
+        let cards = shown.row_data(0).unwrap().tiles;
+        shelve(&shown, vec![shelf("today", &["a", "c", "d"]), shelf("artists", &["x"])], |_| panic!("made anew"));
+        assert_eq!(cards.iter().map(|t| t.title.to_string()).collect::<String>(), "acd", "the cards that are shown, not others in their place");
+        let mut other = None;
+        shelve(&shown, vec![shelf("artists", &["x"])], |m| other = Some(m));
+        assert_eq!(other.unwrap().row_count(), 1, "another set of shelves is made anew");
+        // One that had nothing gets its cards.
+        let bare = ModelRc::new(VecModel::from(vec![shelf("today", &[])]));
+        shelve(&bare, vec![shelf("today", &["a"])], |_| panic!("made anew"));
+        assert_eq!(bare.row_data(0).unwrap().tiles.row_count(), 1);
+    }
+
+    #[test]
+    fn the_artists_with_the_most_songs_come_first() {
+        let all: Vec<(String, usize)> = [("Ada", 3), ("Unknown artist", 90), ("Bo", 7), ("Cy", 3), ("", 40), ("Di", 7), ("Ed", 1)].map(|(a, n)| (a.to_owned(), n)).into();
+        let names = |n| most(&all, n).iter().map(|(a, _)| a.as_str()).collect::<Vec<_>>().join(" ");
+        assert_eq!(names(3), "Bo Di Ada");
+        assert_eq!(names(20), "Bo Di Ada Cy Ed", "as a sort of them all would have it");
+    }
 
     #[test]
     fn a_mix_has_a_picture_whatever_covers_there_are() {

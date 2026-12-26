@@ -71,6 +71,7 @@ class _SaveState extends State<_Save> {
       return Expanded(
         child: Press(
           on: on,
+          pick: true,
           onTap: () => setState(() => o['format'] = f['key']),
           child: AnimatedContainer(
             duration: t.quick,
@@ -86,7 +87,7 @@ class _SaveState extends State<_Save> {
       );
     }
 
-    final formats = mapsOf(widget.about['formats']);
+    final formats = mapsOf(widget.about['formats']), across = roomy(context) ? 2 : 3;
     final about = size(formats.firstWhere((f) => f['key'] == format, orElse: () => formats.first));
     Widget tick(String key, String label) => Choice(label, icon: o[key] == false ? null : 'check', on: o[key] != false, soft: true, onTap: () => setState(() => o[key] = o[key] == false));
     return SingleChildScrollView(
@@ -103,7 +104,7 @@ class _SaveState extends State<_Save> {
           ),
         ]),
         if (widget.about['have'] != null && (widget.about['have'] as Map)['stage'] == 'done') Text((widget.about['have'] as Map)['format'] == 'As it is' ? 'You have it already.' : 'You have it already, as ${(widget.about['have'] as Map)['format']}.', style: t.t2.copyWith(color: t.lit)),
-        for (var i = 0; i < formats.length; i += 3) IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [for (final f in formats.skip(i).take(3)) kind(f)])),
+        for (var i = 0; i < formats.length; i += across) IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [for (final f in formats.skip(i).take(across)) kind(f), if (formats.length - i < across && i > 0) for (var k = formats.length - i; k < across; k++) const Spacer()])),
         Segments(const ['As the song was made', 'With my sound'], sound ? 'With my sound' : 'As the song was made', (v) => setState(() => sound = v == 'With my sound')),
         if (sound) Padding(padding: const EdgeInsets.symmetric(horizontal: 6), child: Text('${widget.about['sound']}', style: t.t2)),
         if (whole > 4)
@@ -116,9 +117,9 @@ class _SaveState extends State<_Save> {
                     from = a * whole;
                     to = b * whole;
                   })),
-              Row(spacing: 8, children: [
+              SizedBox(width: double.infinity, child: Wrap(spacing: 8, children: [
                 for (final f in const [0.0, 2.0, 5.0]) Choice(f == 0 ? 'No fades' : 'Fades ${f.round()} s', on: fade == f, soft: true, onTap: () => setState(() => fade = f), height: 34),
-              ]),
+              ])),
             ]),
           ),
         if (changed && format == 'same') Text(formats.length > 3 ? 'A changed song is made anew, in the format it has.' : 'A changed song is made anew, so it becomes FLAC.', style: t.t2),
@@ -147,13 +148,23 @@ class _CutLineState extends State<CutLine> {
     void step(bool one, double by) => one ? widget.onChanged((widget.from + by).clamp(0, widget.to - .02), widget.to) : widget.onChanged(widget.from, (widget.to + by).clamp(widget.from + .02, 1));
     return LayoutBuilder(builder: (_, box) {
       final w = box.maxWidth;
-      return Semantics(
-        label: 'Beginning of the cut',
-        slider: true,
-        value: '${(widget.from * 100).round()}%',
-        onIncrease: () => step(true, .01),
-        onDecrease: () => step(true, -.01),
-        child: Pulled(
+      String share(double v) => '${(v.clamp(0, 1) * 100).round()}%';
+      // Each of the two ends by itself, for whoever does not pull them.
+      Widget end(bool one, double at) => Expanded(
+            child: Semantics(
+              container: true,
+              label: one ? 'Beginning of the cut' : 'End of the cut',
+              slider: true,
+              value: share(at),
+              increasedValue: share(at + .01),
+              decreasedValue: share(at - .01),
+              onIncrease: () => step(one, .01),
+              onDecrease: () => step(one, -.01),
+              child: const SizedBox.expand(),
+            ),
+          );
+      return Stack(children: [
+        Pulled(
           behavior: HitTestBehavior.opaque,
           onHorizontalDragStart: (d) {
             final x = d.localPosition.dx / w;
@@ -165,7 +176,8 @@ class _CutLineState extends State<CutLine> {
           },
           child: CustomPaint(size: Size(w, 60), painter: _CutPainter(widget.levels, widget.from, widget.to, t.accent, t.rest, t.on)),
         ),
-      );
+        Positioned.fill(child: Row(children: [end(true, widget.from), end(false, widget.to)])),
+      ]);
     });
   }
 }
@@ -219,20 +231,23 @@ class DownloadsScreen extends StatefulWidget {
 
 class _DownloadsState extends State<DownloadsScreen> {
   Map? all;
+
+  /// Why the list could not be read, rather than waiting on it for good.
+  String unread = '';
   String show = 'All';
-  Timer? again;
+  Beat? again;
 
   @override
   void initState() {
     super.initState();
     read();
-    again = Timer.periodic(const Duration(milliseconds: 500), (_) => App.it.playing.underWay.$1 > 0 ? read() : null);
+    again = Beat(const Duration(milliseconds: 500), () => App.it.playing.underWay.$1 > 0 ? read() : null);
     App.it.addListener(read);
   }
 
   @override
   void dispose() {
-    again?.cancel();
+    again?.end();
     App.it.removeListener(read);
     super.dispose();
   }
@@ -240,8 +255,14 @@ class _DownloadsState extends State<DownloadsScreen> {
   Future<void> read() async {
     try {
       final got = await App.it.ask('downloads');
-      if (mounted) setState(() => all = got as Map);
-    } catch (_) {}
+      if (!mounted) return;
+      setState(() {
+        all = got as Map;
+        unread = '';
+      });
+    } catch (e) {
+      if (mounted && all == null) setState(() => unread = '$e');
+    }
   }
 
   Future<void> turn(String to, [int? id]) async {
@@ -331,11 +352,16 @@ class _DownloadsState extends State<DownloadsScreen> {
           Tap('more', 'More', () => sheet<void>(context, title: 'Downloads', (c) => acts([
                 if (going.isNotEmpty) Act(paused ? 'play' : 'pause', paused ? 'Go on with all' : 'Pause all', () => turn(paused ? 'go' : 'pause')),
                 if (failed.isNotEmpty) Act('reset', 'Try the failed ones again', () => turn('again')),
-                if (done.isNotEmpty) Act('trash', 'Empty the list of finished ones', () => turn('forget')),
+                if (done.isNotEmpty) Act('trash', 'Empty the list of finished ones', () async {
+                  // It cannot be had back, so it is asked first.
+                  if (await sure(context, 'Empty the list?', '${plural(done.length, 'finished download')} ${done.length == 1 ? 'goes' : 'go'} from this list. The songs stay on this phone.', 'Empty')) await turn('forget');
+                }),
               ]))),
         ])),
         one(Padding(padding: const EdgeInsets.fromLTRB(18, 0, 18, 12), child: Text('Downloads', style: t.h1))),
-        if (all == null)
+        if (all == null && unread.isNotEmpty)
+          one(Failed(unread, read))
+        else if (all == null)
           one(const Waiting())
         else if (items.isEmpty)
           one(Nothing('Nothing here yet', 'The arrow beside the heart keeps the song that plays, with your sound.', icon: 'download', action: 'Find a song', onTap: () => Navigator.of(context).push(page(const SearchScreen(opened: true)))))

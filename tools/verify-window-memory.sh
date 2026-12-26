@@ -8,9 +8,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-export WINIT_UNIX_BACKEND=wayland
+. tools/linux-screen.sh
 build=${BUILD:-debug}
 binary="$CARGO_TARGET_DIR/$build/rillune"
 [ -x "$binary" ] || { echo "missing $binary; build it first"; exit 1; }
@@ -18,11 +16,11 @@ want=${WANT:-1100x700}
 mkdir -p evidence
 data=$(mktemp -d)
 
-env RILLUNE_DATA_DIR="$data" RILLUNE_WINDOW="$want" timeout 4 "$binary" >"$data/first.log" 2>&1
+env RILLUNE_DATA_DIR="$data" RILLUNE_WINDOW="$want" timeout 4 "$binary" --full >"$data/first.log" 2>&1
 first=$?
 # The remembered rectangle is written once the window has been still for a moment, so
 # the first run is given the time rather than probed and cut short.
-env RILLUNE_DATA_DIR="$data" RILLUNE_BOUNDS="$data/second.json" timeout 8 "$binary" >"$data/second.log" 2>&1
+env RILLUNE_DATA_DIR="$data" RILLUNE_BOUNDS="$data/second.json" timeout 8 "$binary" --full >"$data/second.log" 2>&1
 second=$?
 
 python3 - "$build" "$want" "$first" "$second" "$data" <<'PY' > evidence/window-memory.json

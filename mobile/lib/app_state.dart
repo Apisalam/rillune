@@ -69,6 +69,12 @@ extension TrackWords on Track {
   /// TIDAL gives Rillune's app 30-second previews until it opens whole songs to it.
   bool get preview => '${this['quality'] ?? ''}' == 'PREVIEW';
 
+  /// TIDAL's own songs are played, and not downloaded or kept here (only previews come yet).
+  bool get ofTidal => source == 'TIDAL';
+
+  /// What can be saved on the phone: not a file of its own, and not TIDAL's.
+  bool get savable => !local && !ofTidal;
+
   String get place {
     if (preview) return 'TIDAL · 30-second preview';
     final from = '${this['plays_from'] ?? ''}';
@@ -108,7 +114,11 @@ class Playing extends ChangeNotifier {
   Map<String, dynamic> _s = const {};
   DateTime _at = DateTime.now();
 
-  /// The songs of the queue as they were read last, with the revision they belong to.
+  /// Raised when something other than the time moved: the song, what is pressed, where it
+  /// plays. Whoever draws no time listens to this and not to the player itself, which speaks
+  /// every second.
+  final turned = ValueNotifier<int>(0);
+
   Track? get track => (_s['track'] as Map?)?.cast<String, dynamic>();
   bool get playing => _s['playing'] == true;
   bool get loading => _s['loading'] == true;
@@ -125,6 +135,8 @@ class Playing extends ChangeNotifier {
   String get status => '${_s['status'] ?? ''}';
   int get djSaid => (_s['dj_said'] as num? ?? 0).toInt();
   String get djLine => '${_s['dj_line'] ?? ''}';
+  /// The song this one is about to go over into, or is going into, while Automix is on.
+  Map? get mix => _s['mix'] as Map?;
   Map? get elsewhere => _s['elsewhere'] as Map?;
 
   /// Downloads that run or wait, and how much of them is done.
@@ -133,18 +145,39 @@ class Playing extends ChangeNotifier {
     return ((u[0] as num).toInt(), (u[1] as num).toDouble());
   }
 
+  /// How fast the song goes by: its seconds are shorter than the clock's when it is sped up.
+  double get speed {
+    final s = (_s['speed'] as num? ?? 1).toDouble();
+    return s > 0 ? s : 1;
+  }
+
   double get position {
     final base = (_s['position'] as num? ?? 0).toDouble();
-    final now = playing && !loading ? base + DateTime.now().difference(_at).inMilliseconds / 1000 : base;
+    final now = playing && !loading ? base + DateTime.now().difference(_at).inMilliseconds / 1000 * speed : base;
     return duration > 0 ? now.clamp(0, duration) : now;
   }
 
   double get share => duration > 0 ? (position / duration).clamp(0, 1) : 0;
 
+  /// What goes on by itself, and is no change.
+  static const _moves = {'version', 'position', 'sleep_left', 'under_way', 'filled'};
+  static bool _same(dynamic a, dynamic b) => a is Map && b is Map
+      ? a.length == b.length && a.entries.every((e) => b.containsKey(e.key) && _same(e.value, b[e.key]))
+      : a is List && b is List
+          ? a.length == b.length && a.indexed.every((e) => _same(e.$2, b[e.$1]))
+          : a == b;
+
+  /// "14:32 left", which is another every second.
+  static bool _counts(dynamic sleep) => '$sleep'.endsWith(' left');
+
   void take(Map<String, dynamic> s) {
+    final before = _s, was = position;
     _s = s;
     _at = DateTime.now();
+    // A place that was jumped to is one to draw, even while nothing plays.
+    final same = before.length == s.length && s.keys.every((k) => before.containsKey(k) && (_moves.contains(k) || (k == 'sleep' && _counts(before[k]) && _counts(s[k])) || _same(before[k], s[k]))) && (position - was).abs() < (playing ? 1.5 : .05);
     notifyListeners();
+    if (!same) turned.value++;
   }
 }
 
@@ -156,7 +189,7 @@ class App extends ChangeNotifier {
   static final App it = App._();
 
   final playing = Playing();
-  final message = ValueNotifier<(String, String?, VoidCallback?)?>(null);
+  final message = ValueNotifier<(String, String?, VoidCallback?, double?)?>(null);
   final tone = ValueNotifier<Tone>(firstTone);
 
   /// Opens a page in the tab on show, under the dock.
@@ -166,6 +199,26 @@ class App extends ChangeNotifier {
 
   /// Raised when the library changed, so lists on show read it again.
   int libraryVersion = 0;
+
+  /// Whether the listener is signed in to TIDAL, as the core said last.
+  bool tidalIn = false;
+
+  /// Raised when a service was signed in to or out of, so that Home and Search show what it
+  /// brings, or leave it out.
+  int services = 0;
+
+  /// Reads again what the services are after a sign-in or a sign-out: signing out of TIDAL
+  /// also lets Search look everywhere again.
+  Future<void> readServices() async {
+    try {
+      final a = await ask('accounts');
+      tidalIn = a is Map && (a['tidal'] as Map?)?['in'] == true;
+      final p = await ask('phone');
+      if (p is Map) phone = p.cast<String, dynamic>();
+    } catch (_) {}
+    services++;
+    changed();
+  }
 
   Future<void> start(String dir) async {
     await Core.it.start(dir);
@@ -180,6 +233,9 @@ class App extends ChangeNotifier {
     });
     settings = (await ask('settings') as Map).cast<String, dynamic>();
     phone = (await ask('phone') as Map).cast<String, dynamic>();
+    try {
+      tidalIn = ((await ask('accounts') as Map)['tidal'] as Map?)?['in'] == true;
+    } catch (_) {}
     ready = true;
     await look();
     _phone.setMethodCallHandler((call) async {
@@ -261,6 +317,10 @@ class App extends ChangeNotifier {
 
   /// Where downloads go.
   String folder = '/storage/emulated/0/Music/Rillune';
+
+  /// Where a picture goes that is saved: with the phone's own, and on an iPhone in the app's
+  /// folder in Files.
+  String get pictures => folder.endsWith('/Music/Rillune') ? '${folder.substring(0, folder.length - 14)}/Pictures/Rillune' : '$folder/Pictures';
 
   /// The system's side, which comes later when a car has started the app without its screen.
   bool _met = false;
@@ -439,7 +499,7 @@ class App extends ChangeNotifier {
     final liked = await act('like', {'track': t});
     if (liked is bool) {
       t['liked'] = liked;
-      say(liked ? 'Added to Liked Songs' : 'Removed from Liked Songs');
+      liked ? say('Added to Liked Songs') : say('Removed from Liked Songs', 'Undo', () => like(t));
       changed();
     }
   }
@@ -491,7 +551,8 @@ class App extends ChangeNotifier {
     notifyListeners();
   }
 
-  void say(String text, [String? action, VoidCallback? act]) => message.value = (text, action, act);
+  /// [above] is how far from the bottom it is said, where that place is needed for something else.
+  void say(String text, [String? action, VoidCallback? act, double? above]) => message.value = (text, action, act, above);
 }
 
 /// The lock screen, the notification and the buttons on a headset.
@@ -522,8 +583,8 @@ class Controls extends BaseAudioHandler with SeekHandler {
       ));
     }
     // Android counts the seconds itself; it is told when something else changed.
-    final state = '${p.playing} ${p.loading} ${p.shuffle} ${p.repeat} $now';
-    final expected = _at == null ? -9.0 : _pos + (_ran ? DateTime.now().difference(_at!).inMilliseconds / 1000 : 0);
+    final state = '${p.playing} ${p.loading} ${p.shuffle} ${p.repeat} ${p.speed} $now';
+    final expected = _at == null ? -9.0 : _pos + (_ran ? DateTime.now().difference(_at!).inMilliseconds / 1000 * p.speed : 0);
     if (state == _state && (p.position - expected).abs() < 1.5) return;
     _state = state;
     _ran = p.playing && !p.loading;
@@ -543,6 +604,7 @@ class Controls extends BaseAudioHandler with SeekHandler {
       processingState: p.loading ? AudioProcessingState.buffering : AudioProcessingState.ready,
       playing: p.playing,
       updatePosition: Duration(milliseconds: (p.position * 1000).round()),
+      speed: p.speed,
       shuffleMode: p.shuffle ? AudioServiceShuffleMode.all : AudioServiceShuffleMode.none,
       repeatMode: const [AudioServiceRepeatMode.none, AudioServiceRepeatMode.all, AudioServiceRepeatMode.one][p.repeat.clamp(0, 2)],
     ));

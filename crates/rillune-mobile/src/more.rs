@@ -2,7 +2,7 @@
 //! search over everything, playlists that can be worked with, the outline of a song, other
 //! devices, downloads, and how the app looks.
 
-use crate::player::{Inner, at, hold, number, text, tracks};
+use crate::player::{Inner, at, hold, number, text, tracks, whole};
 use anyhow::{Context, Result, bail};
 use rillune_core::{
     audio::{Command, State},
@@ -140,7 +140,7 @@ fn hex(c: u32) -> String {
 }
 
 impl Inner {
-    fn keep_phone(&self) {
+    pub(crate) fn keep_phone(&self) {
         let phone = hold(&self.more.phone).clone();
         let _ = hold(&self.store).save_state("phone", &phone);
     }
@@ -207,8 +207,8 @@ impl Inner {
         match kind {
             "album" => store.group_songs("Album", key).unwrap_or_default(),
             "artist" => store.group_songs("Artist", key).unwrap_or_default(),
-            "liked" => store.page("", "Liked", "Added (newest)", 0, 2000).unwrap_or_default(),
-            "local" => store.page("", "Local", "Title", 0, 5000).unwrap_or_default(),
+            "liked" => whole(&store, "Liked", "Added (newest)", 2000).unwrap_or_default(),
+            "local" => whole(&store, "Local", "Title", 5000).unwrap_or_default(),
             "playlist" => store.playlist(key.parse().unwrap_or_default()).unwrap_or_default(),
             "mix" => {
                 drop(store);
@@ -218,10 +218,14 @@ impl Inner {
             _ => Vec::new(),
         }
     }
+    /// Downloads wait: the listener is offline, or on a network that costs something.
+    fn held_back(&self) -> bool {
+        let offline = hold(&self.settings).offline;
+        offline || hold(&self.more.phone).wifi_only && !self.more.wifi.load(Ordering::Relaxed)
+    }
     /// Where a download goes and what it may use.
     fn place(&self) -> Place {
-        let s = hold(&self.settings).clone();
-        let wifi_only = hold(&self.more.phone).wifi_only;
+        let lyrics_source = hold(&self.settings).lyrics_source.clone();
         Place {
             tools: self.tools(),
             folder: hold(&self.more.folder).clone(),
@@ -229,9 +233,9 @@ impl Inner {
             covers: self.data.join("covers"),
             lyrics: self.data.join("lyrics"),
             database: self.data.join("library.sqlite"),
-            lyrics_source: s.lyrics_source.clone(),
+            lyrics_source,
             quality: Quality::Medium,
-            offline: s.offline || wifi_only && !self.more.wifi.load(Ordering::Relaxed),
+            offline: self.held_back(),
         }
     }
     pub(crate) fn open_transfers(&self) {
@@ -281,7 +285,7 @@ impl Inner {
         };
         let seconds: f64 = list.iter().map(|t| t.duration.max(0.)).sum();
         let picture = hold(&self.more.phone).pictures.get(&id.to_string()).cloned().unwrap_or_default();
-        Ok(json!({"id": id, "name": name, "seconds": seconds, "picture": picture, "doubles": playlist::doubles(&list), "tracks": self.known(list), "undo": hold(&self.more.undo).iter().any(|u| u.0 == id)}))
+        Ok(json!({"id": id, "name": name, "seconds": seconds, "picture": picture, "doubles": playlist::doubles(&list), "tracks": list, "undo": hold(&self.more.undo).iter().any(|u| u.0 == id)}))
     }
     /// The outline of the song that plays, 0 to 100, if its recording is on the phone.
     fn outline(&self, t: &Track) -> Result<Value> {
@@ -344,10 +348,12 @@ impl Inner {
         let p = theme::of(&s, light);
         let [page, panel, foot, bar, end] = theme::washes(&p, light, !phone.plain);
         let (top, bottom) = theme::brand(p.accent);
+        // As faint as it can still be read where the page is tinted, which is at its top.
+        let faint = (0..=22).rev().map(|n| theme::blend(p.muted, p.background, n as f32 / 100.)).find(|c| theme::contrast(*c, page) >= 4.5).unwrap_or(p.muted);
         let (corner, density) = theme::shape(&s.corner_style, &s.density);
         json!({
             "light": light, "ground": hex(p.lowest), "page": hex(p.background), "panel": hex(p.low), "raised": hex(p.raised), "high": hex(p.highest),
-            "text": hex(p.foreground), "muted": hex(p.muted), "faint": hex(theme::blend(p.muted, p.background, 0.22)), "line": hex(p.border), "danger": hex(p.danger),
+            "text": hex(p.foreground), "muted": hex(p.muted), "faint": hex(faint), "line": hex(p.border), "danger": hex(p.danger),
             "accent": hex(p.accent), "on_accent": hex(p.on_accent), "lit": hex(theme::lit(p.accent, page)), "box": hex(p.accent_container), "on_box": hex(p.on_accent_container),
             "wash": hex(page), "wash_panel": hex(panel), "wash_foot": hex(foot), "bar": hex(bar), "bar_end": hex(end), "brand": hex(top), "brand_foot": hex(bottom),
             "corner": corner, "density": density, "plain": phone.plain, "still": s.reduced_motion, "text_size": phone.text_size,
@@ -474,8 +480,10 @@ impl Inner {
                     ok()
                 }
                 "songs_of" => {
-                    let list = self.songs_of(text(v, "kind"), text(v, "key"));
-                    Ok(json!(self.known(list)))
+                    let kind = text(v, "kind");
+                    let list = self.songs_of(kind, text(v, "key"));
+                    // The library's own songs are known as they are; a mix was made earlier.
+                    Ok(json!(if kind == "mix" { self.known(list) } else { list }))
                 }
                 "mix_refuse" => {
                     let t: Track = serde_json::from_value(v["track"].clone())?;
@@ -746,7 +754,7 @@ impl Inner {
                 "downloads" => {
                     let list = self.transfers(|t| t.list())?;
                     let used: u64 = list.iter().filter(|i| i.stage == Step::Done).map(|i| i.size).sum();
-                    let held = self.place().offline && list.iter().any(|i| i.stage == Step::Waiting);
+                    let held = self.held_back() && list.iter().any(|i| i.stage == Step::Waiting);
                     Ok(json!({"items": list.iter().map(item).collect::<Vec<_>>(), "size": storage::size(used), "done": list.iter().filter(|i| i.stage == Step::Done).count(), "held": held, "under_way": self.under_way()}))
                 }
                 "download_news" => Ok(json!(self.transfers(|t| t.news())?.iter().map(|(i, ok)| json!({"title": i.track.title, "ok": ok, "error": i.error, "files": i.files})).collect::<Vec<_>>())),
@@ -842,11 +850,11 @@ impl Inner {
         // The listener's own TIDAL, as their subscription has it.
         if filter == rillune_core::source::tidal::SOURCE {
             use rillune_core::source::{Kind, tidal};
-            let account = tidal::fresh(&self.data)?;
+            let tidal = tidal::catalogue();
             // Songs, artists, records and playlists, asked at the same time.
             let (found, cards) = std::thread::scope(|s| {
-                let cards = s.spawn(|| tidal::search_cards(&account, query).unwrap_or_default());
-                (tidal::search(&account, query), cards.join().unwrap_or_default())
+                let cards = s.spawn(|| tidal.cards(&self.data, query).unwrap_or_default());
+                (tidal.search(&self.data, query), cards.join().unwrap_or_default())
             });
             let of = |k: Kind| cards.iter().filter(|c| c.kind == k).cloned().collect::<Vec<Card>>();
             return Ok(json!({"tracks": self.known(found?), "mine": [], "lists": [], "albums": of(Kind::Album), "artists": of(Kind::Artist), "playlists": of(Kind::Playlist), "tidal": true}));

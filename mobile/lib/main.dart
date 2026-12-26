@@ -102,7 +102,9 @@ class _RilluneState extends State<Rillune> with WidgetsBindingObserver {
                   value: bars,
                   child: MediaQuery(
                     data: media.copyWith(textScaler: Sized((media.textScaler.scale(14) / 14 * tone.size).clamp(.8, 1.7))),
-                    child: DefaultTextStyle(style: tone.body, child: child!),
+                    // Round the pages and not in one of them: what the app says is then seen above
+                    // the player and every sheet too, with its way back.
+                    child: Scaffold(backgroundColor: Colors.transparent, resizeToAvoidBottomInset: false, body: DefaultTextStyle(style: tone.body, child: child!)),
                   ),
                 );
               },
@@ -136,7 +138,7 @@ class Shell extends StatefulWidget {
 
 class _ShellState extends State<Shell> with WidgetsBindingObserver {
   int tab = 0;
-  final keys = [for (var i = 0; i < 3; i++) GlobalKey<NavigatorState>()];
+  final keys = [for (var i = 0; i < 3; i++) GlobalKey<NavigatorState>()], roots = [for (var i = 0; i < 3; i++) GlobalKey()];
   final messenger = GlobalKey<ScaffoldMessengerState>();
   final opened = {0};
 
@@ -174,10 +176,13 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       try {
         await App.it.ask('tidal_finish', {'link': what});
         App.it.say('Signed in to TIDAL.');
-        App.it.changed();
       } catch (e) {
-        App.it.say('$e');
+        // The address pasted a moment before finished it already: that said so, and this
+        // address, spent by then, has nothing to add.
+        final now = await App.it.ask('accounts').catchError((_) => null);
+        if (!(now is Map && (now['tidal'] as Map?)?['in'] == true)) App.it.say('$e');
       }
+      await App.it.readServices();
       return;
     }
     if (what.startsWith('say ')) {
@@ -231,7 +236,8 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
     final m = App.it.message.value;
     if (m == null || !mounted) return;
     App.it.message.value = null;
-    final bottom = dockRoom(context) - MediaQuery.viewPaddingOf(context).bottom + 4;
+    // Above the dock, or near the edge where a page or a sheet lies over it.
+    final bottom = m.$4 ?? (Navigator.of(context).canPop() ? 10.0 : dockRoom(context) - MediaQuery.viewPaddingOf(context).bottom + 4);
     ScaffoldMessenger.of(context)
       ..clearSnackBars()
       ..showSnackBar(SnackBar(
@@ -243,9 +249,36 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       ));
   }
 
+  /// Scrolls the page to its top, and says whether there was any way to go.
+  bool _toTop(BuildContext? of) {
+    ScrollableState? found;
+    void look(Element e) {
+      if (found != null) return;
+      if (e is StatefulElement && e.state is ScrollableState && (e.state as ScrollableState).position.axis == Axis.vertical) {
+        found = e.state as ScrollableState;
+      } else {
+        e.visitChildren(look);
+      }
+    }
+
+    of?.visitChildElements(look);
+    final at = found?.position;
+    if (at == null || at.pixels <= 0) return false;
+    context.tone.moves ? at.animateTo(0, duration: const Duration(milliseconds: 360), curve: Tone.ease) : at.jumpTo(0);
+    return true;
+  }
+
   void go(int i) {
-    // A second press on the tab you are on goes back to its first page.
-    if (i == tab) keys[i].currentState?.popUntil((r) => r.isFirst);
+    // A second press on the tab you are on goes back to its first page, then to the top of it.
+    if (i == tab) {
+      final way = keys[i].currentState;
+      if (way?.canPop() == true) {
+        way!.popUntil((r) => r.isFirst);
+      } else if (!_toTop(roots[i].currentContext) && i == 1) {
+        // Search is at its top already: whoever presses it again wants to write.
+        way?.push(page(const SearchScreen(opened: true)));
+      }
+    }
     setState(() {
       opened.add(i);
       tab = i;
@@ -259,7 +292,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
       index: tab,
       children: [
         for (final (i, screen) in const [HomeScreen(), SearchScreen(), LibraryScreen()].indexed)
-          opened.contains(i) ? TickerMode(enabled: i == tab, child: Navigator(key: keys[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => screen))) : const SizedBox(),
+          opened.contains(i) ? TickerMode(enabled: i == tab, child: Navigator(key: keys[i], onGenerateRoute: (_) => MaterialPageRoute(builder: (_) => KeyedSubtree(key: roots[i], child: screen)))) : const SizedBox(),
       ],
     );
     return PopScope(
@@ -292,6 +325,7 @@ class _ShellState extends State<Shell> with WidgetsBindingObserver {
                           Press(
                             label: name,
                             on: i == tab,
+                            pick: true,
                             onTap: () => go(i),
                             child: Padding(
                               padding: EdgeInsets.only(bottom: low ? 8 : 18),
@@ -323,7 +357,7 @@ class _Side extends StatelessWidget {
   const _Side();
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: App.it.playing,
+        listenable: App.it.playing.turned,
         builder: (context, _) {
           final t = context.tone, s = App.it.playing.track;
           if (s == null) return const SizedBox();

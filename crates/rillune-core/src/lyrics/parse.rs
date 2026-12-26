@@ -190,7 +190,8 @@ pub fn names(track: &Track) -> Vec<Track> {
 /// brackets and guests that make a search miss.
 pub fn query_title(title: &str) -> String {
     let base = without_brackets(title, |_| true);
-    let lower = base.to_lowercase();
+    // Some letters take more or fewer bytes in lower case, and the place would be another one.
+    let lower = base.to_ascii_lowercase();
     let mut cut = base.len();
     for marker in [" feat.", " feat ", " ft.", " ft ", " featuring "] {
         if let Some(at) = lower.find(marker) {
@@ -546,7 +547,9 @@ fn cjk(c: char) -> bool {
 /// how many bytes the stamp takes.
 fn yrc_stamp(text: &str) -> Option<(u64, usize)> {
     let inner = text.strip_prefix('(')?;
-    let close = inner.find(')')?;
+    // Looked for no further than three numbers reach: a line of nothing but brackets would
+    // else be read from each of them to its end.
+    let close = inner.bytes().take(64).position(|b| b == b')')?;
     let mut parts = inner[..close].split(',');
     let start = parts.next()?.trim().parse::<u64>().ok()?;
     parts.next()?.trim().parse::<u64>().ok()?;
@@ -713,6 +716,7 @@ fn musixmatch_subtitles(text: &str) -> Option<Lyrics> {
         lyrics.lines.push((at, text));
         lyrics.words.push(Vec::new());
     }
+    lyrics.lines.sort_by(|a, b| a.0.total_cmp(&b.0));
     (!lyrics.lines.is_empty()).then_some(lyrics)
 }
 
@@ -830,6 +834,67 @@ mod tests {
         assert_eq!(query_title("(Intro)"), "(Intro)");
         assert_eq!(query_artist("The Weeknd - Topic"), "The Weeknd");
         assert_eq!(query_artist("TheWeekndVEVO"), "TheWeeknd");
+    }
+
+    #[test]
+    fn a_title_in_letters_that_change_their_size_is_cut_where_it_should() {
+        // In lower case the first grows and the others shrink: the place of "feat." moved, and
+        // could lie inside a letter.
+        assert_eq!(query_title("İİİİ feat. É"), "İİİİ");
+        assert_eq!(query_title("ẞKẞé FEAT. B"), "ẞKẞé");
+        for t in ["İİİéé ft. x", "KKéééé feat x"] {
+            assert!(!query_title(t).contains('x'));
+        }
+    }
+
+    #[test]
+    fn a_line_of_nothing_but_brackets_takes_no_time() {
+        let start = std::time::Instant::now();
+        assert!(yrc(&format!("[0,1](0,1,0){}", "(".repeat(300_000))).synchronized);
+        assert!(start.elapsed().as_secs() < 2, "{:?}", start.elapsed());
+    }
+
+    #[test]
+    fn a_broken_answer_is_no_more_than_that() {
+        let track = blinding_lights();
+        let read = |name: &str| serde_json::to_vec(&fixture(name)).unwrap();
+        let some = |v: Value| serde_json::to_vec(&v).unwrap();
+        let small = |mut bytes: Vec<u8>, name: &str| {
+            assert!(serde_json::from_slice::<Value>(&bytes).is_ok(), "{name}");
+            bytes.shrink_to_fit();
+            bytes
+        };
+        let first = |v: Value| Value::Array(v.as_array().into_iter().flatten().take(2).cloned().collect());
+        let answers: Vec<Vec<u8>> = vec![
+            some(first(fixture("lrclib_search.json"))),
+            small(read("lrclib_get.json"), "get"),
+            small(read("netease_search.json"), "search"),
+            small(read("netease_lyric.json"), "lyric"),
+            small(read("kugou_search.json"), "kugou"),
+            small(read("kugou_download.json"), "download"),
+            small(read("musixmatch_macro_decoy.json"), "macro"),
+        ];
+        let good: Vec<&[u8]> = answers.iter().map(Vec::as_slice).collect();
+        crate::outside::broken::all("lyrics answers", 1500, &good, |b| {
+            let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
+            let _ = (lrclib_record(&v, &track), lrclib_search(&v, &track), lrclib_lyrics(&v), netease_song(&v, &track), netease_lyrics(&v));
+            let _ = (kugou_candidate(&v, &track), kugou_lyrics(&v, &track), musixmatch_token(&v), musixmatch_refused(&v), musixmatch_lyrics(&v, &track), ytm_lyrics(&v));
+        });
+        // And the texts inside them, which are read by hand.
+        let file = "version: \"1.0\"\nlines:\n  - text: \"Hello \\\"you\\\"\"\n    start_ms: 1500\n    words:\n      - text: 'it''s '\n        start_ms: 1500\n  - text: Bare\n    start_ms: 3000\n";
+        let words = "{\"t\":0}\n[1000,2000](1000,500,0)Oh (1500,500,0)(yeah)\n[4000,1000](4000,300,0)你(4300,300,0)好\n";
+        let title = "İ (Official Video) [HD] feat. ẞ - 2011 Remaster | Lyrics";
+        crate::outside::broken::all("lyrics texts", 5000, &[file.as_bytes(), words.as_bytes(), title.as_bytes()], |b| {
+            let text = crate::outside::text(b);
+            lyricsfile(&text);
+            yrc(&text);
+            query_title(&text);
+            query_artist(&text);
+            matches(&track, &text, &text, 200.);
+            names(&Track { title: text.clone(), artist: text.chars().take(20).collect(), ..Track::default() });
+            instrumental(&text, "");
+            credit_line(&text);
+        });
     }
 
     #[test]

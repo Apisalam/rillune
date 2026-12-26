@@ -11,10 +11,10 @@ The reference is now the Riff 0.7.6 source. What changed, with how it is checked
 - **Play while downloading** (`src/stream.rs`): ranged downloads into the cache file,
   decoding on its own thread. `--verify-online` measured ready in 1.1 s cold, the next
   song in 0.2 s, a seek to 60 % mid-download, and offline replay from the same file.
-- **TIDAL** (`src/source/tidal/`): device sign-in, refresh, search, pages, radio,
-  favourites, lyrics, single-file and segmented (DASH) FLAC streams; DRM and previews are
-  refused. Parsers and the MPD reader are unit tested. **Not exercised against a real
-  account** (none was available); the first sign-in is the listener's.
+- **TIDAL** (`crates/rillune-core/src/source/tidal/`, only in builds made with a client ID):
+  sign-in on TIDAL's own page (PKCE), search, pages and the listener's collection, read only,
+  and TIDAL's own 30-second previews in the native engine. Whole songs and encrypted streams
+  are refused, nothing is kept as a file, and no plays are reported.
 - **Pages and shelves**: service artists, records and playlists open as pages; search shows
   the service's own artist/album/playlist cards; Home shows Jump back in, Made for you and
   the service's shelves with no song repeated between them.

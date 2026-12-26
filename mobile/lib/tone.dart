@@ -368,7 +368,8 @@ class _PhasesState extends State<Phases> with SingleTickerProviderStateMixin {
         builder: (_, _) => Row(mainAxisSize: MainAxisSize.min, spacing: widget.size * .35, children: [
           for (var i = 0; i < widget.many; i++)
             Opacity(
-              opacity: t.moves ? .3 + .7 * math.pow(.5 + .5 * math.cos((turn.value - i / widget.many) * 2 * math.pi), 3).toDouble() : .6,
+              // A pale moon on a light page needs more of itself to be seen at all.
+              opacity: t.moves ? (t.light ? .55 : .3) + (t.light ? .45 : .7) * math.pow(.5 + .5 * math.cos((turn.value - i / widget.many) * 2 * math.pi), 3).toDouble() : .6,
               child: Moon(widget.size, (i + .4) / widget.many, craters: false),
             ),
         ]),
@@ -399,11 +400,14 @@ class _WaitingState extends State<Waiting> {
 
 /// Feels a press.
 class Press extends StatefulWidget {
-  const Press({super.key, required this.child, this.onTap, this.onHold, this.label, this.on, this.small = .965, this.haptic = false, this.behavior = HitTestBehavior.opaque});
+  const Press({super.key, required this.child, this.onTap, this.onHold, this.label, this.on, this.pick = false, this.small = .965, this.haptic = false, this.behavior = HitTestBehavior.opaque});
   final Widget child;
   final VoidCallback? onTap, onHold;
   final String? label;
   final bool? on;
+
+  /// One of a few, of which one is chosen, and not something that is switched on and off.
+  final bool pick;
   final double small;
   final bool haptic;
   final HitTestBehavior behavior;
@@ -420,10 +424,14 @@ class _PressState extends State<Press> {
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
+    // What does nothing here is not told as a button that cannot be pressed.
+    if (widget.onTap == null && widget.onHold == null && widget.label == null) return widget.child;
     return Semantics(
       button: true,
       enabled: widget.onTap != null,
-      toggled: widget.on,
+      toggled: widget.pick ? null : widget.on,
+      selected: widget.pick ? widget.on : null,
+      inMutuallyExclusiveGroup: widget.pick ? true : null,
       label: widget.label,
       excludeSemantics: widget.label != null,
       onTap: widget.onTap,
@@ -452,7 +460,10 @@ class _PressState extends State<Press> {
   }
 }
 
-/// An icon that is pressed, 44 wide at least.
+/// What a finger finds is this wide and high at least, however small it is drawn.
+const finger = 48.0;
+
+/// An icon that is pressed.
 class Tap extends StatelessWidget {
   const Tap(this.icon, this.label, this.onTap, {super.key, this.size = 22, this.color, this.on, this.box = 46, this.fill, this.onHold});
   final String icon, label;
@@ -469,12 +480,17 @@ class Tap extends StatelessWidget {
       small: .86,
       onTap: onTap,
       onHold: onHold,
-      child: Container(
-        width: box,
-        height: box,
-        alignment: Alignment.center,
-        decoration: fill == null ? null : BoxDecoration(color: fill, shape: BoxShape.circle),
-        child: Opacity(opacity: onTap == null ? .4 : 1, child: Glyph(icon, size: size, color: color ?? (on == true ? t.lit : t.text))),
+      child: SizedBox.square(
+        dimension: math.max(box, finger),
+        child: Center(
+          child: Container(
+            width: box,
+            height: box,
+            alignment: Alignment.center,
+            decoration: fill == null ? null : BoxDecoration(color: fill, shape: BoxShape.circle),
+            child: Opacity(opacity: onTap == null ? .4 : 1, child: Glyph(icon, size: size, color: color ?? (on == true ? t.lit : t.text))),
+          ),
+        ),
       ),
     );
   }
@@ -496,13 +512,19 @@ class Go extends StatelessWidget {
       small: .92,
       haptic: true,
       onTap: onTap,
-      child: AnimatedContainer(
-        duration: t.quick,
-        width: box,
-        height: box,
-        alignment: Alignment.center,
-        decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle, boxShadow: shadow && box > 50 ? t.shadow(.7) : null),
-        child: child ?? Glyph(icon, size: size, color: t.onAccent),
+      child: SizedBox.square(
+        dimension: math.max(box, finger),
+        child: Center(
+          child: AnimatedContainer(
+            duration: t.quick,
+            width: box,
+            height: box,
+            alignment: Alignment.center,
+            // With nothing to play it steps back, as the buttons beside it do.
+            decoration: BoxDecoration(color: onTap == null ? t.accent.withValues(alpha: .4) : t.accent, shape: BoxShape.circle, boxShadow: onTap != null && shadow && box > 50 ? t.shadow(.7) : null),
+            child: child ?? Glyph(icon, size: size, color: onTap == null ? t.onAccent.withValues(alpha: .5) : t.onAccent),
+          ),
+        ),
       ),
     );
   }

@@ -2,7 +2,7 @@
 // that can be chosen, and the page.
 
 import { ListView, TextEdit } from "std-widgets.slint";
-import { Theme, Type } from "theme.slint";
+import { Theme, Type, Reach, Turn, More, Reached, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Saving, SaveFormat, SaveItem, Choice, Player, Lists } from "state.slint";
 import { Button, Chip, Cover, Field, IconButton, Segment, Sheet, Scrim, Switch, Empty } from "widgets.slint";
@@ -22,7 +22,7 @@ component FormatTile inherits Rectangle {
     callback clicked;
     height: 62px;
     border-radius: 14px * Theme.corner;
-    background: f.on ? Theme.accent-container : ta.has-hover ? Theme.highest : Theme.raised;
+    background: f.on ? Theme.accent-container : ta.pressed ? Theme.highest.mix(Theme.foreground, 92%) : ta.has-hover ? Theme.highest : Theme.raised;
     animate background { duration: Theme.t-hover; }
     accessible-role: radio-button;
     accessible-label: f.name + ", " + f.size;
@@ -44,13 +44,17 @@ component FormatTile inherits Rectangle {
         }
         Text { text: root.f.note; font-size: 12px; color: root.f.on ? Theme.on-accent-container : Theme.muted; overflow: elide; }
     }
+    Reach { radius: root.border-radius; away: 2px; used => { root.clicked(); } }
 }
 
 // What a song of the bar is saved as, in one press.
 export component QuickSave inherits Rectangle {
+    in property <bool> leaving;
     in property <length> bar-height: 96px;
-    TouchArea { clicked => { Saving.closed(); } }
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Saving.closed(); } }
     Sheet {
+        leaving: root.leaving;
         x: 228px;
         y: root.height - self.height - root.bar-height;
         width: 330px;
@@ -81,10 +85,12 @@ export component QuickSave inherits Rectangle {
                 height: i < 3 ? 46px : 0px;
                 visible: i < 3;
                 border-radius: 12px * Theme.corner;
-                background: f.on ? Theme.accent-container : fta.has-hover ? Theme.hover : transparent;
+                background: f.on ? Theme.accent-container : fta.pressed ? Theme.pressed : fta.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.t-hover; }
                 accessible-role: radio-button;
-                accessible-label: f.name;
+                accessible-label: f.name + ", " + f.size;
                 accessible-checked: f.on;
+                accessible-action-default => { Saving.set("format", f.key); }
                 fta := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { Saving.set("format", f.key); }
@@ -97,6 +103,7 @@ export component QuickSave inherits Rectangle {
                     Text { text: f.size; font-size: 12.5px; color: f.on ? Theme.on-accent-container : Theme.muted; vertical-alignment: center; }
                     Image { visible: f.on; y: (parent.height - self.height) / 2; source: Icons.check; width: 17px; height: 17px; colorize: Theme.on-accent-container; }
                 }
+                Reach { radius: parent.border-radius; away: 0px; used => { Saving.set("format", f.key); } }
             }
             Rectangle { height: 9px; Rectangle { x: 10px; y: 4px; width: parent.width - 20px; height: 1px; background: Theme.border.transparentize(0.5); } }
             HorizontalLayout {
@@ -108,7 +115,7 @@ export component QuickSave inherits Rectangle {
                 Text { text: "With my sound"; font-size: 14px; font-weight: 500; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
                 Switch { y: (parent.height - self.height) / 2; checked: Saving.with-sound; toggled => { Saving.set("sound", Saving.with-sound ? "false" : "true"); } }
             }
-            if !Saving.may: Text { text: "  " + Saving.estimate; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; }
+            if !Saving.may: HorizontalLayout { padding-left: 12px; padding-right: 12px; Text { text: Saving.estimate; font-size: 12.5px; color: Theme.muted; wrap: word-wrap; } }
             HorizontalLayout {
                 padding-top: 6px;
                 spacing: 8px;
@@ -117,6 +124,7 @@ export component QuickSave inherits Rectangle {
             }
         }
     }
+    KeysRound { round => { first.focus(); } }
 }
 
 // The outline of the song, with a handle at either end of what is kept.
@@ -145,6 +153,9 @@ component Outline inherits Rectangle {
         accessible-role: slider;
         accessible-label: k == 0 ? "Where it begins" : "Where it ends";
         accessible-value: k == 0 ? Saving.from-text : Saving.to-text;
+        accessible-action-increment => { Saving.cut-at(k == 0, self.at + 0.005); }
+        accessible-action-decrement => { Saving.cut-at(k == 0, self.at - 0.005); }
+        Turn { radius: 10px; away: 0px; by(n) => { Saving.cut-at(k == 0, clamp(parent.at + n * 0.005, 0, 1)); } end(right) => { Saving.cut-at(k == 0, right ? 1 : 0); } }
         Rectangle { width: 3px; border-radius: 2px; background: Theme.foreground; }
         Rectangle { width: grip.has-hover || grip.pressed ? 19px : 16px; height: 34px; border-radius: self.width / 2; background: Theme.foreground; animate width { duration: Theme.t-hover; } }
         grip := TouchArea {
@@ -181,19 +192,37 @@ component Tick inherits HorizontalLayout {
 }
 
 export component SaveLayer inherits Rectangle {
-    Scrim { }
+    in property <bool> leaving;
+    // What scrolls is all inside the card, so nothing is painted under it that it hides.
+    Scrim {
+        leaving: root.leaving;
+        property <length> from: ceil((card.y + card.solid-from) / 1px) * 1px;
+        property <length> to: floor((card.y + card.solid-to) / 1px) * 1px;
+        hole-x: ceil(card.x / 1px) * 1px + 2px;
+        hole-y: self.from;
+        hole-width: card.still ? floor((card.x + card.width) / 1px) * 1px - 2px - self.hole-x : 0px;
+        hole-height: max(0px, self.to - self.from);
+    }
     property <length> wide: min(1060px, root.width - 48px);
     property <length> room-a: min(470px, root.wide * 0.46);
     property <length> room-b: root.wide - root.room-a - 84px;
     property <bool> shapes-open;
-    TouchArea { clicked => { Saving.closed(); } }
-    Sheet {
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Saving.closed(); } }
+    card := Sheet {
+        leaving: root.leaving;
         width: root.wide;
         height: min(body.preferred-height, root.height - 112px);
         radius: 28px * Theme.corner;
         rise: 18px;
         TouchArea { }
-        Flickable {
+        view := Flickable {
+            // It follows the keyboard.
+            property <int> came: Reached.times;
+            changed came => {
+                if (Reached.top < self.absolute-position.y + 16px) { self.content-y = min(0px, self.content-y + self.absolute-position.y + 40px - Reached.top); }
+                else if (Reached.top + Reached.tall + 24px > self.absolute-position.y + self.height) { self.content-y = max(min(0px, self.height - self.content-height), self.content-y - (Reached.top + Reached.tall + 24px - self.absolute-position.y - self.height)); }
+            }
             content-height: body.preferred-height;
             content-width: self.width;
             body := VerticalLayout {
@@ -262,6 +291,13 @@ export component SaveLayer inherits Rectangle {
                                 spacing: 10px;
                                 Rectangle {
                                     height: 42px;
+                                    border-radius: 9px * Theme.corner;
+                                    accessible-role: button;
+                                    accessible-label: "Which sound";
+                                    accessible-value: Saving.shapes.length > Saving.shape ? Saving.shapes[Saving.shape].label : "";
+                                    accessible-expandable: true;
+                                    accessible-expanded: root.shapes-open;
+                                    accessible-action-default => { root.shapes-open = !root.shapes-open; }
                                     HorizontalLayout {
                                         spacing: 10px;
                                         VerticalLayout {
@@ -271,24 +307,30 @@ export component SaveLayer inherits Rectangle {
                                             Text { text: Saving.shapes.length > Saving.shape ? Saving.shapes[Saving.shape].label : ""; font-size: 14px; font-weight: 700; color: Theme.foreground; overflow: elide; }
                                             Text { text: Saving.shape-words; font-size: 12.5px; color: Theme.muted; overflow: elide; }
                                         }
-                                        Image { y: (parent.height - self.height) / 2; source: root.shapes-open ? Icons.chevron-up : Icons.chevron-down; width: 18px; height: 18px; colorize: Theme.muted; }
+                                        Image { y: (parent.height - self.height) / 2; source: root.shapes-open ? Icons.chevron-up : Icons.chevron-down; width: 18px; height: 18px; colorize: sh.has-hover ? Theme.foreground : Theme.muted; }
                                     }
-                                    TouchArea {
+                                    sh := TouchArea {
                                         mouse-cursor: pointer;
                                         clicked => { root.shapes-open = !root.shapes-open; }
                                     }
+                                    Reach { radius: parent.border-radius; away: 4px; used => { root.shapes-open = !root.shapes-open; } }
                                 }
                                 if root.shapes-open: ListView {
                                     height: min(164px, Saving.shapes.length * 36px);
                                     for s[i] in Saving.shapes: Rectangle {
                                         height: 36px;
                                         border-radius: 9px * Theme.corner;
-                                        background: i == Saving.shape ? Theme.accent-container : sta.has-hover ? Theme.hover : transparent;
+                                        background: i == Saving.shape ? Theme.accent-container : sta.pressed ? Theme.pressed : sta.has-hover ? Theme.hover : transparent;
+                                        accessible-role: radio-button;
+                                        accessible-label: s.label;
+                                        accessible-checked: i == Saving.shape;
+                                        accessible-action-default => { Saving.set("shape", s.value); root.shapes-open = false; }
                                         sta := TouchArea {
                                             mouse-cursor: pointer;
                                             clicked => { Saving.set("shape", s.value); root.shapes-open = false; }
                                         }
                                         Text { x: 10px; width: parent.width - 20px; text: s.label; font-size: 13.5px; color: i == Saving.shape ? Theme.on-accent-container : Theme.foreground; overflow: elide; vertical-alignment: center; }
+                                        Reach { radius: parent.border-radius; away: 0px; used => { Saving.set("shape", s.value); root.shapes-open = false; } }
                                     }
                                 }
                                 HorizontalLayout {
@@ -339,7 +381,8 @@ export component SaveLayer inherits Rectangle {
                                 Rectangle {
                                     height: 40px;
                                     border-radius: Theme.r-sm;
-                                    background: fo.has-hover ? Theme.highest : Theme.raised;
+                                    background: fo.pressed ? Theme.highest.mix(Theme.foreground, 92%) : fo.has-hover ? Theme.highest : Theme.raised;
+                                    animate background { duration: Theme.t-hover; }
                                     accessible-role: button;
                                     accessible-label: "Folder: " + Saving.folder;
                                     accessible-action-default => { Saving.choose-folder(); }
@@ -348,6 +391,7 @@ export component SaveLayer inherits Rectangle {
                                         clicked => { Saving.choose-folder(); }
                                     }
                                     Text { x: 12px; width: parent.width - 24px; text: Saving.folder; font-size: 13px; color: Theme.foreground; overflow: elide; vertical-alignment: center; }
+                                    Reach { radius: parent.border-radius; away: 2px; used => { Saving.choose-folder(); } }
                                 }
                             }
                         }
@@ -380,7 +424,9 @@ export component SaveLayer inherits Rectangle {
                 }
             }
         }
+        More { y: parent.height - self.height; shown: view.content-y > view.height - view.content-height + 4px; ground: Theme.panel; }
     }
+    KeysRound { round => { first.focus(); } }
 }
 
 component SaveRow inherits Rectangle {
@@ -415,6 +461,9 @@ component SaveRow inherits Rectangle {
                 height: 6px;
                 border-radius: 3px;
                 background: Theme.highest;
+                accessible-role: progress-indicator;
+                accessible-label: root.item.title;
+                accessible-value: round(clamp(root.item.done, 0, 1) * 100) + "%";
                 Rectangle { x: 0; width: parent.width * clamp(root.item.done, 0, 1); border-radius: 3px; background: Theme.lit; animate width { duration: Theme.t-normal; } }
             }
             Text { text: root.item.note; font-size: 12.5px; color: root.item.stage == 3 ? Theme.danger : Theme.muted; overflow: elide; }
@@ -445,7 +494,7 @@ export component DownloadsPage inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 spacing: 4px;
-                Text { text: "Downloads"; font-size: 34px; font-weight: 800; color: Theme.foreground; }
+                Text { text: "Downloads"; font-size: Type.display; font-weight: 800; color: Theme.foreground; }
                 Text { text: Saving.total; font-size: 13.5px; color: Theme.muted; overflow: elide; }
             }
             VerticalLayout {
@@ -462,10 +511,10 @@ export component DownloadsPage inherits Rectangle {
             alignment: start;
             spacing: 8px;
             Chip { text: "All"; selected: Saving.filter == 0; clicked => { Saving.set-filter(0); } }
-            Chip { text: "Running " + Saving.running; selected: Saving.filter == 1; clicked => { Saving.set-filter(1); } }
-            Chip { text: "Waiting " + Saving.waiting; selected: Saving.filter == 2; clicked => { Saving.set-filter(2); } }
-            Chip { text: "Failed " + Saving.failed; selected: Saving.filter == 3; clicked => { Saving.set-filter(3); } }
-            Chip { text: "Done " + Saving.finished; selected: Saving.filter == 4; clicked => { Saving.set-filter(4); } }
+            Chip { text: Saving.running > 0 ? "Running " + Saving.running : "Running"; selected: Saving.filter == 1; clicked => { Saving.set-filter(1); } }
+            Chip { text: Saving.waiting > 0 ? "Waiting " + Saving.waiting : "Waiting"; selected: Saving.filter == 2; clicked => { Saving.set-filter(2); } }
+            Chip { text: Saving.failed > 0 ? "Failed " + Saving.failed : "Failed"; selected: Saving.filter == 3; clicked => { Saving.set-filter(3); } }
+            Chip { text: Saving.finished > 0 ? "Done " + Saving.finished : "Done"; selected: Saving.filter == 4; clicked => { Saving.set-filter(4); } }
         }
         Rectangle {
             vertical-stretch: 1;

@@ -7,10 +7,11 @@ use crate::{AppWindow, Nav};
 use slint::{
     ComponentHandle,
     winit_030::{
-        EventResult, WinitWindowAccessor,
+        CustomApplicationHandler, EventResult, WinitWindowAccessor,
         winit::{
             dpi::PhysicalPosition,
             event::{ElementState, MouseButton, WindowEvent},
+            event_loop::ActiveEventLoop,
             window::{CursorIcon, ResizeDirection, WindowAttributes},
         },
     },
@@ -22,18 +23,69 @@ const EDGES: bool = !cfg!(target_os = "macos");
 /// How close to the edge a press takes hold of it, in logical pixels.
 const GRIP: f64 = 6.;
 
+/// Whether the system keeps a program that has no window in sight where a click brings it
+/// back by itself: a Mac's Dock does.
+pub const DOCK: bool = cfg!(target_os = "macos");
+
+thread_local! {
+    /// What is still to be done before the program ends, however it is ended.
+    static LAST_WORDS: std::cell::RefCell<Option<Box<dyn FnOnce()>>> = const { std::cell::RefCell::new(None) };
+    /// The program was asked to go to the Dock.
+    static TO_DOCK: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// The system says nothing of the window can be seen. A Mac does, and some of Linux.
+    static OUT_OF_SIGHT: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+}
+
+/// Done once, when the event loop ends. A Mac's own Quit (its menu, the Dock, logging out)
+/// ends the program right after that, and never comes back to where the loop was begun.
+pub fn at_the_end(what: impl FnOnce() + 'static) {
+    LAST_WORDS.set(Some(Box::new(what)));
+}
+/// Do it now, unless it is done already.
+pub fn last_words() {
+    if let Some(what) = LAST_WORDS.take() {
+        what();
+    }
+}
+
+/// Puts the whole program away as Cmd+H does, where a Dock keeps it. False where there is none.
+pub fn to_dock() -> bool {
+    TO_DOCK.set(DOCK);
+    DOCK
+}
+
+/// What only the event loop itself can do, or hears.
+struct Loop;
+impl CustomApplicationHandler for Loop {
+    fn about_to_wait(&mut self, _event_loop: &ActiveEventLoop) -> EventResult {
+        if TO_DOCK.take() {
+            #[cfg(target_os = "macos")]
+            slint::winit_030::winit::platform::macos::ActiveEventLoopExtMacOS::hide_application(_event_loop);
+        }
+        EventResult::Propagate
+    }
+    fn exiting(&mut self, _: &ActiveEventLoop) -> EventResult {
+        last_words();
+        EventResult::Propagate
+    }
+}
+
 /// Before the first window: the software renderer, and the frame's leftovers.
 pub fn backend() -> Result<(), slint::PlatformError> {
-    // The desktop knows its window by this, for the icon and the name.
-    let _ = slint::set_xdg_app_id(std::env::var("FLATPAK_ID").unwrap_or_else(|_| "rillune".into()));
     slint::BackendSelector::new()
         .backend_name("winit".into())
         .renderer_name("software".into())
         .with_winit_window_attributes_hook(dress)
-        .select()
+        .with_winit_custom_application_handler(Loop)
+        .select()?;
+    // The desktop knows its window by this, for the icon and the name. It is kept only once there
+    // is a backend.
+    slint::set_xdg_app_id(std::env::var("FLATPAK_ID").unwrap_or_else(|_| "rillune".into()))
 }
 
 fn dress(attributes: WindowAttributes) -> WindowAttributes {
+    // A window a test opens does not take the keyboard from whatever the person is doing.
+    let attributes = if crate::outside::quiet() { attributes.with_active(false) } else { attributes };
     #[cfg(windows)]
     {
         use slint::winit_030::winit::platform::windows::{CornerPreference, WindowAttributesExtWindows};
@@ -82,6 +134,23 @@ pub fn minimize(ui: &AppWindow) {
     });
 }
 
+/// The window comes before all others, from wherever it was put away.
+pub fn forward(ui: &AppWindow) {
+    let _ = ui.show();
+    if crate::outside::quiet() {
+        return;
+    }
+    ui.window().set_minimized(false);
+    ui.window().with_winit_window(|w| {
+        w.focus_window();
+        // Wayland lets no program take the front by itself; there the desktop is asked to point to it.
+        #[cfg(target_os = "linux")]
+        if rillune_core::integrations::hotkeys::wayland() {
+            w.request_user_attention(Some(slint::winit_030::winit::window::UserAttentionType::Informational));
+        }
+    });
+}
+
 /// Where the window was, how large, and whether it was maximised.
 pub type Placement = (slint::PhysicalSize, slint::PhysicalPosition, bool);
 
@@ -109,13 +178,12 @@ fn let_down(ui: &AppWindow) -> Option<(slint::PhysicalSize, slint::PhysicalPosit
 /// How the window is, a maximised one with its own size and place; while the lyrics have the
 /// whole screen, how it was before them.
 fn now(ui: &AppWindow) -> Placement {
-    let window = ui.window();
-    let mut now = (window.size(), window.position(), window.is_maximized());
     #[cfg(windows)]
     if let Some((size, at)) = let_down(ui) {
-        now = (size, at, true);
+        return (size, at, true);
     }
-    now
+    let window = ui.window();
+    (window.size(), window.position(), window.is_maximized())
 }
 
 /// How the window is, to be given back when the mini player closes: a maximised window is let
@@ -133,6 +201,10 @@ pub fn placement(ui: &AppWindow) -> Placement {
 /// they would stay as four cut corners around it, so they go while it is there. Windows' light
 /// border is never drawn.
 pub fn whole_screen(ui: &AppWindow, full: bool) {
+    // A test leaves the screen to the person at it: the lyrics stay inside the window.
+    if crate::outside::quiet() {
+        return;
+    }
     let window = ui.window();
     // A maximised window given back by the whole screen would stay marked maximised but keep
     // the whole screen's size, over the taskbar: Windows does not fit a window again that is
@@ -211,6 +283,116 @@ fn fit(ui: &AppWindow) {
     });
 }
 
+/// Whether anybody can see the window.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Seen {
+    Yes,
+    /// Another program's window lies over all of it, or it is on another desktop or hidden.
+    Covered,
+    /// It is put away.
+    Away,
+}
+
+thread_local! {
+    /// When it was last looked up how the window can be seen, and what came of it.
+    static LAST: std::cell::Cell<Option<(Instant, Seen)>> = const { std::cell::Cell::new(None) };
+}
+
+/// How the window can be seen, looked up twice a second at most. With `RILLUNE_SLIM_SEEN`, for
+/// checks and measuring, other programs' windows do not count: somebody works on that screen.
+pub fn seen(ui: &AppWindow) -> Seen {
+    if let Some((at, seen)) = LAST.get()
+        && at.elapsed() < Duration::from_millis(450)
+    {
+        return seen;
+    }
+    let seen = ui
+        .window()
+        .with_winit_window(|w| {
+            if w.is_minimized() == Some(true) {
+                Seen::Away
+            } else if OUT_OF_SIGHT.get() || covered(w) && std::env::var_os("RILLUNE_SLIM_SEEN").is_none() {
+                Seen::Covered
+            } else {
+                Seen::Yes
+            }
+        })
+        .unwrap_or(Seen::Yes);
+    LAST.set(Some((Instant::now(), seen)));
+    seen
+}
+
+/// Whether one other window lies over all of this one. Only Windows has to be asked. A window that
+/// might be seen through, or stands over all others as an overlay does, does not count, and
+/// neither does one whose round corners might show what is under them.
+#[cfg(windows)]
+fn covered(window: &slint::winit_030::winit::window::Window) -> bool {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    use std::ffi::c_void;
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn GetWindow(window: *mut c_void, which: u32) -> *mut c_void;
+        fn IsWindowVisible(window: *mut c_void) -> i32;
+        fn IsIconic(window: *mut c_void) -> i32;
+        fn IsZoomed(window: *mut c_void) -> i32;
+        fn GetWindowLongW(window: *mut c_void, which: i32) -> i32;
+    }
+    #[link(name = "dwmapi")]
+    unsafe extern "system" {
+        fn DwmGetWindowAttribute(window: *mut c_void, which: u32, to: *mut c_void, size: u32) -> i32;
+    }
+    const BEFORE: u32 = 3;
+    const EXTENDED_STYLE: i32 = -20;
+    // Topmost, seen through by the mouse, layered, and drawn by the program's own surface.
+    const NOT_SOLID: i32 = 0x8 | 0x20 | 0x8_0000 | 0x20_0000;
+    const FRAME: u32 = 9;
+    const CLOAKED: u32 = 14;
+    let Ok(RawWindowHandle::Win32(me)) = window.window_handle().map(|h| h.as_raw()) else { return false };
+    let me = me.hwnd.get() as *mut c_void;
+    // SAFETY: windows that have gone meanwhile are answered with an error or nothing, and what
+    // is written to is as large as is said.
+    let frame = |w: *mut c_void| unsafe {
+        let mut r = [0i32; 4];
+        (DwmGetWindowAttribute(w, FRAME, r.as_mut_ptr().cast(), 16) == 0).then_some(r)
+    };
+    let cloaked = |w: *mut c_void| unsafe {
+        let mut c = 0u32;
+        DwmGetWindowAttribute(w, CLOAKED, (&raw mut c).cast(), 4) == 0 && c != 0
+    };
+    // On another desktop.
+    if cloaked(me) {
+        return true;
+    }
+    let Some(mine) = frame(me) else { return false };
+    let mut other = me;
+    for _ in 0..400 {
+        // SAFETY: as above; each call only asks about a window.
+        unsafe {
+            other = GetWindow(other, BEFORE);
+            if other.is_null() {
+                return false;
+            }
+            if IsWindowVisible(other) == 0 || IsIconic(other) != 0 || GetWindowLongW(other, EXTENDED_STYLE) & NOT_SOLID != 0 {
+                continue;
+            }
+        }
+        let zoomed = unsafe { IsZoomed(other) } != 0;
+        if frame(other).is_some_and(|theirs| lies_over(theirs, mine, if zoomed { 0 } else { 12 })) && !cloaked(other) {
+            return true;
+        }
+    }
+    false
+}
+#[cfg(not(windows))]
+fn covered(_: &slint::winit_030::winit::window::Window) -> bool {
+    false
+}
+/// Whether one window (left, top, right, bottom) reaches past another on every side.
+#[cfg(any(windows, test))]
+fn lies_over(theirs: [i32; 4], mine: [i32; 4], past: i32) -> bool {
+    theirs[0] + past <= mine[0] && theirs[1] + past <= mine[1] && theirs[2] - past >= mine[2] && theirs[3] - past >= mine[3]
+}
+
 /// Listen to the window's own events: the side buttons of the mouse everywhere, and
 /// the top bar and the edges where there is no frame to do it.
 pub fn listen(ui: &AppWindow) {
@@ -242,6 +424,22 @@ pub fn listen(ui: &AppWindow) {
             free.then(|| edge(at.x, at.y, f64::from(size.width), f64::from(size.height), grip)).flatten()
         };
         match event {
+            WindowEvent::RedrawRequested => {
+                crate::measure::painting();
+                EventResult::Propagate
+            }
+            WindowEvent::Occluded(true) => {
+                OUT_OF_SIGHT.set(true);
+                LAST.set(None);
+                EventResult::Propagate
+            }
+            // Come back to the front: what stood still moves on at once.
+            WindowEvent::Focused(true) | WindowEvent::Occluded(false) => {
+                OUT_OF_SIGHT.set(false);
+                LAST.set(None);
+                crate::wake();
+                EventResult::Propagate
+            }
             WindowEvent::CursorMoved { position, .. } => {
                 at = *position;
                 let side = hold(at);
@@ -278,6 +476,10 @@ pub fn listen(ui: &AppWindow) {
                 }
                 _ => EventResult::Propagate,
             },
+            WindowEvent::DroppedFile(path) => {
+                crate::columns::dropped(path.clone());
+                EventResult::Propagate
+            }
             _ => EventResult::Propagate,
         }
     });
@@ -293,6 +495,32 @@ mod tests {
         assert_eq!(fitted((1440, 900), (1440, 900), 0), None);
         assert_eq!(fitted((1440, 900), (1024, 768), 99), Some(((1024, 669), (0, 33))));
         assert_eq!(fitted((1440, 900), (1920, 800), 0), Some(((1440, 800), (240, 0))));
+    }
+
+    #[test]
+    fn the_last_words_are_said_once_however_it_ends() {
+        let said = std::rc::Rc::new(std::cell::Cell::new(0));
+        let s = said.clone();
+        at_the_end(move || s.set(s.get() + 1));
+        last_words();
+        last_words();
+        assert_eq!(said.get(), 1);
+    }
+
+    #[test]
+    fn only_a_mac_puts_the_program_in_the_dock() {
+        assert_eq!(to_dock(), cfg!(target_os = "macos"));
+        assert_eq!(TO_DOCK.take(), DOCK);
+    }
+
+    #[test]
+    fn a_window_is_covered_only_by_one_that_reaches_past_it() {
+        let mine = [100, 100, 900, 700];
+        assert!(lies_over([0, 0, 1920, 1080], mine, 12));
+        assert!(lies_over(mine, mine, 0), "both maximised on one screen");
+        assert!(!lies_over(mine, mine, 12), "round corners show what is under them");
+        assert!(!lies_over([0, 0, 899, 1080], mine, 0));
+        assert!(!lies_over([200, 0, 1920, 1080], mine, 0));
     }
 
     #[test]

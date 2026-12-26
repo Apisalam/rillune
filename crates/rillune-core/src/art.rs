@@ -171,8 +171,14 @@ mod tests {
         }
         assert_eq!(seen.len(), 40);
         art.want([Track { id: "no picture".into(), ..Track::default() }]);
-        std::thread::sleep(Duration::from_millis(30));
-        assert!(art.next().is_none() && !art.busy());
+        for _ in 0..1000 {
+            assert!(art.next().is_none());
+            if !art.busy() {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!art.busy());
         let _ = std::fs::remove_dir_all(dir);
     }
 }

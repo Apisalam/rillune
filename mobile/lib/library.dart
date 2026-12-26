@@ -1,5 +1,7 @@
+import 'dart:async';
 import 'dart:math' as math;
 
+import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
@@ -30,11 +32,16 @@ class LibraryScreen extends StatefulWidget {
 class _LibraryState extends State<LibraryScreen> {
   late String tab = widget.tab;
   List<_It> lists = [], albums = [], artists = [];
-  List<Track> local = [];
+
+  /// The files of the phone, read when they are looked at: there may be thousands.
+  List<Track>? local;
   int liked = 0;
   Map down = const {};
   bool ready = false;
   int version = -1;
+
+  /// Why the library could not be read, rather than waiting on it for good.
+  String failed = '';
   final words = TextEditingController();
   bool finding = false;
   final scroll = ScrollController();
@@ -44,11 +51,14 @@ class _LibraryState extends State<LibraryScreen> {
     super.initState();
     load();
     App.it.addListener(changed);
+    current.addListener(heard);
   }
 
   @override
   void dispose() {
     App.it.removeListener(changed);
+    current.removeListener(heard);
+    settle?.cancel();
     words.dispose();
     scroll.dispose();
     super.dispose();
@@ -58,8 +68,10 @@ class _LibraryState extends State<LibraryScreen> {
 
   Future<void> load() async {
     version = App.it.libraryVersion;
+    unawaited(_readOrder());
     try {
-      final got = await Future.wait([App.it.ask('playlists'), App.it.ask('groups', {'kind': 'Album'}), App.it.ask('groups', {'kind': 'Artist'}), App.it.ask('songs_of', {'kind': 'local'}), App.it.ask('downloads')]);
+      final files = tab == 'On this phone';
+      final got = await Future.wait([App.it.ask('playlists'), App.it.ask('groups', {'kind': 'Album'}), App.it.ask('groups', {'kind': 'Artist'}), App.it.ask('downloads'), if (files) App.it.ask('songs_of', {'kind': 'local'})]);
       if (!mounted) return;
       _It group(String kind, Map r) => _It(kind, '${r['name']}', '${r['name']}', kind == 'artist' ? 'Artist, ${plural((r['count'] as num).toInt(), 'song')}' : 'Album', '${r['thumbnail']}');
       setState(() {
@@ -67,11 +79,44 @@ class _LibraryState extends State<LibraryScreen> {
         lists = [for (final p in mapsOf(got[0]['playlists'])) _It('playlist', '${p['id']}', '${p['name']}', 'Playlist, ${plural((p['count'] as num).toInt(), 'song')}', pictureOf(p))];
         albums = [for (final r in mapsOf(got[1])) group('album', r)];
         artists = [for (final r in mapsOf(got[2])) group('artist', r)];
-        local = tracksOf(got[3]);
-        down = got[4] as Map;
+        // Those that were read before may be others now.
+        local = files ? tracksOf(got[4]) : null;
+        down = got[3] as Map;
         ready = true;
+        failed = '';
       });
-    } catch (_) {}
+    } catch (e) {
+      if (mounted && !ready) setState(() => failed = '$e');
+    }
+  }
+
+  Future<void> turn(String to) async {
+    setState(() => tab = to);
+    if (to != 'On this phone' || local != null || !ready) return;
+    try {
+      final got = tracksOf(await App.it.ask('songs_of', {'kind': 'local'}));
+      if (mounted) setState(() => local = got);
+    } catch (e) {
+      if (mounted) {
+        setState(() {
+          ready = false;
+          failed = '$e';
+        });
+      }
+    }
+  }
+
+  /// What was played last is another a moment after another song has come on.
+  Timer? settle;
+  String on = current.value.$1;
+
+  /// The letter the finger was on last.
+  String letter = '';
+  void heard() {
+    if (on == current.value.$1) return;
+    on = current.value.$1;
+    settle?.cancel();
+    settle = Timer(const Duration(milliseconds: 1800), _readOrder);
   }
 
   String get sorted => '${App.it.phone['sorted'] ?? 'Last played'}';
@@ -89,16 +134,19 @@ class _LibraryState extends State<LibraryScreen> {
     if (sorted == 'By name') {
       all.sort((a, b) => a.name.toLowerCase().compareTo(b.name.toLowerCase()));
     } else if (sorted == 'Last played' && _order.isNotEmpty) {
-      int at(_It i) => _order.indexOf(i.pin);
-      final before = {for (final (n, i) in all.indexed) i: n};
-      all.sort((a, b) {
-        final x = at(a), y = at(b);
-        return x == y ? before[a]!.compareTo(before[b]!) : (x < 0 ? 1 << 20 : x).compareTo(y < 0 ? 1 << 20 : y);
-      });
+      _first(all, _order);
     }
-    final pins = pinned;
-    final top = [for (final i in all) if (pins.contains(i.pin)) i]..sort((a, b) => pins.indexOf(a.pin).compareTo(pins.indexOf(b.pin)));
-    return [...top, for (final i in all) if (!pins.contains(i.pin)) i];
+    _first(all, pinned);
+    return all;
+  }
+
+  /// Those that are named go in front, in the order they are named; the rest stay as they are.
+  static void _first(List<_It> all, List<String> names) {
+    final at = {for (final (n, name) in names.indexed.toList().reversed) name: n};
+    final front = [for (final i in all) if (at.containsKey(i.pin)) i]..sort((a, b) => at[a.pin]!.compareTo(at[b.pin]!));
+    if (front.isEmpty) return;
+    final rest = [for (final i in all) if (!at.containsKey(i.pin)) i];
+    all.replaceRange(0, all.length, [...front, ...rest]);
   }
 
   List<String> _order = const [];
@@ -107,12 +155,6 @@ class _LibraryState extends State<LibraryScreen> {
       final got = mapsOf((await App.it.ask('front') as Map)['jump']);
       if (mounted) setState(() => _order = [for (final j in got) '${j['kind']}:${j['key']}']);
     } catch (_) {}
-  }
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    _readOrder();
   }
 
   void openIt(_It i) => Navigator.of(context).push(page(Place.of(i.kind, i.key, i.name)));
@@ -193,6 +235,7 @@ class _LibraryState extends State<LibraryScreen> {
   @override
   Widget build(BuildContext context) {
     final t = context.tone, all = shown, find = words.text.trim().toLowerCase();
+    final local = this.local ?? const <Track>[];
     final mine = tab == 'On this phone' ? [for (final s in local) if (find.isEmpty || '${s.title} ${s.artist}'.toLowerCase().contains(find)) s] : const <Track>[];
     final (n, share) = App.it.playing.underWay;
     final likedArt = [for (final i in [...lists, ...albums]) if (i.art.isNotEmpty) i.art].take(2).toList();
@@ -231,16 +274,16 @@ class _LibraryState extends State<LibraryScreen> {
                     words.clear();
                   }), size: 18))))
             else if (!widget.opened)
-              one(Padding(padding: const EdgeInsets.only(top: 6), child: choices(const ['All', 'Playlists', 'Artists', 'Albums', 'On this phone'], tab, (v) => setState(() => tab = v)))),
+              one(Padding(padding: const EdgeInsets.only(top: 6), child: choices(const ['All', 'Playlists', 'Artists', 'Albums', 'On this phone'], tab, turn))),
             if (tab == 'All' && !finding)
               one(Padding(
                 padding: const EdgeInsets.fromLTRB(16, 12, 16, 0),
                 child: Row(spacing: 10, children: [
-                  _big(t, 'liked', 'Liked Songs', plural(liked, 'song'), true, () => Navigator.of(context).push(page(Place.liked())), Stack(clipBehavior: Clip.none, children: [
+                  _big(t, 'liked', 'Liked Songs', ready ? plural(liked, 'song') : '', true, () => Navigator.of(context).push(page(Place.liked())), Stack(clipBehavior: Clip.none, children: [
                     if (liked > 1 && likedArt.length > 1) Positioned(right: 24, top: -18, child: Transform.rotate(angle: -.14, child: Cover(likedArt[1], size: 64, radius: 14))),
                     if (liked > 0 && likedArt.isNotEmpty) Positioned(right: -18, top: 16, child: Transform.rotate(angle: .21, child: Cover(likedArt[0], size: 76, radius: 16))),
                   ])),
-                  _big(t, 'downloaded', 'Downloads', n > 0 ? '$n under way' : [plural((down['done'] as num? ?? 0).toInt(), 'song'), if ((down['done'] as num? ?? 0) > 0) '${down['size']}'].join(', '), false, () => Navigator.of(context).push(page(const DownloadsScreen())), n > 0 ? Positioned(right: 14, top: 16, child: Ring(share, size: 46, width: 5)) : const SizedBox()),
+                  _big(t, 'downloaded', 'Downloads', n > 0 ? '$n under way' : !ready ? '' : [plural((down['done'] as num? ?? 0).toInt(), 'song'), if ((down['done'] as num? ?? 0) > 0) '${down['size']}'].join(', '), false, () => Navigator.of(context).push(page(const DownloadsScreen())), n > 0 ? Positioned(right: 14, top: 16, child: Ring(share, size: 46, width: 5)) : const SizedBox()),
                 ]),
               )),
             if (tab == 'On this phone') ...[
@@ -254,7 +297,8 @@ class _LibraryState extends State<LibraryScreen> {
                   ]),
                 )),
               SliverList.builder(itemCount: mine.length, itemBuilder: (_, i) => SongRow(mine[i], onTap: () => App.it.play(mine, i, ('local', '', 'On this phone', '')))),
-              if (ready && local.isEmpty) one(Nothing('No music found yet', 'Rillune can read the music that is on this phone.', icon: 'phone', small: true, action: 'Find it', onTap: () => Navigator.of(context).push(page(const FilesScreen())))),
+              if (ready && this.local == null) one(const Padding(padding: EdgeInsets.all(26), child: Center(child: Phases()))),
+              if (ready && this.local != null && local.isEmpty) one(Nothing('No music found yet', 'Rillune can read the music that is on this phone.', icon: 'phone', small: true, action: 'Find it', onTap: () => Navigator.of(context).push(page(const FilesScreen())))),
             ] else ...[
               one(Padding(
                 padding: const EdgeInsets.fromLTRB(16, 8, 6, 2),
@@ -262,13 +306,15 @@ class _LibraryState extends State<LibraryScreen> {
                   Press(
                     label: 'Order: $sorted',
                     onTap: () => sheet<void>(context, title: 'Order', (c) => acts([for (final o in const ['Last played', 'By name', 'Newest']) Act('sort', o, () => App.it.keep('sorted', o), note: o == sorted ? 'Now' : '')])),
-                    child: SizedBox(height: 44, child: Row(spacing: 8, children: [Glyph('sort', size: 18, color: t.muted), Text(sorted, style: t.t2.copyWith(fontWeight: FontWeight.w600))])),
+                    child: SizedBox(height: finger, child: Row(spacing: 8, children: [Glyph('sort', size: 18, color: t.muted), Text(sorted, style: t.t2.copyWith(fontWeight: FontWeight.w600))])),
                   ),
                   const Spacer(),
                   Tap(grid ? 'library' : 'grid', grid ? 'As a list' : 'As a grid', () => App.it.keep('grid', !grid), size: 20, color: t.muted),
                 ]),
               )),
-              if (!ready)
+              if (!ready && failed.isNotEmpty)
+                one(Failed(failed, load))
+              else if (!ready)
                 one(const Waiting())
               else if (all.isEmpty)
                 one(find.isNotEmpty
@@ -280,7 +326,7 @@ class _LibraryState extends State<LibraryScreen> {
                   return SliverPadding(
                     padding: const EdgeInsets.symmetric(horizontal: 16),
                     sliver: SliverGrid.builder(
-                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 12, mainAxisSpacing: 14, mainAxisExtent: w + 50 * MediaQuery.textScalerOf(context).scale(100) / 100),
+                      gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 12, mainAxisSpacing: 14, mainAxisExtent: w + 50 * MediaQuery.textScalerOf(context).scale(14) / 14),
                       itemCount: all.length,
                       itemBuilder: (_, k) {
                         final i = all[k];
@@ -300,6 +346,8 @@ class _LibraryState extends State<LibraryScreen> {
             top: MediaQuery.paddingOf(context).top + 130,
             bottom: dockRoom(context) + 10,
             child: _Letters(letters, (i) {
+              if (letter != letters[i]) HapticFeedback.selectionClick();
+              letter = letters[i];
               final each = rowHeight + 14 * t.density.clamp(.6, 1.6);
               final top = scroll.position.maxScrollExtent - (all.length * each + dockRoom(context) - scroll.position.viewportDimension);
               scroll.jumpTo(math.min(scroll.position.maxScrollExtent, math.max(0, top + (all.length - letters.length + i) * each)));
@@ -331,7 +379,7 @@ class _Letters extends StatelessWidget {
           behavior: HitTestBehavior.opaque,
           onVerticalDragUpdate: (d) => at(d.localPosition.dy),
           onTapDown: (d) => at(d.localPosition.dy),
-          child: SizedBox(width: 20, child: Column(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [for (final l in some) Text(l, textScaler: TextScaler.noScaling, style: t.h3.copyWith(fontSize: 10.5, height: 1.1))])),
+          child: Container(width: 34, alignment: Alignment.centerRight, padding: const EdgeInsets.only(right: 5), child: SizedBox(width: 12, child: Column(mainAxisAlignment: MainAxisAlignment.spaceEvenly, children: [for (final l in some) Text(l, textScaler: TextScaler.noScaling, textAlign: TextAlign.center, style: t.h3.copyWith(fontSize: 10.5, height: 1.1))]))),
         );
       }),
     );

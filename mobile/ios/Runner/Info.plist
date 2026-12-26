@@ -29,6 +29,8 @@
 		<string>audio</string>
 	</array>
 	<!-- Files shows the app's folder: music comes in there, and downloads are found there. -->
+	<key>NSPhotoLibraryAddUsageDescription</key>
+	<string>A picture of words you share is saved to your photos when you choose that.</string>
 	<key>UIFileSharingEnabled</key>
 	<true/>
 	<key>LSSupportsOpeningDocumentsInPlace</key>

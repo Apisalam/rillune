@@ -215,9 +215,7 @@ impl PlayerApp {
                                                     .foreground()
                                                     .opacity(crate::theme::HOVER_STATE))
                                             })
-                                            .on_click(cx.listener(|this, _, _, cx| {
-                                                this.command(Command::Next, cx)
-                                            }))
+                                            .on_click(cx.listener(|this, _, _, cx| this.key_next(cx)))
                                             .child(
                                                 icon("next")
                                                     .size(px(button_size * 0.55))

@@ -72,10 +72,22 @@ fn dirs_home() -> PathBuf {
         .unwrap_or_else(|| PathBuf::from("."))
 }
 
+/// A path as the `Exec` line has it: in quotes if it holds a blank or a sign that means something
+/// there, and a percent sign twice.
+fn quoted(path: &str) -> String {
+    let path = path.replace('%', "%%");
+    if path.chars().all(|c| c.is_alphanumeric() || "/._-+%".contains(c)) {
+        return path;
+    }
+    let inside: String = path.chars().flat_map(|c| "\"`$\\".contains(c).then_some('\\').into_iter().chain([c])).collect();
+    // What stands in the file has its backslashes twice, before the quotes are looked at.
+    format!("\"{}\"", inside.replace('\\', "\\\\"))
+}
+
 /// The desktop entry with this executable's own path in it.
 pub fn desktop_text(executable: &Path, icon: &Path) -> String {
     DESKTOP_TEMPLATE
-        .replace("@EXEC@", &executable.display().to_string())
+        .replace("@EXEC@", &quoted(&executable.display().to_string()))
         .replace("@ICON@", &icon.display().to_string())
 }
 
@@ -91,10 +103,14 @@ pub fn install() -> Result<Placement> {
     }
     if cfg!(target_os = "macos") {
         return Err(anyhow!(
-            "macOS is not a shipped target yet; Rillune runs from its own folder there."
+            "On a Mac nothing has to be installed: drag Rillune from its disk image to Applications."
         ));
     }
-    let executable = std::env::current_exe().context("Rillune could not find its own file")?;
+    // Inside an AppImage the program lies in a folder that is gone when it ends.
+    let executable = match std::env::var_os("APPIMAGE").map(PathBuf::from) {
+        Some(image) if image.is_file() => image,
+        _ => std::env::current_exe().context("Rillune could not find its own file")?,
+    };
     install_into(&data_home(), &executable)
 }
 
@@ -223,7 +239,9 @@ mod tests {
             Path::new("/opt/rillune/rillune"),
             Path::new("/home/listener/.local/share/icons/hicolor/scalable/apps/rillune.svg"),
         );
-        assert!(text.contains("Exec=/opt/rillune/rillune"), "{text}");
+        assert!(text.contains("Exec=/opt/rillune/rillune %F\n") || text.contains("Exec=/opt/rillune/rillune %F\r\n"), "{text}");
+        let text = desktop_text(Path::new("/home/a b/100%/rillune"), Path::new("rillune"));
+        assert!(text.contains("Exec=\"/home/a b/100%%/rillune\" %F"), "a folder with a blank in its name: {text}");
         assert!(
             text.contains("Terminal=false"),
             "a menu launch must not open a terminal: {text}"

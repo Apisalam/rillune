@@ -102,48 +102,61 @@ class _WelcomeState extends State<WelcomeScreen> {
     App.it.changed();
   }
 
-  Widget _frame(Tone t, int n, String title, String note, Widget body, String next, VoidCallback tap) => Padding(
-        padding: const EdgeInsets.fromLTRB(24, 10, 24, 20),
+  Widget _frame(Tone t, int n, String title, String note, Widget body, String next, VoidCallback tap) {
+    // On its side a phone has room for the words in one line, and for what they are about.
+    final flat = low(context);
+    return Padding(
+        padding: EdgeInsets.fromLTRB(24, flat ? 4 : 10, 24, flat ? 8 : 20),
         child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-          SizedBox(
-            height: 48,
+          ConstrainedBox(
+            constraints: const BoxConstraints(minHeight: 48),
             child: Row(children: [
               if (!widget.only) for (var i = 0; i < 4; i++) Padding(padding: const EdgeInsets.only(right: 10), child: Opacity(opacity: i <= n ? 1 : .45, child: Moon(24, const [.3, .55, .8, .97][i], craters: false, glow: i == n))),
               const Spacer(),
               Press(onTap: widget.only ? () => Navigator.of(context).pop() : end, child: Padding(padding: const EdgeInsets.all(12), child: Text(widget.only ? 'Close' : 'Skip', style: t.t1.copyWith(color: t.muted)))),
             ]),
           ),
-          const SizedBox(height: 14),
-          Text(title, textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15), style: t.big(40)),
-          const SizedBox(height: 6),
-          Text(note, style: t.body.copyWith(fontSize: 16, color: t.muted)),
-          const SizedBox(height: 18),
+          SizedBox(height: flat ? 0 : 14),
+          Semantics(header: true, child: flat ? Text(title.replaceAll('\n', ' '), maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.big(24)) : Text(title, textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.15), style: t.big(40))),
+          SizedBox(height: flat ? 0 : 6),
+          Text(note, maxLines: flat ? 1 : null, overflow: flat ? TextOverflow.ellipsis : null, style: t.body.copyWith(fontSize: flat ? 14 : 16, color: t.muted)),
+          SizedBox(height: flat ? 8 : 18),
           Expanded(child: body),
-          const SizedBox(height: 10),
-          Big(next, tap, on: true, height: 58),
+          SizedBox(height: flat ? 6 : 10),
+          Big(next, tap, on: true, height: flat ? 48 : 58),
         ]),
       );
+  }
 
-  Widget _first(Tone t) => Stack(children: [
+  Widget _first(Tone t) {
+    final size = MediaQuery.sizeOf(context), flat = low(context) && size.width > 560;
+    final moon = LayoutBuilder(builder: (_, box) => Center(child: _Rise(child: Moon(math.min(box.maxHeight, box.maxWidth) * .95, .97))));
+    final said = [
+      // The two lines stay two, on the narrowest phone as well.
+      FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Semantics(header: true, child: Text('Music, the\nway you like it', textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.1), style: t.big(flat ? 40 : 50).copyWith(color: Colors.white, height: 1.06)))),
+      const SizedBox(height: 10),
+      Text('Four short steps. Everything can be changed later.', style: t.body.copyWith(fontSize: 16, color: const Color(0xffd5d2e6))),
+      SizedBox(height: flat ? 14 : 22),
+      Big('Set it up', () => to(1), on: true, height: flat ? 52 : 60),
+      Press(onTap: end, child: Padding(padding: const EdgeInsets.all(15), child: Text('Skip', textAlign: TextAlign.center, style: t.t1.copyWith(color: const Color(0xffd5d2e6))))),
+    ];
+    return Stack(children: [
         const Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [Color(0xff0a0a0f), Color(0xff1d1b2a), Color(0xff23222f), Color(0xff0b0b0c)], stops: [0, .52, .56, 1])))),
         const Positioned.fill(child: Stars(many: 60, until: .5)),
-        const Positioned.fill(child: Rill()),
+        // The moon's light on the water lies under the moon, and is left out where words stand there.
+        Positioned.fill(child: Rill(light: size.height >= 760)),
         SafeArea(
           child: Padding(
-            padding: const EdgeInsets.fromLTRB(24, 14, 24, 20),
-            child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
+            padding: EdgeInsets.fromLTRB(24, 14, 24, flat ? 6 : 20),
+            child: flat ? Row(spacing: 24, children: [Expanded(child: moon), Expanded(child: Center(child: SingleChildScrollView(child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: said))))]) : Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
               Row(spacing: 12, children: [const Mark(size: 40), Text('Rillune', style: t.h2.copyWith(color: Colors.white))]),
-              Expanded(child: LayoutBuilder(builder: (_, box) => Center(child: _Rise(child: Moon(math.min(box.maxHeight, box.maxWidth) * .95, .97))))),
-              Text('Music, the\nway you like it', textScaler: MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.1), style: t.big(50).copyWith(color: Colors.white, height: 1.06)),
-              const SizedBox(height: 10),
-              Text('Four short steps. Everything can be changed later.', style: t.body.copyWith(fontSize: 16, color: const Color(0xffd5d2e6))),
-              const SizedBox(height: 22),
-              Big('Set it up', () => to(1), on: true, height: 60),
-              Press(onTap: end, child: Padding(padding: const EdgeInsets.all(15), child: Text('Skip', textAlign: TextAlign.center, style: t.t1.copyWith(color: const Color(0xffd5d2e6))))),
+              Expanded(child: moon),
+              ...said,
             ]),
           ),
         ),
       ]);
+  }
 
   Widget _look(Tone t) {
     final mode = '${App.it.settings['color_mode']}';
@@ -153,7 +166,7 @@ class _WelcomeState extends State<WelcomeScreen> {
         'Make it\nyours',
         'One accent for everything. It changes as you choose.',
         ListView(padding: EdgeInsets.zero, children: [
-          Row(spacing: 12, children: [
+          Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 12, children: [
             Preview('Light', true, mode == 'Light', () => App.it.set('color_mode', 'Light')),
             Preview('Dark', false, mode == 'Dark', () => App.it.set('color_mode', 'Dark')),
             Preview('As the phone', null, mode != 'Light' && mode != 'Dark', () => App.it.set('color_mode', 'System')),
@@ -212,7 +225,7 @@ class _WelcomeState extends State<WelcomeScreen> {
           settle?.cancel();
           settle = Timer(const Duration(milliseconds: 350), () => find(v.trim()));
         }),
-        const SizedBox(height: 14),
+        SizedBox(height: low(context) ? 8 : 14),
         Expanded(
           child: failed
               ? Nothing('The artists could not be fetched', 'Check the connection. You can also do this later, in Settings.', moon: .12, action: 'Try again', onTap: () => find(words.text.trim()))
@@ -224,7 +237,7 @@ class _WelcomeState extends State<WelcomeScreen> {
                   final n = (box.maxWidth / 116).floor().clamp(3, 6), s = math.min((box.maxWidth - 12 * (n - 1)) / n - 14, 116.0);
                   return GridView.builder(
                     padding: const EdgeInsets.only(top: 6, bottom: 10),
-                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, mainAxisExtent: s + 44, crossAxisSpacing: 12),
+                    gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, mainAxisExtent: s + 22 + 22 * math.max(1, MediaQuery.textScalerOf(context).scale(13) / 13), crossAxisSpacing: 12),
                     itemCount: artists.length,
                     itemBuilder: (_, i) {
                       final a = artists[i], name = '${a['title']}', on = picked.contains(name);
@@ -303,7 +316,8 @@ class _Rise extends StatelessWidget {
 
 /// The water under the moon.
 class Rill extends StatefulWidget {
-  const Rill({super.key});
+  const Rill({super.key, this.light = true});
+  final bool light;
   @override
   State<Rill> createState() => _RillState();
 }
@@ -320,13 +334,14 @@ class _RillState extends State<Rill> with SingleTickerProviderStateMixin {
   Widget build(BuildContext context) {
     final t = context.tone;
     t.moves ? (flow.isAnimating ? null : flow.repeat()) : flow.stop();
-    return RepaintBoundary(child: CustomPaint(painter: _RillPainter(flow, t.accent), size: Size.infinite));
+    return RepaintBoundary(child: CustomPaint(painter: _RillPainter(flow, t.accent, widget.light), size: Size.infinite));
   }
 }
 
 class _RillPainter extends CustomPainter {
-  _RillPainter(this.flow, this.accent) : super(repaint: flow);
+  _RillPainter(this.flow, this.accent, this.light) : super(repaint: flow);
   final Animation<double> flow;
+  final bool light;
   final Color accent;
   @override
   void paint(Canvas canvas, Size size) {
@@ -342,6 +357,7 @@ class _RillPainter extends CustomPainter {
         ..close();
       canvas.drawPath(path, Paint()..color = accent.withValues(alpha: .045 + .006 * k));
     }
+    if (!light) return;
     for (final (i, w) in const [128.0, 96.0, 64.0, 34.0].indexed) {
       final s = math.sin(flow.value * 2 * math.pi * 2 + i) * 8;
       canvas.drawRRect(RRect.fromRectAndRadius(Rect.fromCenter(center: Offset(size.width / 2 + s, top + 12 + i * 16), width: w, height: 4), const Radius.circular(2)), Paint()..color = const Color(0xfff1ecff).withValues(alpha: .45 - i * .08));
@@ -349,7 +365,7 @@ class _RillPainter extends CustomPainter {
   }
 
   @override
-  bool shouldRepaint(_RillPainter old) => old.accent != accent;
+  bool shouldRepaint(_RillPainter old) => old.accent != accent || old.light != light;
 }
 
 /// What is new, once after an update.
@@ -365,10 +381,11 @@ Future<void> whatIsNew(BuildContext context) => sheet<void>(context, (c) {
           const Center(child: Moon(168, .92)),
           Column(children: [Text('Rillune $version', style: t.t2), Text('What is new', style: t.h1)]),
           if (App.it.phone['tidal_offered'] == true) item('tidal', 'TIDAL, with your subscription', 'Its artists, albums and playlists, and the whole song in TIDAL\'s app.'),
-          item('artist', 'Follow the artists you love', 'Their new songs first on Home.'),
-          item('computer', 'Steer your computer', 'Play, skip and pick songs on it from here.'),
+          item('equalizer', 'Automix', 'One song runs into the next in time, where the two fit. Turn it on in Settings.'),
+          item('stats', 'The story of your month', 'What you played, card by card, and a playlist made of it.'),
+          item('lyrics', 'Share the words', 'Choose lines of a song and keep them as a picture.'),
           if (Platform.isIOS) item('sync', 'Updates from the app', 'AltStore or SideStore puts the new version in place.'),
-          item('equalizer', 'What you hear, said plainly', 'Where each song comes from, and its quality.'),
+          item('offline', 'Rests when you pause', 'And keeps your place.'),
           const SizedBox(height: 2),
           Big('Start listening', () => Navigator.pop(c), on: true, height: 56),
         ]),

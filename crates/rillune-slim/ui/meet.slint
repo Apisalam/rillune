@@ -1,0 +1,182 @@
+// How two songs meet, after its board: what is heard of both on one piece of time, with the
+// part where both are heard between two handles, and how one goes over into the other.
+
+import { Theme, KeysIn, KeysRound, Turn } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Meet, Tip } from "state.slint";
+import { Button, IconButton, Cover, Scrim, Sheet } from "widgets.slint";
+import { Strip } from "smart.slint";
+
+component One inherits HorizontalLayout {
+    in property <image> cover;
+    in property <bool> has-cover;
+    in property <string> title;
+    in property <string> place;
+    in property <string> bpm;
+    in property <string> key;
+    spacing: 12px;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    preferred-width: 0px;
+    Rectangle {
+        width: 44px;
+        Cover { width: 44px; height: 44px; border-radius: 8px * Theme.corner; source: root.cover; has-cover: root.has-cover; }
+    }
+    VerticalLayout {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        preferred-width: 0px;
+        alignment: center;
+        Text { text: root.title; font-size: 16px; font-weight: 600; color: Theme.foreground; overflow: elide; }
+        Text { text: root.place; font-size: 13px; color: Theme.muted; overflow: elide; }
+    }
+    Text { text: root.bpm; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
+    Text { text: root.key; font-size: 14px; font-weight: 700; color: Theme.lit; vertical-alignment: center; }
+}
+
+// An end of the part where both are heard. It goes with the pointer, and what it means is
+// worked out when it is let go.
+component Handle inherits Rectangle {
+    in property <length> place;
+    in property <length> span;
+    in property <length> tall;
+    in property <string> what;
+    in property <string> says;
+    in property <string> value;
+    property <length> off;
+    x: root.place - self.width / 2 + root.off;
+    y: (root.tall - self.height) / 2;
+    width: 14px;
+    height: min(52px, root.tall * 0.4);
+    border-radius: 7px;
+    background: Theme.foreground;
+    accessible-role: slider;
+    accessible-label: root.says;
+    accessible-value: root.value;
+    accessible-action-increment => { Meet.step(root.what, 1); }
+    accessible-action-decrement => { Meet.step(root.what, -1); }
+    if ta.has-hover || ta.pressed: Rectangle { x: -3px; y: -3px; width: parent.width + 6px; height: parent.height + 6px; border-radius: 10px; background: Theme.foreground.with-alpha(0.22); }
+    ta := TouchArea {
+        x: -8px;
+        y: -8px;
+        width: parent.width + 16px;
+        height: parent.height + 16px;
+        mouse-cursor: ew-resize;
+        moved => { if (self.pressed) { root.off = clamp(root.off + self.mouse-x - self.pressed-x, -root.place, root.span - root.place); } }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) { if (abs(root.off / 1px) >= 2) { Meet.pull(root.what, root.off / root.span, true); } root.off = 0px; }
+            if (e.kind == PointerEventKind.cancel) { root.off = 0px; }
+        }
+        changed has-hover => {
+            if (self.has-hover) { Tip.over(root.absolute-position.x + 7px, root.absolute-position.y, root.height, root.says); } else { Tip.gone(root.says); }
+        }
+    }
+    Turn { radius: 7px; by(n) => { Meet.step(root.what, n); } }
+}
+
+export component MeetLayer inherits Rectangle {
+    in property <bool> leaving;
+    property <length> picture: clamp(root.height - 64px - 402px, 110px, 236px);
+    Scrim {
+        leaving: root.leaving;
+        property <length> from: ceil((card.y + card.solid-from) / 1px) * 1px;
+        property <length> to: floor((card.y + card.solid-to) / 1px) * 1px;
+        hole-x: ceil(card.x / 1px) * 1px + 2px;
+        hole-y: self.from;
+        hole-width: card.still ? floor((card.x + card.width) / 1px) * 1px - 2px - self.hole-x : 0px;
+        hole-height: max(0px, self.to - self.from);
+    }
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Meet.shut(); } }
+    card := Sheet {
+        leaving: root.leaving;
+        width: min(980px, root.width - 64px);
+        height: 402px + root.picture;
+        radius: 24px * Theme.corner;
+        fill: Theme.low;
+        rise: 18px;
+        TouchArea { }
+        VerticalLayout {
+            padding-top: 26px;
+            padding-left: 48px;
+            padding-right: 48px;
+            padding-bottom: 30px;
+            spacing: 22px;
+            Rectangle {
+                height: 34px;
+                Text { x: 0; width: parent.width - 40px; text: "How these two meet"; font-size: 24px; font-weight: 700; color: Theme.foreground; vertical-alignment: center; overflow: elide; }
+                IconButton { x: parent.width - 14px; size: 34px; glyph: 18px; icon: Icons.close; tint: Theme.muted; label: "Close"; clicked => { Meet.shut(); } }
+            }
+            HorizontalLayout {
+                height: 44px;
+                spacing: 24px;
+                One { cover: Meet.old-cover; has-cover: Meet.old-has-cover; title: Meet.old-title; place: Meet.old-place; bpm: Meet.old-bpm; key: Meet.old-key; }
+                Image { y: (parent.height - self.height) / 2; width: 20px; height: 20px; source: Icons.forward; colorize: Theme.muted; }
+                One { cover: Meet.new-cover; has-cover: Meet.new-has-cover; title: Meet.new-title; place: Meet.new-place; bpm: Meet.new-bpm; key: Meet.new-key; }
+            }
+            stage := Rectangle {
+                height: root.picture;
+                clip: true;
+                property <length> wide: self.width;
+                property <length> tall: self.height;
+                changed wide => { Meet.sized(self.wide / 1px, self.tall / 1px); }
+                changed tall => { Meet.sized(self.wide / 1px, self.tall / 1px); }
+                init => { Meet.sized(self.wide / 1px, self.tall / 1px); }
+                property <length> from: self.width * Meet.from;
+                property <length> to: self.width * Meet.to;
+                Rectangle { x: stage.from; width: max(2px, stage.to - stage.from); border-radius: 12px * Theme.corner; background: Theme.accent.with-alpha(0.12); }
+                Image { width: 100%; height: 100%; image-fit: fill; source: Meet.grid; colorize: Theme.foreground; }
+                Image { y: parent.height * 0.05; width: 100%; height: parent.height * 0.41; image-fit: fill; source: Meet.old-wave; colorize: Theme.muted; }
+                Image { y: parent.height * 0.54; width: 100%; height: parent.height * 0.41; image-fit: fill; source: Meet.new-wave; colorize: Theme.accent; }
+                // Each song is pulled along under the part where both are heard.
+                for what[i] in ["old", "new"]: TouchArea {
+                    y: i * parent.height / 2;
+                    height: parent.height / 2;
+                    mouse-cursor: self.pressed ? grabbing : grab;
+                    moved => { if (self.pressed) { Meet.pull(what, (self.mouse-x - self.pressed-x) / self.width, false); } }
+                    pointer-event(e) => { if (e.kind == PointerEventKind.up || e.kind == PointerEventKind.cancel) { Meet.pull(what, 0, true); } }
+                }
+                // Where it is while it is listened to.
+                if Meet.sounds && Meet.at >= 0 && Meet.at <= 1: Rectangle { x: parent.width * Meet.at; width: 2px; background: Theme.foreground; }
+                Rectangle {
+                    y: parent.height * 0.54;
+                    height: parent.height * 0.41;
+                    accessible-role: slider;
+                    accessible-label: "Where the new song comes in";
+                    accessible-value: Meet.new-place;
+                    accessible-action-increment => { Meet.step("enter", 1); }
+                    accessible-action-decrement => { Meet.step("enter", -1); }
+                    Turn { radius: 8px; away: 0px; by(n) => { Meet.step("enter", n); } }
+                }
+                Handle { place: stage.from; span: stage.width; tall: stage.height; what: "leave"; says: "Where the old song begins to go"; value: Meet.old-place; }
+                if Meet.style != 3: Handle { place: stage.to; span: stage.width; tall: stage.height; what: "length"; says: "How long both are heard"; value: Meet.length < 0 ? "" : [4, 8, 16, 32][Meet.length] + " beats"; }
+            }
+            HorizontalLayout {
+                height: 70px;
+                spacing: 28px;
+                alignment: start;
+                VerticalLayout {
+                    spacing: 8px;
+                    Text { height: 20px; text: "Style"; font-size: 14px; font-weight: 600; color: Theme.foreground; }
+                    Strip { words: ["Blend", "Bass swap", "Echo out", "Cut"]; at: Meet.style; pick(i) => { Meet.choose("style", i); } }
+                }
+                VerticalLayout {
+                    spacing: 8px;
+                    Text { height: 20px; text: "Length in beats"; font-size: 14px; font-weight: 600; color: Theme.foreground; }
+                    Strip { words: ["4", "8", "16", "32"]; at: Meet.style == 3 ? -1 : Meet.length; enabled: Meet.style != 3; pick(i) => { Meet.choose("length", i); } }
+                }
+            }
+            Text { height: 36px; text: Meet.trouble != "" ? Meet.trouble : Meet.says; font-size: 14px; color: Meet.trouble != "" ? Theme.danger : Theme.muted; wrap: word-wrap; overflow: elide; vertical-alignment: center; accessible-role: text; }
+            HorizontalLayout {
+                height: 40px;
+                spacing: 10px;
+                alignment: start;
+                Button { primary: true; has-icon: true; icon: Meet.sounds ? Icons.pause : Icons.headphones; enabled: !Meet.busy; text: Meet.busy ? "One moment" : Meet.sounds ? "Stop" : "Hear it"; clicked => { Meet.hear(); } }
+                Button { text: "Keep for this pair"; enabled: !Meet.saving; clicked => { Meet.keep(); } }
+                Button { ghost: true; text: "Let Rillune choose"; enabled: Meet.by-hand && !Meet.saving; clicked => { Meet.free(); } }
+                Button { ghost: true; has-icon: true; icon: Icons.decks; text: "On two decks"; clicked => { Meet.decks(); } }
+            }
+        }
+    }
+    KeysRound { round => { first.focus(); } }
+}

@@ -27,6 +27,12 @@ class _ImportState extends State<ImportScreen> {
     if (widget.link.isNotEmpty) read({'link': widget.link});
   }
 
+  @override
+  void dispose() {
+    link.dispose();
+    super.dispose();
+  }
+
   Future<void> read(Map<String, dynamic> what) async {
     FocusManager.instance.primaryFocus?.unfocus();
     setState(() {

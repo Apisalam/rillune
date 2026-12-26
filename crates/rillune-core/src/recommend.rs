@@ -32,6 +32,8 @@ const WEEK: i64 = 30 * 86_400;
 pub const ARTIST_BATCH: usize = 2;
 /// How many of the last songs seed the service radio.
 pub const SEEDS: usize = 3;
+/// How many places further down an autoplay song's radio starts, beside the listener's own.
+const AUTOPLAY_SEED_BEHIND: usize = 10;
 
 /// One song from the listening history, with what the history table says about it.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -84,6 +86,10 @@ pub struct Listening {
     pub relax: u8,
     /// Artists the listener follows: they count for, as a favourite does.
     pub followed: Vec<String>,
+    /// The songs the listener chose for this list, in its order, without what autoplay or
+    /// Smart Shuffle put in. They seed the radio beside the song playing, so that autoplay
+    /// keeps to them rather than following its own last picks further and further away.
+    pub chosen: Vec<Track>,
 }
 
 impl Listening {
@@ -105,20 +111,35 @@ impl Listening {
             now: now(),
             relax: 0,
             followed: crate::mixes::Kept::load(&crate::store::data_dir()).followed.into_iter().map(|f| f.name).collect(),
+            chosen: chosen_part(queue),
         }
     }
     /// The songs that seed the radio: the one playing, and two more out of the last ten, a
     /// different two each time, so that the radio does not offer the same songs again.
+    /// The two others come from the songs the listener chose, the last ten of them, while
+    /// there are any; only without them from autoplay's own.
     pub fn seeds(&self) -> Vec<Track> {
         let end = self.current.map_or(self.queue.len(), |i| (i + 1).min(self.queue.len()));
         let mut back: Vec<Track> = self.queue[..end].iter().rev().take(10).cloned().collect();
-        if back.len() <= SEEDS {
+        if back.is_empty() {
+            back = self.chosen.iter().rev().take(10).cloned().collect();
+        }
+        if back.is_empty() {
             return back;
         }
         let first = back.remove(0);
-        let mut rng = fastrand::Rng::with_seed(self.now as u64 ^ self.queue.len() as u64);
-        rng.shuffle(&mut back);
-        std::iter::once(first).chain(back.into_iter().take(SEEDS - 1)).collect()
+        let own: Vec<Track> = self.chosen.iter().rev().filter(|t| t.id != first.id).take(10).cloned().collect();
+        let mut rest = if own.is_empty() { back } else { own };
+        if rest.len() > SEEDS - 1 {
+            let mut rng = fastrand::Rng::with_seed(self.now as u64 ^ self.queue.len() as u64);
+            rng.shuffle(&mut rest);
+        }
+        std::iter::once(first).chain(rest.into_iter().take(SEEDS - 1)).collect()
+    }
+    /// The kinds of version (slowed, sped up, ...) the listener is on: the song playing and
+    /// the songs they chose. Others are not offered.
+    fn versions(&self) -> u16 {
+        self.seeds().iter().chain(&self.chosen).fold(0, |kinds, t| kinds | version(t))
     }
     /// Whether the songs left after the one playing are few enough to refill.
     pub fn wants_more(&self) -> bool {
@@ -132,6 +153,93 @@ impl Listening {
             _ => 0.2,
         }
     }
+}
+
+/// The songs of a queue the listener chose: those before autoplay's first, less what Smart
+/// Shuffle put in. Once autoplay's songs are all that is left, none.
+pub fn chosen_part(queue: &crate::model::Queue) -> Vec<Track> {
+    let end = match &queue.continued {
+        Some(first) => queue.tracks.iter().position(|t| &t.id == first).unwrap_or(0),
+        None => queue.tracks.len(),
+    };
+    queue.tracks[..end].iter().filter(|t| !queue.is_suggested(&t.id)).cloned().collect()
+}
+
+/// The last `n` of them, in their order.
+fn chosen_last(queue: &crate::model::Queue, n: usize) -> Vec<Track> {
+    let end = match &queue.continued {
+        Some(first) => queue.tracks.iter().position(|t| &t.id == first).unwrap_or(0),
+        None => queue.tracks.len(),
+    };
+    let mut last: Vec<Track> = queue.tracks[..end].iter().rev().filter(|t| !queue.is_suggested(&t.id)).take(n).cloned().collect();
+    last.reverse();
+    last
+}
+
+/// Kinds of version that are another song to the ear, and that autoplay offers only after
+/// songs of the same kind: a radio from one slowed song is all anonymous slowed uploads.
+pub const SLOWED: u16 = 1;
+pub const SPED_UP: u16 = 2;
+pub const EIGHT_D: u16 = 4;
+pub const BOOSTED: u16 = 8;
+pub const HOURS: u16 = 16;
+pub const TYPE_BEAT: u16 = 32;
+pub const AI: u16 = 64;
+pub const KARAOKE: u16 = 128;
+pub const COVER: u16 = 256;
+/// A song uploaded again with its words on screen, often under somebody else's name.
+pub const LYRIC_VIDEO: u16 = 512;
+
+/// Which of those kinds a song is, by its title (and, for the edits, its artist's name, as
+/// with channels that upload nothing else).
+pub fn version(track: &Track) -> u16 {
+    let words = |s: &str| -> Vec<String> { s.to_lowercase().split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).map(str::to_owned).collect() };
+    let title = words(&track.title);
+    let artist = words(&track.artist);
+    let has = |w: &[String], a: &str| w.iter().any(|x| x == a);
+    let pair = |w: &[String], a: &str, b: &str| w.windows(2).any(|p| p[0] == a && p[1] == b);
+    let mut kinds = 0;
+    for w in [&title, &artist] {
+        if has(w, "slowed") || has(w, "reverb") || has(w, "screwed") {
+            kinds |= SLOWED;
+        }
+        if pair(w, "sped", "up") || pair(w, "speed", "up") || has(w, "spedup") || has(w, "nightcore") {
+            kinds |= SPED_UP;
+        }
+        if has(w, "8d") {
+            kinds |= EIGHT_D;
+        }
+        if pair(w, "bass", "boosted") || has(w, "bassboosted") {
+            kinds |= BOOSTED;
+        }
+    }
+    if title.windows(2).any(|p| p[0].chars().all(|c| c.is_ascii_digit()) && (p[1] == "hour" || p[1] == "hours")) || has(&title, "1hour") {
+        kinds |= HOURS;
+    }
+    if pair(&title, "type", "beat") {
+        kinds |= TYPE_BEAT;
+    }
+    if pair(&title, "ai", "cover") || pair(&title, "ai", "version") || pair(&title, "ai", "remix") || pair(&title, "ai", "generated") {
+        kinds |= AI;
+    } else if has(&title, "cover") {
+        kinds |= COVER;
+    }
+    if has(&title, "karaoke") || has(&title, "instrumental") {
+        kinds |= KARAOKE;
+    }
+    if has(&title, "lyrics") || has(&title, "lyric") {
+        kinds |= LYRIC_VIDEO;
+    }
+    kinds
+}
+
+/// Every artist of a song, "A, B & C" as three.
+fn artists_of(artist: &str) -> Vec<String> {
+    let mut all = artist.to_lowercase();
+    for and in [" & ", " x ", " feat. ", " feat ", " ft. ", " ft ", " and ", " with "] {
+        all = all.replace(and, ",");
+    }
+    all.split(',').map(artist_key).filter(|a| !a.is_empty()).collect()
 }
 
 /// What to play when a song is chosen among search results: the song alone, and what suits
@@ -291,6 +399,17 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
         }
     }
     let blocked: HashSet<String> = listening.blocked_artists.iter().map(|a| artist_key(a)).collect();
+    let versions = listening.versions();
+    // Where the music is now: the artists of the seeds and of everything the radios and the
+    // related artists offered. A favourite from elsewhere in the history or the likes waits
+    // until the listener is there again, rather than breaking into another genre.
+    let seeds = listening.seeds();
+    let near: HashSet<String> = seeds
+        .iter()
+        .chain(candidates.iter().filter(|c| matches!(c.origin, Origin::Radio | Origin::Related)).map(|c| &c.track))
+        .flat_map(|t| artists_of(&t.artist))
+        .collect();
+    let radio_answered = candidates.iter().any(|c| matches!(c.origin, Origin::Radio | Origin::Related));
 
     // One entry per song, counting how many lists offered it.
     let mut votes: HashMap<String, usize> = HashMap::new();
@@ -302,6 +421,8 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
             || banned.contains(&t.id)
             || banned_songs.contains(&song_key(t))
             || blocked.contains(&artist_key(&t.artist))
+            || version(t) & !versions != 0
+            || (radio_answered && matches!(candidate.origin, Origin::History | Origin::Liked) && !artists_of(&t.artist).iter().any(|a| near.contains(a)))
         {
             continue;
         }
@@ -391,9 +512,11 @@ pub fn service_radio(seed: &Track, mode: &str, ticket: &Ticket) -> anyhow::Resul
         None => youtube_match(seed, ticket)?,
     };
     let (list, _) = ytm::radio(&video, ticket)?;
+    let versions = version(seed);
     Ok(list
         .into_iter()
         .filter(|t| mode != "Discovery" || source::norm(&t.artist) != artist)
+        .filter(|t| version(t) & !versions == 0)
         .collect())
 }
 
@@ -401,16 +524,22 @@ pub fn service_radio(seed: &Track, mode: &str, ticket: &Ticket) -> anyhow::Resul
 pub fn youtube_match(seed: &Track, ticket: &Ticket) -> anyhow::Result<String> {
     let query = format!("{} {}", seed.artist, seed.title);
     let found = ytm::search(&query, source::Filter::Songs, ticket)?;
-    found
-        .tracks
-        .into_iter()
-        .max_by(|a, b| {
-            crate::provider::match_score(seed, a).total_cmp(&crate::provider::match_score(seed, b))
-        })
-        .map(|t| t.source_id)
-        .filter(|id| !id.is_empty())
-        .ok_or_else(|| anyhow::anyhow!("Nothing like this song was found"))
+    best_match(seed, found.tracks).ok_or_else(|| anyhow::anyhow!("Nothing like this song was found"))
 }
+
+/// The closest of `found` to `seed`, if it is close enough to be the same song: a radio
+/// seeded from another song altogether plays another genre altogether.
+pub fn best_match(seed: &Track, found: Vec<Track>) -> Option<String> {
+    found
+        .into_iter()
+        .map(|t| (crate::provider::match_score(seed, &t), t))
+        .filter(|(score, _)| *score >= MATCH_AT_LEAST)
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+        .map(|(_, t)| t.source_id)
+        .filter(|id| !id.is_empty())
+}
+/// Title and artist both there, or the whole title with the length right.
+const MATCH_AT_LEAST: f64 = 0.6;
 
 /// The top songs of a few artists YouTube Music says are related to this one.
 pub fn related_artists(seed: &Track, ticket: &Ticket) -> Vec<Track> {
@@ -480,15 +609,19 @@ pub fn gather_known(listening: &Listening) -> Vec<Candidate> {
 pub fn gather_online(listening: &Listening, ticket: &Ticket) -> Vec<Candidate> {
     let mut out = Vec::new();
     let seeds = listening.seeds();
+    let own: HashSet<&str> = listening.chosen.iter().map(|t| t.id.as_str()).collect();
     for seed in &seeds {
         if ticket.canceled() {
             break;
         }
+        // The radio of a song autoplay itself chose counts for less than that of a song the
+        // listener chose, so that the music does not walk off after its own picks.
+        let behind = if own.is_empty() || own.contains(seed.id.as_str()) { 0 } else { AUTOPLAY_SEED_BEHIND };
         if let Ok(list) = service_radio(seed, &listening.mode, ticket) {
             out.extend(list.into_iter().take(25).enumerate().map(|(rank, track)| Candidate {
                 track,
                 origin: Origin::Radio,
-                rank,
+                rank: rank + behind,
             }));
         }
     }
@@ -549,12 +682,19 @@ pub fn autoplay(listening: &Listening, pool: &[Track], online: bool, ticket: &Ti
         if !picks.is_empty() {
             return picks;
         }
-        // A song no service has a radio for still says what to look for.
+        // A song no service has a radio for still says what to look for: its artist's own
+        // songs (a search for a "mix" brings anybody's).
         if let Some(seed) = listening.seeds().into_iter().find(|t| !t.artist.trim().is_empty())
-            && let Ok(found) = crate::source::ytm::search(&format!("{} music mix", seed.artist), crate::source::Filter::Songs, ticket)
+            && let Ok(found) = crate::source::ytm::search(&seed.artist, crate::source::Filter::Songs, ticket)
         {
-            let found = found.tracks.into_iter().enumerate().map(|(rank, track)| Candidate { track, origin: Origin::Related, rank }).collect();
-            let found: Vec<Candidate> = found;
+            let own = artists_of(&seed.artist);
+            let found: Vec<Candidate> = found
+                .tracks
+                .into_iter()
+                .filter(|t| artists_of(&t.artist).iter().any(|a| own.contains(a)))
+                .enumerate()
+                .map(|(rank, track)| Candidate { track, origin: Origin::Related, rank })
+                .collect();
             let picks = pick_loosening(&found, listening);
             if !picks.is_empty() {
                 return picks;
@@ -575,6 +715,9 @@ pub struct Refill {
     waiting: Option<std::sync::mpsc::Receiver<Vec<Track>>>,
     again_at: Option<std::time::Instant>,
     misses: u32,
+    /// The songs the listener chose for this list, kept for when autoplay's songs are all
+    /// the queue still holds.
+    chosen: Vec<Track>,
 }
 
 impl Refill {
@@ -624,13 +767,22 @@ impl Refill {
         self.asked_for = track.id.clone();
         self.asked_in = st.queue.chosen;
         self.again_at = None;
-        let listening = Listening::from_store(store, &st.queue, session, settings);
-        let pool = store.radio_pool(300).unwrap_or_default();
-        let online = !settings.offline;
+        let last = chosen_last(&st.queue, 20);
+        if !last.is_empty() {
+            self.chosen = last;
+        }
         let (tx, rx) = std::sync::mpsc::channel();
         self.waiting = Some(rx);
-        let _ = std::thread::Builder::new().name("rillune-autoplay".into()).spawn(move || {
-            let _ = tx.send(autoplay(&listening, &pool, online, &Ticket::detached()));
+        // Hundreds of songs are read for it, and the followed artists: not by who looks at the
+        // player, which is a window's thread at the moment a song begins.
+        let (queue, session, settings, kept) = (st.queue.clone(), session.to_vec(), settings.clone(), self.chosen.clone());
+        store.apart("rillune-autoplay", move |store| {
+            let mut listening = Listening::from_store(store, &queue, &session, &settings);
+            if listening.chosen.is_empty() {
+                listening.chosen = kept;
+            }
+            let pool = store.radio_pool(300).unwrap_or_default();
+            let _ = tx.send(autoplay(&listening, &pool, !settings.offline, &Ticket::detached()));
         });
         got
     }
@@ -689,6 +841,38 @@ mod tests {
         println!("then {}: {}", more.len(), more.iter().map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>().join(" | "));
         assert!(more.iter().all(|t| !keys.contains(&song_key(t))), "nothing of the first batch again");
         std::fs::remove_dir_all(&dir).ok();
+    }
+
+    /// A list of three songs, then four batches of autoplay one after the other, each played
+    /// to its end: printed, to read by ear, and nothing of another kind of version in it.
+    /// `RILLUNE_TRY_SEEDS="Hozier Too Sweet|Dire Straits Walk of Life"`, and
+    /// `RILLUNE_TRY_DRIFT=1` for autoplay as it was (seeded from its own picks).
+    /// `cargo test -- --ignored live_four_batches --nocapture`.
+    #[test]
+    #[ignore = "reaches music.youtube.com"]
+    fn live_four_batches_stay_near_the_list() {
+        let ticket = Ticket::detached();
+        let wanted = std::env::var("RILLUNE_TRY_SEEDS").unwrap_or_else(|_| "Hozier Too Sweet|Dire Straits Walk of Life|The Neighbourhood Sweater Weather".into());
+        let drift = std::env::var("RILLUNE_TRY_DRIFT").is_ok();
+        let list: Vec<Track> = wanted.split('|').filter_map(|q| ytm::search(q, source::Filter::Songs, &ticket).ok()?.tracks.into_iter().next()).collect();
+        assert!(!list.is_empty());
+        println!("chosen: {}", list.iter().map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>().join(" | "));
+        let kinds = list.iter().fold(0, |k, t| k | version(t));
+        let mut queue = list.clone();
+        for batch in 1..=4 {
+            let l = Listening {
+                current: Some(queue.len() - 1),
+                queue: queue.clone(),
+                chosen: if drift { Vec::new() } else { list.clone() },
+                mode: "Balanced".into(),
+                now: now() + batch,
+                ..Listening::default()
+            };
+            let picks = autoplay(&l, &[], true, &ticket);
+            println!("batch {batch}: {}", picks.iter().map(|t| format!("{} - {}", t.artist, t.title)).collect::<Vec<_>>().join(" | "));
+            assert!(picks.iter().all(|t| version(t) & !kinds == 0), "another kind of version");
+            queue.extend(picks);
+        }
     }
 
     /// A song played again from Home ("Jump back in"), after autoplay already answered for it
@@ -786,6 +970,10 @@ mod tests {
             let h = heard(&format!("old{i}"), &format!("Known {}", i % 5), 30 + i as i64, 4, 0);
             candidates.push(Candidate { track: h.track.clone(), origin: Origin::History, rank: i });
             l.heard.push(h);
+        }
+        // The radio is on the known artists too, far down: they are where the music is.
+        for i in 0..5 {
+            candidates.push(Candidate { track: song(&format!("near{i}"), &format!("Known {i}")), origin: Origin::Radio, rank: 30 + i });
         }
         // The very latest listening is recent and so off limits.
         l.heard.insert(0, heard("just", "Recent", 0, 1, 0));
@@ -951,6 +1139,97 @@ mod tests {
         let seeds: Vec<String> = l.seeds().into_iter().map(|t| t.id).collect();
         assert_eq!((seeds.len(), seeds[0].as_str()), (3, "s4"));
         assert!(seeds[1..].iter().all(|s| ["s0", "s1", "s2", "s3"].contains(&s.as_str())) && seeds[1] != seeds[2]);
+    }
+
+    /// After a few batches the queue holds autoplay's songs only: the radio is still seeded
+    /// from the songs the listener chose, beside the one playing, so it does not wander off
+    /// one pick at a time.
+    #[test]
+    fn autoplay_keeps_to_the_songs_the_listener_chose() {
+        let picks: Vec<Track> = (0..8).map(|i| song(&format!("auto{i}"), &format!("Pick {i}"))).collect();
+        let mut l = listening(picks);
+        l.chosen = vec![song("own1", "Own"), song("own2", "Own Too")];
+        let seeds: Vec<String> = l.seeds().into_iter().map(|t| t.id).collect();
+        assert_eq!(seeds[0], "auto7", "the song playing seeds first");
+        assert_eq!(seeds[1..].iter().filter(|s| s.starts_with("own")).count(), 2, "{seeds:?}");
+        // Without any, as before: the songs before the one playing.
+        l.chosen.clear();
+        assert!(l.seeds()[1..].iter().all(|t| t.id.starts_with("auto")));
+        // What the listener chose is what came before autoplay's first, less Smart Shuffle's.
+        let q = crate::model::Queue {
+            tracks: vec![song("a", "A"), song("s", "S"), song("b", "B"), song("auto", "X")],
+            current: Some(2),
+            continued: Some("auto".into()),
+            suggested: vec!["s".into()],
+            ..Default::default()
+        };
+        assert_eq!(chosen_part(&q).iter().map(|t| t.id.as_str()).collect::<Vec<_>>(), ["a", "b"]);
+        let trimmed = crate::model::Queue { tracks: vec![song("auto", "X"), song("auto2", "Y")], continued: Some("gone".into()), ..Default::default() };
+        assert!(chosen_part(&trimmed).is_empty(), "autoplay's songs are not the listener's");
+    }
+
+    /// One slowed song does not make the night slowed, sped up and nightcore uploads; songs of
+    /// that kind come only after songs of that kind.
+    #[test]
+    fn slowed_and_sped_up_versions_follow_only_their_kind() {
+        let named = |id: &str, title: &str, artist: &str| Track { id: id.into(), title: title.into(), artist: artist.into(), ..Track::default() };
+        assert_eq!(version(&named("1", "#voyuitwaaien (SUPER slowed + reverb)", "latex fruit")), SLOWED);
+        assert_eq!(version(&named("2", "lilacs (sped up)", "azrxel")), SPED_UP);
+        assert_eq!(version(&named("3", "all the things she said (nightcore)", "velours")), SPED_UP);
+        assert_eq!(version(&named("4", "Song", "Slowed Reverb Gang")), SLOWED);
+        assert_eq!(version(&named("5", "Rain 1 Hour Loop", "x")), HOURS);
+        assert_eq!(version(&named("6", "Dark Trap Type Beat", "x")), TYPE_BEAT);
+        assert_eq!(version(&named("7", "Yesterday (AI Cover)", "x")), AI);
+        assert_eq!(version(&named("8", "Yesterday (Acoustic Cover)", "x")), COVER);
+        assert_eq!(version(&named("9", "Hello (8D Audio)", "x")), EIGHT_D);
+        assert_eq!(version(&named("10", "sombr - homewrecker | Lyrics", "Charlie Puth")), LYRIC_VIDEO);
+        for plain in ["Speed of Sound", "Discovery", "Sped", "Hour of Need", "Undercover Martyn", "Slow Hands", "Reverberation"] {
+            assert_eq!(version(&named("p", plain, "Somebody")), 0, "{plain}");
+        }
+        let offered = vec![
+            Candidate { track: named("slow", "Night (slowed + reverb)", "Anon"), origin: Origin::Radio, rank: 0 },
+            Candidate { track: named("fast", "Night (sped up)", "Anon 2"), origin: Origin::Radio, rank: 1 },
+            Candidate { track: named("ai", "Night (AI Cover)", "Anon 3"), origin: Origin::Radio, rank: 2 },
+            Candidate { track: named("real", "Night", "Real One"), origin: Origin::Radio, rank: 3 },
+            Candidate { track: named("real2", "Day", "Real Two"), origin: Origin::Radio, rank: 4 },
+        ];
+        let ids = |picks: Vec<Track>| picks.into_iter().map(|t| t.id).collect::<Vec<_>>();
+        let plain = listening(vec![named("seed", "Too Sweet", "Hozier")]);
+        assert_eq!(ids(recommend(offered.clone(), &plain, 10, 1)).iter().filter(|i| ["real", "real2"].contains(&i.as_str())).count(), 2);
+        assert!(ids(recommend(offered.clone(), &plain, 10, 1)).iter().all(|i| i.starts_with("real")));
+        let slowed = listening(vec![named("seed", "Moon (slowed + reverb)", "latex fruit")]);
+        let got = ids(recommend(offered, &slowed, 10, 1));
+        assert!(got.contains(&"slow".to_owned()) && !got.contains(&"fast".to_owned()) && !got.contains(&"ai".to_owned()), "{got:?}");
+    }
+
+    /// A favourite from another genre does not break in: the familiar songs autoplay offers
+    /// are by artists the radios are on, while the radios answered at all.
+    #[test]
+    fn a_favourite_from_elsewhere_waits_for_its_own_music() {
+        let mut l = listening(vec![song("seed", "Hozier")]);
+        l.mode = "Familiar".into();
+        l.liked = vec![song("rock", "Dire Straits"), song("near", "Vance Joy")];
+        l.heard = vec![heard("rock", "Dire Straits", 40, 30, 0), heard("near", "Vance Joy", 40, 3, 0)];
+        let mut c = radio(&[("r1", "Teddy Swims"), ("r2", "Vance Joy"), ("r3", "OneRepublic"), ("r4", "Harry Styles"), ("r5", "Adele"), ("r6", "Djo"), ("r7", "Bastille"), ("r8", "AURORA"), ("r9", "Kaleo")]);
+        c.extend(gather_known(&l));
+        let picks: Vec<String> = recommend(c.clone(), &l, 10, 1).into_iter().map(|t| t.id).collect();
+        assert!(picks.contains(&"near".to_owned()), "a known song by an artist the radio is on: {picks:?}");
+        assert!(!picks.contains(&"rock".to_owned()), "the much played one from elsewhere waits: {picks:?}");
+        // With no radio at all, the favourites are what there is.
+        let known_only = gather_known(&l);
+        let picks: Vec<String> = recommend(known_only, &l, 10, 1).into_iter().map(|t| t.id).collect();
+        assert!(picks.contains(&"rock".to_owned()), "{picks:?}");
+    }
+
+    /// A library song is matched on YouTube Music only if the match is that song: another one
+    /// would seed a radio of another genre.
+    #[test]
+    fn a_library_song_seeds_the_radio_only_through_its_own_match() {
+        let seed = Track { title: "Northern Light".into(), artist: "Kai Fen".into(), duration: 200., ..Track::default() };
+        let found = |title: &str, artist: &str, id: &str| Track { title: title.into(), artist: artist.into(), source_id: id.into(), duration: 201., ..Track::default() };
+        assert_eq!(best_match(&seed, vec![found("Other Song", "Somebody", "x"), found("Northern Light", "Kai Fen", "right")]).as_deref(), Some("right"));
+        assert_eq!(best_match(&seed, vec![found("Lights", "Somebody Else", "x"), found("Northern Sky", "Band", "y")]), None);
+        assert_eq!(artists_of("Bladee, Thaiboy Digital & Ecco2k"), ["bladee", "thaiboy digital", "ecco2k"]);
     }
 
     #[test]

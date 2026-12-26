@@ -1,11 +1,11 @@
 [package]
 name = "rillune-lite"
-version = "0.5.1"
+version = "0.7.0"
 edition = "2024"
 authors = ["apisalam"]
 publish = false
 license = "MIT"
-description = "Rillune's lightweight classic window: drawn on the CPU, no GPU renderer."
+description = "Rillune's lightweight classic window: Slint's software renderer, no GPU."
 
 [dependencies]
 rillune-core = { path = "../rillune-core" }
@@ -18,10 +18,16 @@ image = { version = "0.25", default-features = false, features = ["png", "bmp"] 
 # File dialogs are a desktop thing; on a phone the system picker is used instead.
 [target.'cfg(not(target_os = "android"))'.dependencies]
 rfd = "0.16"
+# The window. The same Slint as rillune-slim, with the same features and nothing more; on
+# Android Slint has no winit window, so the one drawn by hand stays there.
+slint = { version = "=1.19.1", default-features = false, features = ["std", "compat-1-2", "backend-winit", "renderer-software", "raw-window-handle-06", "unstable-winit-030"] }
 
 # On Android winit needs one of its activity backends to build at all.
 [target.'cfg(target_os = "android")'.dependencies]
 winit = { version = "0.30.12", default-features = false, features = ["rwh_06", "android-native-activity"] }
+
+[build-dependencies]
+slint-build = "=1.19.1"
 
 [dev-dependencies]
 fastrand = "2"

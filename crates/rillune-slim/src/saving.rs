@@ -45,7 +45,7 @@ pub(crate) fn place(app: &App) -> Place {
         cache: app.data.join("audio-cache"),
         covers: app.data.join("covers"),
         lyrics: app.data.join("lyrics"),
-        database: app.data.join("library.sqlite"),
+        database: app.library(),
         lyrics_source: app.settings.lyrics_source.clone(),
         quality: rillune_core::source::Quality::from_setting(&app.settings.quality),
         offline: app.settings.offline,
@@ -195,9 +195,21 @@ fn begin(app: &mut App, tracks: Vec<Track>) {
     app.saving.shape = 0;
 }
 
+/// TIDAL's songs are never kept: whoever asks for it is told so.
+fn refused(ui: &AppWindow, tracks: &[Track]) -> bool {
+    let theirs = tracks.iter().any(rillune_core::source::tidal::is_tidal);
+    if theirs {
+        ui.global::<Nav>().invoke_say(shared(rillune_core::source::tidal::NOT_KEPT));
+    }
+    theirs
+}
+
 /// The song that plays, in the pop-up by the heart.
 fn quick(ui: &AppWindow, app: &mut App) {
     let Some(track) = app.engine.state().queue.current().cloned() else { return };
+    if refused(ui, std::slice::from_ref(&track)) {
+        return;
+    }
     let track = app.with_cover(track);
     begin(app, vec![track]);
     fill(ui, app);
@@ -206,23 +218,7 @@ fn quick(ui: &AppWindow, app: &mut App) {
 
 /// The sheet, for one song or many.
 pub(crate) fn sheet(ui: &AppWindow, app: &mut App, tracks: Vec<Track>) {
-    // Keeping a TIDAL album, playlist or artist leaves out what the listener already owns as
-    // well as or better, and takes one edition of each recording — Waves' "skip what you
-    // have, fullest edition". A single song the listener chose by hand is always kept.
-    let tracks = if tracks.len() > 1 && tracks.iter().all(rillune_core::source::tidal::is_tidal) {
-        let kept = rillune_core::better::worth_keeping(tracks.clone());
-        if kept.is_empty() {
-            ui.global::<Nav>().invoke_say(shared("Every song here is already in your library."));
-            return;
-        }
-        if kept.len() < tracks.len() {
-            ui.global::<Nav>().invoke_say(shared(&format!("Keeping {} — the rest you already have.", plural(kept.len(), "song"))));
-        }
-        kept
-    } else {
-        tracks
-    };
-    if tracks.is_empty() {
+    if refused(ui, &tracks) || tracks.is_empty() {
         return;
     }
     begin(app, tracks);
@@ -374,7 +370,7 @@ pub(crate) fn look(ui: &AppWindow, app: &mut App) {
         app.saving.ring = ring;
         if ring >= 0 {
             let t = ui.global::<crate::Theme>();
-            g.set_ring(draw::ring(ring as f32 / 50., t.get_accent(), t.get_highest()));
+            g.set_ring(draw::ring(ring as f32 / 50., t.get_lit(), t.get_highest()));
         }
     }
     // The song that plays: not here, on its way, or on this computer.
@@ -420,7 +416,8 @@ pub(crate) fn look(ui: &AppWindow, app: &mut App) {
     g.set_failed(of(2));
     g.set_finished(of(3));
     let there: u64 = all.iter().filter(|i| i.stage == Stage::Done).map(|i| i.size).sum();
-    g.set_total(shared(&format!("{} \u{b7} {}, {}", rillune_core::download::folder_words(&place(app).folder), plural(of(3) as usize, "song"), size(there))));
+    let folder = rillune_core::download::folder_words(&place(app).folder);
+    g.set_total(shared(&if of(3) == 0 { folder } else { format!("{folder} \u{b7} {}, {}", plural(of(3) as usize, "song"), size(there)) }));
 }
 
 fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
@@ -609,7 +606,7 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
 }
 
 /// A file in the system's own window, marked.
-fn reveal(file: &std::path::Path) {
+pub(crate) fn reveal(file: &std::path::Path) {
     if crate::outside::quiet() {
         return;
     }

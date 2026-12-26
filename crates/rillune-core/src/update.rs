@@ -10,7 +10,10 @@
 //!
 //! Nothing is sent but the request itself: no identifier, no library details.
 
-use crate::updater::{self, Way};
+use crate::{
+    source::http,
+    updater::{self, Way},
+};
 use anyhow::{Context, Result, bail, ensure};
 use base64::Engine as _;
 use sha2::{Digest, Sha256};
@@ -30,7 +33,9 @@ const KEY: &str = include_str!("../update-key.pem");
 const LIST: &str = "SHA256SUMS";
 const SIGNATURE: &str = "SHA256SUMS.sig";
 /// The list is short; anything longer is not it.
-const LIST_MOST: u64 = 64 * 1024;
+const LIST_MOST: usize = 64 * 1024;
+/// What GitHub says about a release, with its notes.
+const ANSWER_MOST: usize = 4 * 1024 * 1024;
 
 /// A file a release carries.
 #[derive(Clone, Debug, PartialEq)]
@@ -213,8 +218,8 @@ pub fn latest_after(running: &str) -> Result<Option<Release>> {
 /// The release as its page has it: where it leads says the version, and the files have the
 /// names they always have.
 fn by_page(way: &Way, running: &str) -> Result<Option<(Release, Option<Signed>)>> {
-    let http = client(Duration::from_secs(15))?;
-    let page = http.head(format!("https://github.com/{REPO}/releases/latest")).send().context("could not reach GitHub")?;
+    let ask = client(Duration::from_secs(15))?;
+    let page = ask.head(format!("https://github.com/{REPO}/releases/latest")).send().context("could not reach GitHub")?;
     let Some(version) = version_of(page.url().path()) else { bail!("GitHub answered {}", page.status()) };
     if !newer(&version, running) {
         return Ok(None);
@@ -222,16 +227,18 @@ fn by_page(way: &Way, running: &str) -> Result<Option<(Release, Option<Signed>)>
     let at = |name: &str| format!("https://github.com/{REPO}/releases/download/v{version}/{name}");
     let there = |name: String| -> Option<Asset> {
         let url = at(&name);
-        let answer = http.head(&url).send().ok().filter(|r| r.status().is_success())?;
+        let answer = ask.head(&url).send().ok().filter(|r| r.status().is_success())?;
         let size = answer.headers().get(reqwest::header::CONTENT_LENGTH)?.to_str().ok()?.parse().ok()?;
         Some(Asset { name, url, size })
     };
     let installer = way.file(&version).and_then(there);
-    let notes = http
+    let notes = ask
         .get(format!("https://raw.githubusercontent.com/{REPO}/v{version}/packaging/release-{version}.md"))
         .send()
         .and_then(|r| r.error_for_status())
-        .and_then(|r| r.text())
+        .ok()
+        .and_then(|r| http::body(r, ANSWER_MOST).ok())
+        .map(|b| crate::outside::text(&b))
         .unwrap_or_default();
     // Whether the list is there is found out when it is read.
     let signed = Signed { list: at(LIST), signature: at(SIGNATURE) };
@@ -258,7 +265,7 @@ fn by_interface(way: &Way) -> Result<Option<(Release, Option<Signed>)>> {
     if !response.status().is_success() {
         bail!("GitHub answered {}", response.status());
     }
-    let release: serde_json::Value = response.json().context("GitHub's answer was not readable")?;
+    let release: serde_json::Value = serde_json::from_slice(&http::body(response, ANSWER_MOST)?).context("GitHub's answer was not readable")?;
     Ok(parse(&release, way))
 }
 
@@ -270,17 +277,14 @@ pub fn latest() -> Result<Option<Release>> {
 /// The installer's SHA-256 from the release's signed list. None while the list, or its line
 /// for the installer, is not there yet.
 fn vouched(signed: &Signed, version: &str, file: &str) -> Result<Option<String>> {
-    let http = client(Duration::from_secs(15))?;
+    let ask = client(Duration::from_secs(15))?;
     let fetch = |url: &str| -> Result<Option<Vec<u8>>> {
-        let answer = http.get(url).send().context("could not reach GitHub")?;
+        let answer = ask.get(url).send().context("could not reach GitHub")?;
         if answer.status() == reqwest::StatusCode::NOT_FOUND {
             return Ok(None);
         }
-        let mut answer = answer.error_for_status().context("could not download the release's list of files")?;
-        let mut body = Vec::new();
-        (&mut answer).take(LIST_MOST + 1).read_to_end(&mut body).context("could not read the release's list of files")?;
-        ensure!(body.len() as u64 <= LIST_MOST, "the release's list of files is too long");
-        Ok(Some(body))
+        let answer = answer.error_for_status().context("could not download the release's list of files")?;
+        Ok(Some(http::body(answer, LIST_MOST).context("could not read the release's list of files")?))
     };
     let (Some(list), Some(signature)) = (fetch(&signed.list)?, fetch(&signed.signature)?) else { return Ok(None) };
     listed(&key()?, &list, &signature, version, file)
@@ -332,7 +336,8 @@ pub fn download(release: &Release, dir: &Path, mut progress: impl FnMut(u64, u64
     if installer.size > MOST {
         bail!("the installer is larger than expected");
     }
-    let http = client(Duration::from_secs(15 * 60))?;
+    // For each piece of it: a server that says nothing for a minute has gone.
+    let ask = client(Duration::from_secs(60))?;
 
     std::fs::create_dir_all(dir)?;
     // Only the file name GitHub gives, never a path, so it lands in `dir`.
@@ -342,44 +347,48 @@ pub fn download(release: &Release, dir: &Path, mut progress: impl FnMut(u64, u64
         .to_owned();
     let path = dir.join(&name);
     let part = dir.join(format!("{}.part", name.to_string_lossy()));
-    let mut response = http
+    let mut response = ask
         .get(&installer.url)
         .send()
         .and_then(|r| r.error_for_status())
         .context("could not download the update")?;
     let total = response.content_length().unwrap_or(installer.size);
-    let mut file = std::fs::File::create(&part)?;
-    let mut hasher = Sha256::new();
-    let mut buffer = vec![0u8; 64 * 1024];
-    let mut done = 0u64;
-    loop {
-        let read = response.read(&mut buffer).context("the download broke off")?;
-        if read == 0 {
-            break;
+    let arrived = (|| {
+        let mut file = std::fs::File::create(&part)?;
+        let mut hasher = Sha256::new();
+        let mut buffer = vec![0u8; 64 * 1024];
+        let mut done = 0u64;
+        loop {
+            let read = response.read(&mut buffer).context("the download broke off")?;
+            if read == 0 {
+                break;
+            }
+            done += read as u64;
+            if done > MOST {
+                bail!("the installer is larger than expected");
+            }
+            hasher.update(&buffer[..read]);
+            file.write_all(&buffer[..read])?;
+            if !progress(done, total) {
+                bail!("Canceled");
+            }
         }
-        done += read as u64;
-        if done > MOST {
-            bail!("the installer is larger than expected");
+        file.sync_all()?;
+        drop(file);
+        let hash = format!("{:x}", hasher.finalize());
+        if (installer.size > 0 && done != installer.size) || hash != expected {
+            bail!("the downloaded update is not the file its signed list names, so it was thrown away");
         }
-        hasher.update(&buffer[..read]);
-        file.write_all(&buffer[..read])?;
-        if !progress(done, total) {
-            drop(file);
-            let _ = std::fs::remove_file(&part);
-            bail!("Canceled");
+        if path.exists() {
+            std::fs::remove_file(&path)?;
         }
-    }
-    file.flush()?;
-    drop(file);
-    let hash = format!("{:x}", hasher.finalize());
-    if (installer.size > 0 && done != installer.size) || hash != expected {
+        Ok(std::fs::rename(&part, &path)?)
+    })();
+    if let Err(e) = arrived {
+        // However it ended, half a package is of no use to anybody.
         let _ = std::fs::remove_file(&part);
-        bail!("the downloaded update is not the file its signed list names, so it was thrown away");
+        return Err(e);
     }
-    if path.exists() {
-        std::fs::remove_file(&path)?;
-    }
-    std::fs::rename(&part, &path)?;
     Ok(path)
 }
 
@@ -594,6 +603,43 @@ mod tests {
         assert!(e.contains("thrown away"), "{e}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0, "nothing is left to install");
         let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn a_package_that_breaks_off_leaves_nothing_behind() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let url = format!("http://{}/x.exe", listener.local_addr().unwrap());
+        std::thread::spawn(move || {
+            let (mut stream, _) = listener.accept().unwrap();
+            let _ = stream.read(&mut [0u8; 2048]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 1000\r\nConnection: close\r\n\r\nhalf");
+        });
+        let release = Release { version: "9.0.0".into(), notes: String::new(), page: String::new(), installer: Some(Asset { name: "x.exe".into(), url, size: 1000 }), sha256: Some("a".repeat(64)) };
+        let dir = std::env::temp_dir().join(format!("rillune-half-{}", std::process::id()));
+        let e = download(&release, &dir, |_, _| true).unwrap_err().to_string();
+        assert!(e.contains("broke off"), "{e}");
+        assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn broken_lists_and_notes_vouch_for_nothing() {
+        let hash = "a".repeat(64);
+        let (pair, list, signature) = signed_list("0.6.0", &[(&hash, "R.exe")]);
+        let key = public(&pair);
+        crate::outside::broken::all("signed list", 1000, &[&list], |b| {
+            assert!(b == list || listed(&key, b, &signature, "0.6.0", "R.exe").is_err());
+        });
+        crate::outside::broken::all("signature", 4000, &[&signature], |b| drop(listed(&key, &list, b, "0.6.0", "R.exe")));
+        let good = br#"{"tag_name":"v9.0.0","body":"**R** [a](b)\n# New\n- One [x](y) [z\n","assets":[{"name":"Rillune-Setup-9.0.0.exe","browser_download_url":"https://x/e","size":20}]}"#;
+        crate::outside::broken::all("release", 6000, &[good], |b| {
+            if let Ok(v) = serde_json::from_slice(b)
+                && let Some((r, _)) = parse(&v, &Way::Setup)
+            {
+                r.story();
+                newer(&r.version, current());
+            }
+        });
     }
 
     #[test]

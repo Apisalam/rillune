@@ -8,9 +8,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-export WINIT_UNIX_BACKEND=wayland
+. tools/linux-screen.sh
 build=${BUILD:-debug}
 binary="$CARGO_TARGET_DIR/$build/rillune"
 [ -x "$binary" ] || { echo "missing $binary; build it first"; exit 1; }
@@ -21,7 +19,7 @@ probe() {
   shift
   local file=/tmp/rillune-windows/$$.json
   rm -f "$file"
-  env "$@" RILLUNE_BOUNDS="$file" timeout 8 "$binary" >/tmp/rillune-windows/log 2>&1
+  env "$@" RILLUNE_BOUNDS="$file" timeout 8 "$binary" --full >/tmp/rillune-windows/log 2>&1
   local code=$?
   local size
   size=$(python3 -c "import json,sys;print(json.load(open('$file'))['width'], json.load(open('$file'))['height'])" 2>/dev/null || echo "0 0")

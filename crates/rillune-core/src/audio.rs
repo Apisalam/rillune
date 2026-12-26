@@ -1,6 +1,11 @@
 use crate::{
     devices::{Device, Elsewhere, Remote, Stage},
     dsp::{Clock, Effects, Fade, Parameters},
+    mix::{
+        Analysis, Around, Ask, Live, Notes, Transition, Turn,
+        deck::{Bus, Deck, Part},
+        plan::Why,
+    },
     model::{Queue, Settings, Track},
     provider::{self, Ready, Tools},
     spectrum::Levels,
@@ -31,6 +36,8 @@ pub struct State {
     pub elsewhere: Option<Elsewhere>,
     /// Whether the output is held for Rillune alone, if that was asked for: how, or why not.
     pub exclusive: Option<std::result::Result<String, String>>,
+    /// Automix: how this song goes over into the next, or is doing so.
+    pub mix: Option<Arc<Live>>,
 }
 /// The messages the audio engine takes. One variant carries a whole list, which
 /// makes it far larger than the rest; boxing it would put every command behind a
@@ -61,19 +68,31 @@ pub enum Command {
     Continue(Vec<Track>),
     /// Smart Shuffle's picks, mixed into whatever songs are still to come now.
     Suggest(Vec<Track>),
+    /// What the listener wants of the mix that comes or is on.
+    Mix(Ask),
     /// The output is opened anew, where it was: the system had taken it away.
     Renew,
+    /// The decks play now: this player pauses where it is, and stays paused for as long as
+    /// they are open. It answers with the output and the volume the listener has chosen.
+    Lend(std::sync::Weak<Lent>, mpsc::SyncSender<(String, f32)>),
     Snapshot(mpsc::SyncSender<State>),
     Shutdown,
 }
+/// Held by whoever plays instead of the engine: it goes on being quiet for as long.
+pub struct Lent;
 pub struct Engine {
     sender: mpsc::SyncSender<Command>,
     state: Arc<Mutex<State>>,
     pub updates: async_channel::Receiver<()>,
     thread: Option<std::thread::JoinHandle<()>>,
     levels: Arc<Mutex<Levels>>,
+    notes: Arc<Notes>,
 }
 impl Engine {
+    /// What is known of songs for mixing them, and the pairs set by hand.
+    pub fn notes(&self) -> Arc<Notes> {
+        self.notes.clone()
+    }
     /// What the sound reaching the device looks like right now, for the bars that
     /// dance with it.
     pub fn levels(&self) -> Levels {
@@ -98,19 +117,21 @@ impl Engine {
         let shared = state.clone();
         let levels = Arc::new(Mutex::new(Levels::default()));
         let readout = levels.clone();
+        let data = cache.parent().filter(|_| cache.ends_with("audio-cache"));
+        let notes = Notes::open(data, cache.clone(), PathBuf::new());
+        let known = notes.clone();
         let thread = std::thread::Builder::new()
             .name("rillune-audio-owner".into())
             .spawn(move || {
                 // Beside the library, where a window keeps one.
                 let log = cache.ends_with("audio-cache").then(|| cache.parent().map(crate::stats::log_path)).flatten();
                 let mut listening = crate::stats::Listening::new(log);
-                // What is played from TIDAL is reported to TIDAL, as its approval asks.
-                let mut tidal_log = crate::source::tidal_log::Log::new(cache.parent().filter(|_| cache.ends_with("audio-cache")).map(Path::to_path_buf));
                 if let Some(data) = cache.parent().filter(|_| cache.ends_with("audio-cache")).map(Path::to_path_buf) {
                     let songs = settings.cache_mib;
                     let _ = std::thread::Builder::new().name("rillune-tidy".into()).spawn(move || crate::storage::tidy(&data, songs));
                 }
                 let mut owner = Owner::new(settings, queue, cache, levels);
+                owner.know(known);
                 loop {
                     let message = if owner.busy() {
                         receive.recv_timeout(Duration::from_millis(20))
@@ -130,13 +151,13 @@ impl Engine {
                     let waits = owner.waiting.as_ref().is_some_and(|w| w.load(std::sync::atomic::Ordering::Acquire));
                     let sounds = owner.state.playing && !owner.state.loading && !waits;
                     listening.look(Instant::now(), owner.state.queue.current().map(|t| t.id.as_str()), sounds);
-                    tidal_log.look(crate::source::tidal_log::now_ms(), owner.state.queue.current(), sounds, owner.source_position());
                     let mut view = shared
                         .lock()
                         .unwrap_or_else(|poisoned| poisoned.into_inner());
                     if owner.changed
                         || (owner.busy() && owner.published.elapsed() > Duration::from_millis(180))
                     {
+                        owner.state.mix = owner.live();
                         owner.state.revision = view.revision + 1;
                         *view = owner.state.clone();
                         // Waiting for data looks like loading, and is not a new song.
@@ -149,8 +170,6 @@ impl Engine {
                     }
                 }
                 listening.keep(true);
-                tidal_log.close();
-                crate::source::tidal_log::flush();
                 owner.stop();
                 if let Some(remote) = owner.remote.take() {
                     remote.finish();
@@ -163,6 +182,7 @@ impl Engine {
             updates,
             thread: Some(thread),
             levels: readout,
+            notes,
         }
     }
     pub fn send(&self, command: Command) -> Result<()> {
@@ -199,6 +219,14 @@ impl Drop for Engine {
     }
 }
 type Prepared = Result<Vec<Ready>, String>;
+/// A place in a song as it can be used, whatever a file or a caller says: not before its start,
+/// not past its end where that is known, and a number.
+fn place(at: f32, duration: f32) -> f32 {
+    // As long as anything is; a Duration takes no infinite one.
+    const LONGEST: f32 = 1e7;
+    let end = if duration.is_finite() && duration > 0. { duration } else { LONGEST };
+    if at.is_nan() { 0. } else { at.clamp(0., end.min(LONGEST)) }
+}
 /// Where the players are mixed: the shared device rodio opens, or a device Rillune
 /// holds in exclusive mode.
 enum Output {
@@ -215,10 +243,19 @@ impl Output {
             Output::There(m) => m,
         }
     }
+    /// How many channels are mixed there, and at what rate.
+    fn shape(&self) -> Option<(rodio::ChannelCount, rodio::SampleRate)> {
+        match self {
+            Output::Shared(sink) => Some((sink.config().channel_count(), sink.config().sample_rate())),
+            Output::Exclusive(e) => Some((std::num::NonZero::new(e.format.channels)?, std::num::NonZero::new(e.format.rate)?)),
+            Output::There(_) => Some((std::num::NonZero::new(2)?, std::num::NonZero::new(48_000)?)),
+        }
+    }
 }
 struct Owner {
     state: State,
     settings: Settings,
+    muted: bool,
     effects: Arc<Mutex<Parameters>>,
     /// Where the current song is, kept by its effects.
     clock: Clock,
@@ -261,9 +298,83 @@ struct Owner {
     tools: Tools,
     current_decode: Option<crate::pcm::DecoderTask>,
     outgoing_decode: Option<crate::pcm::DecoderTask>,
+    /// Where songs that may be mixed come together, while Automix is on.
+    bus: Option<Bus>,
+    notes: Arc<Notes>,
+    /// The part the current song has in a mix, and what it is made of.
+    turn: Option<Turn>,
+    shape: (u16, u32),
+    file: Option<Heard>,
+    /// How this song goes over into the next, and the next one, opened and waiting.
+    planned: Option<Planned>,
+    coming: Option<Coming>,
+    /// Both are heard now.
+    mixing: Option<Mixing>,
+    /// Two songs that are not mixed this time: because the listener said so, or because it
+    /// did not work out.
+    apart: Option<(String, String, Why)>,
+    /// The listener wants the next song now.
+    hasten: bool,
+    /// The current song is busy with coming in until here.
+    settled: f32,
+    /// The songs to come were put in an order for mixing: neighbours on a record are no more.
+    ordered: bool,
+    /// The decks, while they are open.
+    lent: std::sync::Weak<Lent>,
+}
+/// The file a song is played from.
+#[derive(Clone)]
+struct Heard {
+    path: PathBuf,
+    progress: Option<Arc<crate::stream::Progress>>,
+}
+impl Heard {
+    fn of(ready: &Ready) -> Option<Self> {
+        (ready.stream.is_none() && !ready.progress.as_ref().is_some_and(|p| p.in_memory())).then(|| Self { path: ready.path.clone(), progress: ready.progress.clone() })
+    }
+    /// The file, once it is whole.
+    fn whole(&self) -> Option<PathBuf> {
+        match &self.progress {
+            Some(p) => p.done().then(|| p.done_path.clone()),
+            None => Some(self.path.clone()),
+        }
+    }
+}
+/// A plan, and what it was made for: made for something else, it is made again.
+struct Planned {
+    old: String,
+    new: String,
+    made_for: (u64, u32, bool, bool),
+    at: Instant,
+    plan: Option<(Transition, [Arc<Analysis>; 2])>,
+}
+struct Coming {
+    song: Song,
+    player: Player,
+    plan: Transition,
+    songs: [Arc<Analysis>; 2],
+}
+struct Mixing {
+    old: Song,
+    plan: Transition,
+    songs: [Arc<Analysis>; 2],
+}
+/// What is done at the end of the current song.
+#[derive(PartialEq)]
+enum Way {
+    /// What is done without Automix.
+    Usual,
+    /// Nothing: the mix takes care of it.
+    Mix,
+    /// The next song follows with nothing between.
+    Join,
 }
 /// A song made ready to be heard.
 struct Song {
+    /// None: a song that is played as it is and never mixed.
+    turn: Option<Turn>,
+    channels: u16,
+    file: Option<Heard>,
     track: Track,
     index: usize,
     duration: f32,
@@ -317,6 +428,7 @@ impl Owner {
             },
         );
         Self {
+            muted: muted(),
             state: State {
                 duration: queue.current().map_or(0., |t| t.duration as f32),
                 position: queue.position,
@@ -356,7 +468,24 @@ impl Owner {
             tools: output_tools,
             current_decode: None,
             outgoing_decode: None,
+            bus: None,
+            notes: Notes::open(None, PathBuf::new(), PathBuf::new()),
+            turn: None,
+            shape: (2, 44_100),
+            file: None,
+            planned: None,
+            coming: None,
+            mixing: None,
+            apart: None,
+            hasten: false,
+            settled: 0.,
+            ordered: false,
+            lent: std::sync::Weak::new(),
         }
+    }
+    fn know(&mut self, notes: Arc<Notes>) {
+        notes.set_ffmpeg(&self.tools.ffmpeg);
+        self.notes = notes;
     }
     fn busy(&self) -> bool {
         self.state.playing || self.state.loading
@@ -366,7 +495,7 @@ impl Owner {
     /// A curve a little below a cube puts half way at about -15 dB.
     fn gain(&self) -> f32 {
         // A device has a volume of its own, and gets the sound as loud as it is.
-        if self.remote.is_some() { 1. } else { perceived(self.settings.volume) }
+        if self.remote.is_some() { 1. } else if self.muted { 0. } else { curve(self.settings.volume) }
     }
     fn speed(&self) -> f32 {
         // Pitch is the shifter's business (dsp::Shifter), so the playback rate is
@@ -402,8 +531,9 @@ impl Owner {
     /// there as the output next takes its sound.
     fn seek_player(&self, to: f32) -> Result<()> {
         let Some(p) = &self.player else { return Ok(()) };
+        let to = place(to, 0.);
         match &self.remote {
-            Some(r) => Ok(r.running(|| p.try_seek(Duration::from_secs_f32(to.max(0.))))?),
+            Some(r) => Ok(r.running(|| p.try_seek(Duration::from_secs_f32(to)))?),
             None => {
                 self.clock.move_to(f64::from(to));
                 Ok(())
@@ -429,6 +559,7 @@ impl Owner {
         {
             self.outgoing.take();
             self.outgoing_decode.take();
+            self.bus = None;
             self.output = None;
         }
         if self.output.is_none() {
@@ -448,46 +579,16 @@ impl Owner {
             }
         }
         if self.output.is_none() {
-            use rodio::cpal::traits::{DeviceTrait, HostTrait};
-            let host = rodio::cpal::default_host();
-            let device = if self.settings.device.is_empty() {
-                host.default_output_device()
-            } else {
-                host.output_devices()?.find(|d| {
-                    d.description()
-                        .is_ok_and(|s| s.name() == self.settings.device)
-                })
-            }
-            .context("Audio output is unavailable. Choose an available device in Settings.")?;
-            self.state.device = device
-                .description()
-                .map(|v| v.name().to_string())
-                .unwrap_or_default();
+            let (device, name) = find(&self.settings.device)?;
+            self.state.device = name;
             if self.settings.exclusive
                 && let Some(why) = self.exclusive_refused.take()
             {
                 self.state.device = format!("{} (shared: {why})", self.state.device);
                 self.state.exclusive = Some(Err(why));
             }
-            let gone: Arc<std::sync::atomic::AtomicBool> = Arc::default();
-            self.gone = gone.clone();
-            let mut sink = DeviceSinkBuilder::from_device(device)?
-                .with_error_callback(move |e: rodio::cpal::Error| {
-                    use rodio::cpal::ErrorKind as K;
-                    // The system's own output is followed by itself; one that was chosen is not.
-                    if matches!(e.kind(), K::DeviceNotAvailable | K::StreamInvalidated | K::DeviceBusy) {
-                        gone.store(true, std::sync::atomic::Ordering::Release);
-                    }
-                })
-                .open_sink_or_fallback()
-                .map_err(|_| {
-                    let name = self.state.device.split(" (").next().unwrap_or_default();
-                    anyhow::anyhow!("{} does not open. Another program may hold it for itself.", if name.is_empty() { "The output" } else { name })
-                })?;
-            // Quitting should be quiet. rodio warns when the sink it opened is
-            // dropped, which is exactly what happens on a normal exit.
-            sink.log_on_drop(false);
-            self.output = Some(Output::Shared(sink));
+            self.gone = Arc::default();
+            self.output = Some(Output::Shared(shared(device, &self.state.device, self.gone.clone())?));
         }
         Ok(())
     }
@@ -538,6 +639,11 @@ impl Owner {
     }
     /// The decoder of a song and everything that goes with it, not heard yet.
     fn build(&mut self, ready: Ready, index: usize) -> Result<(Song, Box<dyn Source<Item = f32> + Send>)> {
+        // Every song that sounds comes by here. Nothing of TIDAL's goes to another device: not
+        // by what the song says it is, nor by being held in memory, as only TIDAL's are.
+        let theirs = crate::source::tidal::is_tidal(&ready.track) || ready.progress.as_ref().is_some_and(|p| p.in_memory());
+        anyhow::ensure!(self.remote.is_none() || !theirs, crate::source::tidal::HERE_ONLY);
+        crate::source::tidal_kept::before_playing(&ready.track)?;
         let track = ready.track.clone();
         let streamed = match Self::streamed(&ready) {
             Ok(s) => s,
@@ -557,6 +663,9 @@ impl Owner {
             _ => ready.path.clone(),
         };
         let mut song = Song {
+            turn: (!theirs && self.remote.is_none()).then(Turn::default),
+            channels: 2,
+            file: Heard::of(&ready),
             index,
             duration: 0.,
             rate: 0,
@@ -592,11 +701,19 @@ impl Owner {
         };
         song.duration = decoder.total_duration().map(|d| d.as_secs_f32()).unwrap_or(track.duration as f32);
         song.rate = decoder.sample_rate().get();
-        let effects = Effects::new(decoder, self.effects.clone(), self.levels.clone())
+        song.channels = decoder.channels().get();
+        // TIDAL's songs, and those that go to another device, have no deck at all.
+        let source: Box<dyn Source<Item = f32> + Send> = match song.turn.clone() {
+            Some(turn) => Box::new(self.shaped(Deck::new(decoder, song.clock.clone(), turn.clone()), &song).with_turn(turn)),
+            None => Box::new(self.shaped(decoder, &song)),
+        };
+        Ok((song, source))
+    }
+    fn shaped<S: Source<Item = f32>>(&self, source: S, song: &Song) -> Effects<S> {
+        Effects::new(source, self.effects.clone(), self.levels.clone())
             .with_clock(song.clock.clone())
             .with_fade(song.fade.clone())
-            .with_start(song.started.clone());
-        Ok((song, Box::new(effects)))
+            .with_start(song.started.clone())
     }
     fn forget_played(&mut self) {
         let gone = Arc::make_mut(&mut self.state.queue).drop_played();
@@ -612,6 +729,9 @@ impl Owner {
         self.stream_error = song.error;
         self.waiting = song.waiting;
         self.found = song.found;
+        (self.turn, self.shape, self.file) = (song.turn, (song.channels, song.rate), song.file);
+        self.planned = None;
+        self.settled = 0.;
         self.state.duration = song.duration;
         self.state.loading = false;
         if self.failed == 0 {
@@ -624,17 +744,16 @@ impl Owner {
         if let Some(slot) = Arc::make_mut(&mut self.state.queue).tracks.get_mut(song.index) {
             *slot = track;
         }
-        self.forget_played();
+        // The song that goes may be asked to stay.
+        if self.mixing.is_none() {
+            self.forget_played();
+        }
     }
     /// Play a song. `fade` is how long it takes to come in, if it does not start at once.
     fn open(&mut self, ready: Ready, fade: f32) -> Result<()> {
         let index = self.state.queue.current.unwrap_or_default();
         let (song, mut source) = self.build(ready, index)?;
-        let seek = self
-            .pending_seek
-            .take()
-            .unwrap_or_default()
-            .clamp(0., song.duration);
+        let seek = place(self.pending_seek.take().unwrap_or_default(), song.duration);
         // The song is moved to its place before the player has it: a player moves only as
         // the output takes its sound, and one that has not begun to would be waited for.
         if seek > 0. {
@@ -644,13 +763,30 @@ impl Owner {
         let sink = self.output.as_ref().ok_or_else(|| {
             anyhow::anyhow!("Audio output is unavailable. Choose an available device in Settings.")
         })?;
-        let player = Player::connect_new(sink.mixer());
+        let mixed = self.settings.automix && self.remote.is_none() && song.turn.is_some();
+        if mixed && self.bus.is_none() {
+            self.bus = sink.shape().map(|(channels, rate)| Bus::new(sink.mixer(), channels, rate));
+        } else if !mixed && fade <= 0. {
+            self.bus = None;
+        }
+        let player = Player::connect_new(match &self.bus {
+            Some(bus) if mixed => bus.mixer(),
+            _ => sink.mixer(),
+        });
         player.set_volume(self.gain());
+        if self.lent.strong_count() > 0 {
+            // The decks are open: it is made ready and not heard.
+            self.pending_pause = true;
+            player.pause();
+        }
         if fade > 0. {
             song.fade.come_in(fade);
         }
         player.append(source);
         let paused = std::mem::take(&mut self.pending_pause);
+        if let Some(bus) = &self.bus {
+            bus.pause(paused);
+        }
         self.player = Some(player);
         if paused && let Some(p) = &self.player {
             p.pause();
@@ -671,7 +807,7 @@ impl Owner {
         if t.is_local() {
             return Path::new(&t.location).is_file().then(|| Ready::file(t.clone(), PathBuf::from(&t.location)));
         }
-        self.prepared.get(&t.id).filter(|r| !r.stream.as_ref().is_some_and(|(s, _)| s.expired())).cloned()
+        self.prepared.get(&t.id).filter(|r| !r.spent()).cloned()
     }
     /// The song that follows this one, which is this one again when it repeats.
     fn next_ready(&mut self) -> Option<(usize, Ready)> {
@@ -680,6 +816,8 @@ impl Owner {
     }
     /// Fade into the next song. Both play until this one has gone.
     fn cross_into(&mut self, i: usize, ready: Ready, seconds: f32) -> bool {
+        self.let_go();
+        self.mixing = None;
         let (outgoing, decode, fade) = (self.player.take(), self.current_decode.take(), self.fade.clone());
         let (clock, error, waiting, found) = (self.clock.clone(), self.stream_error.take(), self.waiting.take(), self.found.take());
         let (old, duration) = (self.state.queue.current, self.state.duration);
@@ -718,6 +856,355 @@ impl Owner {
             self.queued = Some(song);
         }
     }
+    /// What was planned for the end of this song is planned anew, and a song that waits to
+    /// come in goes.
+    fn let_go(&mut self) {
+        self.planned = None;
+        if let Some(c) = self.coming.take() {
+            if let Some(turn) = &c.song.turn {
+                turn.call_off();
+            }
+            if let Some(bus) = &self.bus {
+                bus.guard(false);
+            }
+        }
+    }
+    /// Everything of the kind goes: another song is chosen, or none.
+    fn no_mix(&mut self) {
+        self.let_go();
+        self.mixing = None;
+        self.apart = None;
+        (self.hasten, self.settled) = (false, 0.);
+    }
+    /// All that sounds stops, or goes on, at one and the same sample.
+    fn hold(&self, on: bool) {
+        let all = [&self.player, &self.outgoing].into_iter().flatten();
+        if on {
+            if let Some(bus) = &self.bus {
+                bus.pause(true);
+            }
+            all.for_each(Player::pause);
+        } else {
+            all.for_each(Player::play);
+            if let Some(bus) = &self.bus {
+                bus.pause(false);
+            }
+        }
+    }
+    /// The current song, with everything that goes with it, to be put aside.
+    fn put_aside(&mut self) -> Option<Song> {
+        let index = self.state.queue.current?;
+        Some(Song {
+            track: self.state.queue.tracks.get(index)?.clone(),
+            index,
+            duration: self.state.duration,
+            rate: self.shape.1,
+            channels: self.shape.0,
+            clock: self.clock.clone(),
+            fade: self.fade.clone(),
+            started: Arc::default(),
+            decode: self.current_decode.take(),
+            error: self.stream_error.take(),
+            waiting: self.waiting.take(),
+            found: self.found.take(),
+            turn: self.turn.take(),
+            file: self.file.take(),
+        })
+    }
+    /// The old song let the new one in: that is the current one from now on.
+    fn hand_over(&mut self) {
+        let Some(c) = self.coming.take() else { return };
+        let still = self.state.queue.next(true) == Some(c.song.index) && self.state.queue.tracks.get(c.song.index).is_some_and(|t| t.id == c.song.track.id);
+        let old = if still { self.put_aside() } else { None };
+        let Some(old) = old else {
+            // The queue was changed in the last moment: the old song stays.
+            if let Some(turn) = &c.song.turn {
+                turn.stay();
+            }
+            self.outgoing = Some(c.player);
+            self.outgoing_decode = c.song.decode;
+            self.planned = None;
+            return;
+        };
+        Arc::make_mut(&mut self.state.queue).current = Some(c.song.index);
+        self.outgoing = self.player.replace(c.player);
+        self.mixing = Some(Mixing { old, plan: c.plan, songs: c.songs });
+        self.become_current(c.song);
+        self.settled = c.plan.enter + c.plan.seconds * c.plan.new_rate + c.plan.ease + 0.5;
+        self.state.position = self.clock.seconds();
+        (self.apart, self.hasten) = (None, false);
+        self.preload();
+        self.changed = true;
+    }
+    /// While both are heard: the old song stays, and is played to its end.
+    fn stay(&mut self) {
+        let Some(m) = &self.mixing else { return };
+        let done = (self.clock.seconds() - m.plan.enter) / (m.plan.seconds * m.plan.new_rate).max(0.01);
+        let near = self.state.queue.current.unwrap_or_default();
+        let place = (0..self.state.queue.tracks.len()).filter(|i| self.state.queue.tracks[*i].id == m.old.track.id).min_by_key(|i| i.abs_diff(near));
+        // Gone already, there is nothing left of it to stay.
+        let (Some(place), true) = (place, done < 0.96 && self.outgoing.as_ref().is_some_and(|p| !p.empty())) else { return };
+        let Some(mut m) = self.mixing.take() else { return };
+        if let Some(turn) = &self.turn {
+            turn.stay();
+        }
+        let new = self.put_aside();
+        std::mem::swap(&mut self.player, &mut self.outgoing);
+        m.old.index = place;
+        Arc::make_mut(&mut self.state.queue).current = Some(place);
+        self.apart = new.as_ref().map(|n| (m.old.track.id.clone(), n.track.id.clone(), Why::Asked));
+        self.outgoing_decode = new.and_then(|n| n.decode);
+        self.become_current(m.old);
+        self.state.position = self.clock.seconds();
+        self.preload();
+    }
+    fn ask(&mut self, ask: Ask) {
+        match ask {
+            Ask::Now if self.mixing.is_some() => self.ask(Ask::SkipAhead),
+            Ask::Now => {
+                if !self.state.playing {
+                    self.command(Command::Play);
+                }
+                // One that is about to begin begins.
+                let soon = self.coming.as_ref().is_some_and(|c| (c.plan.leave - self.state.position) / self.speed() < 4.);
+                if !soon {
+                    self.let_go();
+                    (self.apart, self.hasten) = (None, true);
+                }
+            }
+            Ask::NotThisTime => {
+                if let Some(next) = self.state.queue.next(true).and_then(|i| self.state.queue.tracks.get(i)).map(|t| t.id.clone())
+                    && let Some(now) = self.state.queue.current().map(|t| t.id.clone())
+                {
+                    self.let_go();
+                    (self.apart, self.hasten) = (Some((now, next, Why::Asked)), false);
+                }
+            }
+            Ask::Stay => self.stay(),
+            Ask::SkipAhead => {
+                if self.mixing.is_some() && let Some(turn) = &self.turn {
+                    turn.hurry();
+                }
+            }
+            Ask::Order => {
+                let from = self.state.queue.current.unwrap_or(0);
+                if from + 2 < self.state.queue.tracks.len() {
+                    let rest = self.state.queue.tracks[from..].to_vec();
+                    self.notes.learn(&rest);
+                    let order = crate::mix::live::order(&self.notes, &rest);
+                    let queue = Arc::make_mut(&mut self.state.queue);
+                    for (slot, i) in queue.tracks[from..].iter_mut().zip(order) {
+                        *slot = rest[i].clone();
+                    }
+                    self.ordered = true;
+                    self.let_go();
+                    self.preload();
+                }
+            }
+        }
+    }
+    /// How this song goes over into the one at `i`, as far as both are known.
+    fn plan(&mut self, i: usize, ready: &Ready) -> Option<(Transition, [Arc<Analysis>; 2])> {
+        let (now, next) = (self.state.queue.current()?, self.state.queue.tracks.get(i)?);
+        let (one, two) = (self.file.as_ref()?.whole(), Heard::of(ready)?.whole());
+        let known = |t: &Track, path: Option<PathBuf>| {
+            let path = path?;
+            let found = self.notes.of(&t.id, &path);
+            if found.is_none() {
+                self.notes.listen(t, &path);
+            }
+            found
+        };
+        let (a, b) = (known(now, one), known(next, two));
+        let (a, b) = (a?, b?);
+        let speed = self.speed();
+        let around = Around {
+            record: !self.ordered && !self.state.queue.shuffle && crate::mix::live::one_record(now, next),
+            // Opening the next song and winding it to its place takes a moment.
+            from: (self.state.position + if self.hasten { 2.2 } else { 0.4 } * speed).max(self.settled),
+            fade: self.settings.crossfade * speed,
+            even: self.settings.normalize,
+            now: self.hasten,
+        };
+        let plan = match &self.apart {
+            Some((x, y, why)) if *x == now.id && *y == next.id => Transition::join(*why),
+            // Asked for now it is not what was set for the end.
+            _ if self.hasten => crate::mix::plan(&a, &b, &around),
+            _ => self.notes.meet((&now.id, &a), (&next.id, &b), &around),
+        };
+        Some((plan, [a, b]))
+    }
+    /// Open the next song, have it wait at its place, and tell this one when to let it in.
+    fn arm(&mut self, i: usize, ready: Ready, plan: Transition, songs: [Arc<Analysis>; 2]) -> std::result::Result<(), Why> {
+        let (mut song, mut source) = self.build(ready, i).map_err(|_| Why::NoTime)?;
+        if matches!(&self.output, Some(Output::Exclusive(e)) if e.format.rate != song.rate) {
+            return Err(Why::Held);
+        }
+        let (Some(turn), Some(old), Some(output)) = (song.turn.clone(), self.turn.clone(), &self.output) else { return Err(Why::NoTime) };
+        if self.bus.is_none() {
+            self.bus = output.shape().map(|(channels, rate)| Bus::new(output.mixer(), channels, rate));
+        }
+        let Some(bus) = &self.bus else { return Err(Why::NoTime) };
+        // Far into a song it is moved there; the last bit is always counted out.
+        if plan.enter > 4. {
+            source.try_seek(Duration::from_secs_f32(place(plan.enter - 2., song.duration))).map_err(|_| Why::NoTime)?;
+        }
+        turn.give(Part::enter(plan, song.channels, song.rate));
+        let player = Player::connect_new(bus.mixer());
+        player.set_volume(self.gain());
+        player.append(source);
+        bus.guard(true);
+        old.give(Part::leave(plan, turn, self.shape.0, self.shape.1));
+        song.index = i;
+        self.coming = Some(Coming { song, player, plan, songs });
+        Ok(())
+    }
+    /// Look after the mix that comes or is on. What is to be done at the end of this song.
+    fn mix(&mut self) -> Way {
+        if let Some(turn) = self.coming.as_ref().and_then(|c| c.song.turn.clone()) {
+            if turn.fired() {
+                self.hand_over();
+                return Way::Mix;
+            }
+            if turn.missed() {
+                self.let_go();
+                self.apart = self.pair().map(|(a, b)| (a, b, Why::NoTime));
+                return Way::Usual;
+            }
+        }
+        if !self.settings.automix || self.remote.is_some() || self.turn.is_none() || self.player.is_none() || self.state.duration <= 0. {
+            if self.hasten {
+                self.hasten = false;
+                self.command(Command::Next);
+                return Way::Mix;
+            }
+            if self.coming.is_some() || self.planned.is_some() {
+                self.let_go();
+            }
+            return Way::Usual;
+        }
+        if !self.state.playing || self.queued.is_some() || self.outgoing.is_some() {
+            return Way::Mix;
+        }
+        let next = self.state.queue.next(true).filter(|i| self.pair().is_some_and(|(a, b)| a != b) && self.state.queue.tracks.get(*i).is_some_and(crate::mix::keep::may));
+        // Whether its file is there is asked of the disk, so not at every look.
+        let sure = self.coming.is_some() || self.planned.as_ref().is_some_and(|p| p.at.elapsed() < Duration::from_millis(400) && !self.hasten);
+        if sure && let Some(i) = next && let Some((old, new)) = self.pair() {
+            if let Some(c) = &mut self.coming && c.song.track.id == new {
+                c.song.index = i;
+                return Way::Mix;
+            }
+            if let Some(p) = self.planned.as_ref().filter(|p| p.old == old && p.new == new && p.made_for == self.made_for()) {
+                match &p.plan {
+                    None => return Way::Usual,
+                    Some((plan, _)) if plan.join => return Way::Join,
+                    // Far off yet.
+                    Some((plan, _)) if (plan.begins() - self.state.position) / self.speed() > 6. => return Way::Mix,
+                    _ => {}
+                }
+            }
+        }
+        let ready = next.and_then(|i| self.ready(i).map(|r| (i, r)));
+        let (Some((i, ready)), Some((old, new))) = (ready, self.pair()) else {
+            self.let_go();
+            if std::mem::take(&mut self.hasten) {
+                self.command(Command::Next);
+                return Way::Mix;
+            }
+            return Way::Usual;
+        };
+        if let Some(c) = &mut self.coming {
+            if c.song.track.id == new {
+                c.song.index = i;
+                return Way::Mix;
+            }
+            self.let_go();
+        }
+        let made_for = self.made_for();
+        let good = self.planned.as_ref().is_some_and(|p| p.old == old && p.new == new && p.made_for == made_for && (p.plan.is_some() || p.at.elapsed() < Duration::from_millis(400)));
+        if !good {
+            let plan = self.plan(i, &ready);
+            self.planned = Some(Planned { old: old.clone(), new: new.clone(), made_for, at: Instant::now(), plan });
+            self.changed = true;
+        } else if let Some(p) = &mut self.planned {
+            p.at = if p.plan.is_some() { Instant::now() } else { p.at };
+        }
+        let Some((plan, songs)) = self.planned.as_ref().and_then(|p| p.plan.clone()) else {
+            if std::mem::take(&mut self.hasten) {
+                // Nothing is known of one of them: the next song comes in as it always does.
+                self.command(Command::Next);
+                return Way::Mix;
+            }
+            return Way::Usual;
+        };
+        if plan.join {
+            // Not to be fitted in, the listener still wants the next song now.
+            if std::mem::take(&mut self.hasten) {
+                self.command(Command::Next);
+                return Way::Mix;
+            }
+            return Way::Join;
+        }
+        let left = (plan.begins() - self.state.position) / self.speed();
+        if left < 0.15 {
+            // Too late for this one: another that begins later, or none.
+            self.planned = None;
+        } else if left < 6. {
+            if let Err(why) = self.arm(i, ready, plan, songs) {
+                self.apart = Some((old, new, why));
+                self.planned = None;
+            }
+        }
+        Way::Mix
+    }
+    fn made_for(&self) -> (u64, u32, bool, bool) {
+        (self.notes.version(), self.settings.crossfade.to_bits(), self.settings.normalize, self.hasten)
+    }
+    /// The song that plays and the one that follows, by id.
+    fn pair(&self) -> Option<(String, String)> {
+        let next = self.state.queue.next(true)?;
+        Some((self.state.queue.current()?.id.clone(), self.state.queue.tracks.get(next)?.id.clone()))
+    }
+    /// What a window shows of it.
+    fn live(&self) -> Option<Arc<Live>> {
+        let speed = self.speed();
+        if let Some(m) = &self.mixing {
+            let at = self.clock.seconds();
+            let done = ((at - m.plan.enter) / (m.plan.seconds * m.plan.new_rate).max(0.01)).clamp(0., 1.);
+            return Some(Arc::new(Live {
+                old: m.old.track.clone(),
+                new: self.state.queue.current()?.clone(),
+                words: m.plan.words(),
+                running: true,
+                starts_in: 0.,
+                done,
+                beats_left: (f32::from(m.plan.beats) * (1. - done)).ceil() as u16,
+                old_at: m.old.clock.seconds(),
+                new_at: at,
+                songs: m.songs.clone(),
+                plan: m.plan,
+            }));
+        }
+        let (plan, songs) = match (&self.coming, self.planned.as_ref().and_then(|p| p.plan.as_ref())) {
+            (Some(c), _) => (c.plan, &c.songs),
+            (None, Some((plan, songs))) => (*plan, songs),
+            _ => return None,
+        };
+        let until = if plan.join { self.state.duration } else { plan.leave };
+        Some(Arc::new(Live {
+            old: self.state.queue.current()?.clone(),
+            new: self.state.queue.tracks.get(self.state.queue.next(true)?)?.clone(),
+            words: plan.words(),
+            running: false,
+            starts_in: ((until - self.state.position) / speed).max(0.),
+            done: 0.,
+            beats_left: plan.beats,
+            old_at: self.state.position,
+            new_at: plan.enter,
+            songs: songs.clone(),
+            plan,
+        }))
+    }
     fn select(&mut self, i: usize) {
         self.select_at(i, 0.);
     }
@@ -728,6 +1215,7 @@ impl Owner {
         }
         // Picked while another plays, the song that is ready comes in under it, in a
         // shorter fade: whoever presses a button wants to hear what it did.
+        self.no_mix();
         let fade = self.settings.crossfade.min(1.5);
         if fade > 0.
             && at <= 0.
@@ -768,7 +1256,13 @@ impl Owner {
         self.state.playing = false;
         self.state.loading = true;
         let t = self.state.queue.tracks[i].clone();
-        self.prepared.retain(|_, r| !r.stream.as_ref().is_some_and(|(s, _)| s.expired()));
+        if self.remote.is_some() && crate::source::tidal::is_tidal(&t) {
+            // Not even asked for.
+            self.fail(crate::source::tidal::HERE_ONLY.into());
+            self.changed = true;
+            return;
+        }
+        self.prepared.retain(|_, r| !r.spent());
         if let Some(ready) = self.prepared.get(&t.id).cloned() {
             let written = ready.path.clone();
             let track = ready.track.clone();
@@ -844,10 +1338,10 @@ impl Owner {
             if !kept && let Some(p) = &ready.progress {
                 p.abandon();
             }
-            kept && !ready.stream.as_ref().is_some_and(|(s, _)| s.expired())
+            kept && !ready.spent()
         });
         // One at a time: the song that follows does not wait for the one after it.
-        let missing = next.into_iter().find(|t| !t.is_local() && !self.settings.offline && !self.prepared.contains_key(&t.id));
+        let missing = next.into_iter().find(|t| !t.is_local() && !self.settings.offline && !(self.remote.is_some() && crate::source::tidal::is_tidal(t)) && !self.prepared.contains_key(&t.id));
         if self.state.loading || self.preparing.is_some() && self.preparing.as_ref() == missing.as_ref().map(|t| &t.id) {
             return;
         }
@@ -876,7 +1370,7 @@ impl Owner {
         if std::fs::File::open(path).is_err() {
             return format!("{named} is there, but Rillune is not allowed to read it.");
         }
-        error.to_string()
+        crate::secret::clean(&error.to_string())
     }
     /// The song that should have followed cannot be played: the one after it can. A few
     /// times; then something else is wrong, and the last reason is shown.
@@ -919,7 +1413,8 @@ impl Owner {
         if self.player.is_none() && let Some(at) = self.pending_seek.take() {
             Arc::make_mut(&mut self.state.queue).position = at;
         }
-        self.state.status = error;
+        // Whichever window shows it, and whoever it is copied to.
+        self.state.status = crate::secret::clean(&error);
         self.state.loading = false;
         self.state.playing = false;
         self.changed = true;
@@ -928,11 +1423,13 @@ impl Owner {
         Arc::make_mut(&mut self.state.queue).position = 0.;
         self.loader.cancel();
         self.preparing = None;
+        self.no_mix();
         self.player.take();
         self.outgoing.take();
         self.queued.take();
         self.current_decode.take();
         self.outgoing_decode.take();
+        self.bus.take();
         self.output.take();
         self.hush_there();
         self.prepared.clear();
@@ -960,9 +1457,34 @@ impl Owner {
         }
     }
     fn command(&mut self, command: Command) {
+        // The output may have let the next song in since the last look.
+        if self.coming.as_ref().and_then(|c| c.song.turn.as_ref()).is_some_and(Turn::fired) {
+            self.hand_over();
+        }
+        if self.lent.strong_count() > 0 && (matches!(command, Command::Play) || matches!(command, Command::Toggle) && !self.state.playing) {
+            self.state.status = "The decks are open. Close them to play here.".into();
+            self.changed = true;
+            return;
+        }
         match command {
+            Command::Lend(to, reply) => {
+                if self.state.playing || self.state.loading {
+                    self.command(Command::Pause);
+                }
+                if matches!(self.output, Some(Output::Exclusive(_))) {
+                    // Held for this player alone, nobody else could play on it.
+                    let pos = self.source_position();
+                    self.stop();
+                    Arc::make_mut(&mut self.state.queue).position = pos;
+                    self.state.position = pos;
+                }
+                self.lent = to;
+                let _ = reply.try_send((self.settings.device.clone(), self.settings.volume));
+            }
+            Command::Mix(ask) => self.ask(ask),
             Command::Choose(tracks, i) => {
                 self.by_itself = false;
+                self.ordered = false;
                 let (tracks, i, gone) = crate::source::tidal::apart(tracks, i);
                 if gone > 0 {
                     self.state.status = crate::source::tidal::APART.into();
@@ -982,14 +1504,11 @@ impl Owner {
                     // Nobody is there to play it: the window asks what now.
                     return;
                 }
-                if let Some(p) = &self.player {
-                    p.play();
+                if self.player.is_some() {
+                    self.hold(false);
                     if !self.state.playing && let Some(r) = &self.remote {
                         r.again();
                         self.start_there();
-                    }
-                    if let Some(p) = &self.outgoing {
-                        p.play()
                     }
                     self.state.playing = true;
                 } else if !self.state.loading && !self.state.queue.tracks.is_empty() {
@@ -1012,12 +1531,7 @@ impl Owner {
                         let _ = self.seek_player(heard);
                     }
                 }
-                if let Some(p) = &self.player {
-                    p.pause()
-                }
-                if let Some(p) = &self.outgoing {
-                    p.pause()
-                }
+                self.hold(true);
                 self.state.playing = false;
             }
             Command::Renew => {
@@ -1048,6 +1562,9 @@ impl Owner {
                 }
             }
             Command::Seek(pos) => {
+                self.let_go();
+                self.mixing = None;
+                (self.hasten, self.settled) = (false, 0.);
                 self.outgoing.take();
                 self.outgoing_decode.take();
                 self.fade.full();
@@ -1056,7 +1573,7 @@ impl Owner {
                 {
                     p.set_volume(self.gain());
                     self.hush_there();
-                    if let Err(e) = self.seek_player(pos.clamp(0., self.state.duration)) {
+                    if let Err(e) = self.seek_player(place(pos, self.state.duration)) {
                         self.state.status = e.to_string();
                     }
                     if self.state.playing && let Some(r) = &self.remote {
@@ -1068,7 +1585,7 @@ impl Owner {
             Command::Volume(v) => {
                 if v.is_finite() {
                     self.settings.volume = v.clamp(0., 1.);
-                    for p in [&self.player, &self.outgoing].into_iter().flatten() {
+                    for p in [self.player.as_ref(), self.outgoing.as_ref(), self.coming.as_ref().map(|c| &c.player)].into_iter().flatten() {
                         p.set_volume(self.gain());
                     }
                 }
@@ -1090,6 +1607,7 @@ impl Owner {
                 {
                     self.tools = Tools::discover(&settings.yt_dlp, &settings.ffmpeg)
                         .with_cookies(&settings.cookies);
+                    self.notes.set_ffmpeg(&self.tools.ffmpeg);
                 }
                 self.settings = settings;
                 *self
@@ -1101,7 +1619,7 @@ impl Owner {
                     self.stop();
                     self.resume_at(pos, paused);
                 } else {
-                    for p in [&self.player, &self.outgoing].into_iter().flatten() {
+                    for p in [self.player.as_ref(), self.outgoing.as_ref(), self.coming.as_ref().map(|c| &c.player)].into_iter().flatten() {
                         p.set_volume(self.gain());
                     }
                 }
@@ -1114,9 +1632,9 @@ impl Owner {
                 }
             }
             Command::PlayOn(device) => {
-                // TIDAL approved playing here only: its songs go to no other device.
+                // TIDAL's songs go to no other device: Rillune has no authorization for that.
                 if device.is_some() && self.state.queue.current().is_some_and(crate::source::tidal::is_tidal) {
-                    self.state.status = "TIDAL songs play only on this device.".into();
+                    self.state.status = crate::source::tidal::HERE_ONLY.into();
                     self.changed = true;
                     return;
                 }
@@ -1351,6 +1869,7 @@ impl Owner {
             })
             .filter(|s| !s.is_empty());
         if let Some(error) = decode_error {
+            self.no_mix();
             self.player.take();
             self.outgoing.take();
             self.current_decode.take();
@@ -1378,13 +1897,20 @@ impl Owner {
             }
             self.changed = true;
         }
+        let way = self.mix();
         if self.outgoing.as_ref().is_some_and(|p| p.empty()) {
             self.outgoing.take();
             self.outgoing_decode.take();
-        } else if self.outgoing.is_none() && self.state.playing && self.queued.is_none() && self.player.is_some() {
+            if let Some(bus) = &self.bus {
+                bus.guard(false);
+            }
+            if self.mixing.take().is_some() {
+                self.forget_played();
+            }
+        } else if way != Way::Mix && self.outgoing.is_none() && self.state.playing && self.queued.is_none() && self.player.is_some() {
             let made = if self.remote.is_some() { self.clock.seconds() } else { self.state.position };
             let remaining = (self.state.duration - made) / self.speed();
-            let fade = self.settings.crossfade.min(self.state.duration / self.speed() / 2.);
+            let fade = if way == Way::Join { 0. } else { self.settings.crossfade.min(self.state.duration / self.speed() / 2.) };
             let near = self.state.duration > 0. && remaining > 0.08;
             if near && remaining <= fade.max(1.5)
                 && let Some((i, ready)) = self.next_ready()
@@ -1430,6 +1956,40 @@ impl Audition {
     pub fn over(&self) -> bool {
         self.player.empty()
     }
+}
+
+/// An output of this computer by its name, or the system's own, and what it is called.
+pub(crate) fn find(name: &str) -> Result<(rodio::cpal::Device, String)> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    let host = rodio::cpal::default_host();
+    let device = if name.is_empty() {
+        host.default_output_device()
+    } else {
+        host.output_devices()?.find(|d| d.description().is_ok_and(|s| s.name() == name))
+    }
+    .context("Audio output is unavailable. Choose an available device in Settings.")?;
+    let called = device.description().map(|v| v.name().to_string()).unwrap_or_default();
+    Ok((device, called))
+}
+/// That output, opened beside whatever else plays on it. `gone` is told when it goes.
+pub(crate) fn shared(device: rodio::cpal::Device, name: &str, gone: Arc<std::sync::atomic::AtomicBool>) -> Result<MixerDeviceSink> {
+    let mut sink = DeviceSinkBuilder::from_device(device)?
+        .with_error_callback(move |e: rodio::cpal::Error| {
+            use rodio::cpal::ErrorKind as K;
+            // The system's own output is followed by itself; one that was chosen is not.
+            if matches!(e.kind(), K::DeviceNotAvailable | K::StreamInvalidated | K::DeviceBusy) {
+                gone.store(true, std::sync::atomic::Ordering::Release);
+            }
+        })
+        .open_sink_or_fallback()
+        .map_err(|_| {
+            let name = name.split(" (").next().unwrap_or_default();
+            anyhow::anyhow!("{} does not open. Another program may hold it for itself.", if name.is_empty() { "The output" } else { name })
+        })?;
+    // Quitting should be quiet. rodio warns when the sink it opened is
+    // dropped, which is exactly what happens on a normal exit.
+    sink.log_on_drop(false);
+    Ok(sink)
 }
 
 pub fn devices() -> Vec<String> {
@@ -1495,6 +2055,69 @@ mod tests {
             println!("{}: growing {}, {left:.2} s left, after {:?}", t.title, ready.progress.is_some(), began.elapsed());
         }
         std::fs::remove_dir_all(&dir).ok();
+    }
+    /// A TIDAL preview from its manifest to the engine's own decoder, with a stand-in for TIDAL
+    /// on this computer: resolved, fetched into memory, taken out of its MP4 pieces, and decoded
+    /// whole, sample for sample. The sound is made for it: a level of a quarter, for 29.9 s.
+    #[test]
+    fn a_tidal_preview_plays_through_the_engine_from_memory() {
+        use crate::source::tidal::{self, Account, PlaybackResolver, fake};
+        use base64::Engine as _;
+        let mpd = r#"<MPD mediaPresentationDuration="PT29.9S"><Period><AdaptationSet><Representation id="FLAC,44100,16" codecs="flac" bandwidth="128000" audioSamplingRate="44100"><SegmentTemplate timescale="44100" initialization="https://sp.tidal.test/0.mp4" media="https://sp.tidal.test/$Number$.mp4" startNumber="1"><SegmentTimeline><S t="0" d="177152" r="6"/><S d="79228"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        let uri = format!("data:application/dash+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(mpd));
+        let answer = serde_json::json!({"data": {"attributes": {"uri": uri, "trackPresentation": "PREVIEW", "previewReason": "FULL_REQUIRES_HIGHER_ACCESS_TIER"}}});
+        let server = fake::Tidal::new(move |asked, _| {
+            let pieces: [&[u8]; 9] = [
+                include_bytes!("source/tidal/testdata/0.mp4"),
+                include_bytes!("source/tidal/testdata/1.mp4"),
+                include_bytes!("source/tidal/testdata/2.mp4"),
+                include_bytes!("source/tidal/testdata/3.mp4"),
+                include_bytes!("source/tidal/testdata/4.mp4"),
+                include_bytes!("source/tidal/testdata/5.mp4"),
+                include_bytes!("source/tidal/testdata/6.mp4"),
+                include_bytes!("source/tidal/testdata/7.mp4"),
+                include_bytes!("source/tidal/testdata/8.mp4"),
+            ];
+            match asked.strip_prefix("GET /").and_then(|a| a.split_once(".mp4")).and_then(|(n, _)| n.parse::<usize>().ok()) {
+                Some(n) => fake::Answer { status: 200, body: pieces[n].to_vec() },
+                None => fake::json(200, answer.clone()),
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("rillune-preview-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        Account { access: "a".into(), refresh: "r".into(), until: i64::MAX, ..Account::default() }.save(&dir).unwrap();
+        let mut stream = tidal::resolve::PreviewResolver.resolve(&dir, "77", crate::source::Quality::Max).unwrap();
+        // Its pieces are at a safe address, which only here is this computer.
+        for u in &mut stream.urls {
+            *u = u.replace("https://sp.tidal.test", &server.address);
+        }
+        let (progress, mime) = tidal::decode::hand_over(&stream);
+        assert_eq!(mime, "audio/flac");
+        let total = progress.wait_for(u64::MAX, Duration::from_secs(20), || false).unwrap();
+        assert!(progress.in_memory());
+        let ready = Ready { track: Track { duration: stream.sound.seconds, ..Track::default() }, path: PathBuf::new(), progress: Some(progress.clone()), mime: mime.into(), stream: None };
+        assert!(Owner::streamed(&ready).unwrap().is_some(), "the engine opens it from memory");
+        // Read straight from memory, faster than it is heard: the engine's own reader would
+        // fill the time it falls behind with silence.
+        let song = Decoder::builder()
+            .with_data(crate::stream::Growing::open(progress).unwrap())
+            .with_byte_len(total)
+            .with_hint("flac")
+            .with_mime_type(mime)
+            .build()
+            .unwrap();
+        let a_second = f64::from(song.sample_rate().get()) * f64::from(song.channels().get());
+        let heard: Vec<f32> = song.collect();
+        assert!((heard.len() as f64 / a_second - 29.9).abs() < 0.01, "{} s", heard.len() as f64 / a_second);
+        assert!(heard.iter().all(|s| (s - 0.25).abs() < 0.001), "every sample is the sound that was made");
+        // The pieces are asked for with nothing that says who listens, or that tells one listen
+        // from another; and nobody is told that it played.
+        let asked = server.asked();
+        assert!(asked.iter().filter(|a| a.contains(".mp4")).count() == 9 && asked.len() == 10);
+        assert!(asked.iter().filter(|a| a.contains(".mp4")).map(|a| a.to_lowercase()).all(|a| !a.contains("session") && !a.contains("authorization") && !a.contains("cookie")));
+        // Nothing of the song was written: only the sign-in is in the folder.
+        assert_eq!(std::fs::read_dir(&dir).unwrap().map(|f| f.unwrap().file_name()).collect::<Vec<_>>(), ["tidal.json"]);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     #[ignore = "reaches TIDAL with the account signed in on this computer"]
@@ -1781,6 +2404,8 @@ mod tests {
         let mut owner = Owner::new(settings, Arc::new(queue), dir.join("cache"), Arc::new(Mutex::new(Levels::default())));
         let (mixer, mut out) = rodio::mixer::mixer(rodio::ChannelCount::new(2).unwrap(), rodio::SampleRate::new(44_100).unwrap());
         owner.output = Some(Output::There(mixer));
+        // What comes out is only looked at, here, and goes to no device.
+        owner.muted = false;
         owner.command(Command::Play);
         owner.command(Command::Seek(2.));
         let taken: Vec<f32> = out.by_ref().take(44_100 / 5 * 2).collect();
@@ -1800,13 +2425,16 @@ mod tests {
     }
 }
 
+/// Whether nothing at all is to be heard: tests run where people sleep.
+fn muted() -> bool {
+    static QUIET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
+    *QUIET.get_or_init(|| std::env::var_os("RILLUNE_MUTE").is_some())
+}
 /// The gain for a slider position between 0 and 1.
 pub fn perceived(volume: f32) -> f32 {
-    // Tests run where people sleep.
-    static QUIET: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
-    if *QUIET.get_or_init(|| std::env::var_os("RILLUNE_MUTE").is_some()) {
-        return 0.;
-    }
+    if muted() { 0. } else { curve(volume) }
+}
+fn curve(volume: f32) -> f32 {
     // Between a mixer's cube and a square: half way is -15 dB, a little louder than the cube
     // gave, and still quiet at the left end.
     volume.clamp(0., 1.).powf(2.5)
@@ -1814,16 +2442,16 @@ pub fn perceived(volume: f32) -> f32 {
 
 #[cfg(test)]
 mod curve_tests {
-    use super::perceived;
+    use super::curve;
 
     #[test]
     fn the_volume_slider_follows_the_ear() {
-        assert_eq!(perceived(0.), 0.);
-        assert_eq!(perceived(1.), 1.);
+        assert_eq!(curve(0.), 0.);
+        assert_eq!(curve(1.), 1.);
         // Half way is about -18 dB, a tenth is about -60 dB: quiet at the left end.
-        let half = 20. * perceived(0.5).log10();
+        let half = 20. * curve(0.5).log10();
         assert!((-16. ..-14.).contains(&half), "{half}");
-        assert!(perceived(0.1) <= 0.004);
+        assert!(curve(0.1) <= 0.004);
     }
 }
 
@@ -2169,3 +2797,8 @@ mod speed_tests {
         assert!(wrong.is_empty(), "wrong: {wrong:#?}");
     }
 }
+
+/// Automix through the whole engine, on songs that were made up for it.
+#[cfg(test)]
+#[path = "mix/played.rs"]
+mod automix;

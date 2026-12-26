@@ -7,13 +7,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WINIT_UNIX_BACKEND=wayland
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-if [ ! -S "$XDG_RUNTIME_DIR/$WAYLAND_DISPLAY" ]; then
-  echo "a Wayland display is needed to time a first frame"
-  exit 1
-fi
+. tools/linux-screen.sh
 mkdir -p evidence
 runs=${RUNS:-3}
 declare -A numbers sizes
@@ -27,7 +21,7 @@ for build in debug release; do
   for _ in $(seq "$runs"); do
     scratch=$(mktemp -d)
     timeout 20 env XDG_DATA_HOME=$scratch RILLUNE_STARTUP=$scratch/startup.json \
-      RILLUNE_WINDOW=1440x900 "$binary" >/dev/null 2>&1
+      RILLUNE_WINDOW=1440x900 "$binary" --full >/dev/null 2>&1
     code=$?
     value=$(sed -n 's/.*"startupMs":\([0-9.]*\).*/\1/p' "$scratch/startup.json" 2>/dev/null)
     if [ -z "$value" ]; then

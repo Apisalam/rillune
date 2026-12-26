@@ -2,7 +2,7 @@
 //! in XML.
 use super::{About, Device, Format, Looks, Phase, Receiver, Status, Way, net};
 use anyhow::{Result, ensure};
-use std::{io::Read, net::SocketAddr, time::Duration};
+use std::{net::SocketAddr, time::Duration};
 
 const RENDERER: &str = "urn:schemas-upnp-org:device:MediaRenderer:1";
 /// Where a renderer takes its orders.
@@ -26,8 +26,8 @@ fn client() -> Result<reqwest::blocking::Client> {
         .build()?)
 }
 fn text(r: reqwest::blocking::Response) -> Result<String> {
-    let mut out = Vec::new();
-    r.take(512 * 1024).read_to_end(&mut out)?;
+    // One that says a letter at a time does not hold up the others, nor the search.
+    let out = crate::source::http::slowly(r, 512 * 1024, Duration::from_secs(6))?;
     Ok(String::from_utf8_lossy(&out).into_owned())
 }
 
@@ -126,7 +126,7 @@ impl Renderer {
             && let Ok(about) = r.client.get(&doors.sound_about).send().map_err(anyhow::Error::from).and_then(text)
             && let Some(v) = net::tags(&about, "stateVariable").find(|v| net::tag(v, "name").map(str::trim) == Some("Volume"))
             && let Some(m) = net::tag(v, "maximum").and_then(|m| m.trim().parse::<f32>().ok())
-            && m >= 1.
+            && (1. ..=10_000.).contains(&m)
         {
             r.loudest = m;
         }
@@ -192,7 +192,7 @@ impl Receiver for Renderer {
             _ => Phase::Idle,
         };
         let position = self.transport("GetPositionInfo", "").ok().and_then(|x| seconds(net::tag(&x, "RelTime")?.trim()));
-        let volume = self.control("GetVolume", "").ok().and_then(|x| net::tag(&x, "CurrentVolume")?.trim().parse::<f32>().ok()).map(|v| (v / self.loudest).clamp(0., 1.));
+        let volume = self.control("GetVolume", "").ok().and_then(|x| net::tag(&x, "CurrentVolume")?.trim().parse::<f32>().ok()).filter(|v| v.is_finite()).map(|v| (v / self.loudest).clamp(0., 1.));
         Ok(Status { phase, position, volume })
     }
     fn patience(&self) -> Duration {
@@ -202,5 +202,5 @@ impl Receiver for Renderer {
 /// "0:01:02.500" as seconds.
 pub(super) fn seconds(s: &str) -> Option<f64> {
     let parts: Vec<f64> = s.split(':').map(|p| p.parse::<f64>().ok().filter(|n| n.is_finite() && *n >= 0.)).collect::<Option<_>>()?;
-    (parts.len() == 3).then(|| parts[0] * 3600. + parts[1] * 60. + parts[2])
+    (parts.len() == 3).then(|| crate::outside::seconds(parts[0] * 3600. + parts[1] * 60. + parts[2]))
 }

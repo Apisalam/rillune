@@ -233,10 +233,10 @@ impl Ask for Online {
         // A TIDAL artist the listener follows: their records as TIDAL has them.
         if track.artist_id.starts_with("tidal:artist:") {
             use crate::source::tidal;
-            let Ok(account) = tidal::fresh(&crate::store::data_dir()) else { return Vec::new() };
-            let Ok(page) = tidal::page(&account, &track.artist_id) else { return Vec::new() };
+            let data = crate::store::data_dir();
+            let Ok(page) = tidal::catalogue().page(&data, &track.artist_id) else { return Vec::new() };
             let albums: Vec<crate::source::Card> = page.shelves.into_iter().find(|s| s.title == "Albums").map(|s| s.cards).unwrap_or_default();
-            return newest(&albums, &|id| tidal::page(&account, id).map(|p| p.tracks).unwrap_or_default());
+            return newest(&albums, &|id| tidal::catalogue().page(&data, id).map(|p| p.tracks).unwrap_or_default());
         }
         if !track.artist_id.starts_with("UC") {
             return Vec::new();
@@ -586,7 +586,9 @@ pub fn build(l: &Listener, kept: &Kept, ask: &dyn Ask) -> Kept {
                     None => release.found = day,
                 }
                 releases.push(release);
-                tracks.extend(songs);
+                // A TIDAL record is shown on TIDAL's own Home; its songs are never woven in
+                // among another service's, which is what the mix plays.
+                tracks.extend(songs.into_iter().filter(|t| !crate::source::tidal::is_tidal(t)));
             }
         }
         releases.sort_by_key(|r| (!r.followed, r.opened, std::cmp::Reverse(r.found)));
@@ -640,7 +642,9 @@ mod tests {
             (0..20).map(|n| song(a, n)).collect()
         }
         fn releases(&self, t: &Track) -> Vec<(Release, Vec<Track>)> {
-            vec![(Release { id: format!("r{}", t.artist), title: "Record".into(), artist: t.artist.clone(), ..Release::default() }, vec![Track { id: format!("new{}", t.artist), title: "Brand new".into(), ..t.clone() }])]
+            // A TIDAL artist's record is TIDAL's, and so are its songs.
+            let tidal = if t.artist_id.starts_with("tidal:") { "tidal:" } else { "" };
+            vec![(Release { id: format!("{tidal}r{}", t.artist), title: "Record".into(), artist: t.artist.clone(), ..Release::default() }, vec![Track { id: format!("{tidal}new{}", t.artist), title: "Brand new".into(), ..t.clone() }])]
         }
         fn online(&self) -> bool {
             true
@@ -803,6 +807,9 @@ mod tests {
         let rel = k.out.iter().find(|r| r.artist == "Nova").expect("a TIDAL artist you follow is in Just in");
         assert!(rel.followed, "a record by someone you follow is marked followed");
         assert!(!rel.opened && rel.found == k.day, "new until it is opened");
+        // Its songs are not woven in among other services' in the mix of what is new.
+        let out = k.mix("out").expect("a mix of what is new");
+        assert!(out.tracks.iter().all(|t| !crate::source::tidal::is_tidal(t)) && !out.tracks.is_empty());
     }
 
     #[test]

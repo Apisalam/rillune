@@ -53,7 +53,7 @@ impl Found {
                 let Ok(n) = part.parse::<f64>() else { return };
                 seconds = seconds * 60. + n;
             }
-            self.duration = seconds;
+            self.duration = crate::outside::seconds(seconds);
             if let Some(kbps) = rest.split("bitrate: ").nth(1).and_then(|r| r.split(' ').next()?.parse().ok()) {
                 self.bitrate = kbps;
             }
@@ -189,7 +189,7 @@ impl Pcm {
                 buffer: Vec::new(),
                 offset: 0,
                 rate,
-                duration: (duration > 0. && duration.is_finite()).then(|| Duration::from_secs_f64(duration)),
+                duration: Some(crate::outside::duration(duration)).filter(|d| !d.is_zero()),
                 clock,
                 silence: 0,
                 ended: false,
@@ -335,6 +335,30 @@ fn without_addresses(text: &str) -> String {
         .join(" ")
 }
 
+/// The next line of what a process says. Of a very long one only the beginning.
+pub(crate) fn next_line(from: &mut impl BufRead) -> Option<String> {
+    const LONGEST: usize = 16 * 1024;
+    let mut line = Vec::new();
+    loop {
+        let some = match from.fill_buf() {
+            Ok(some) => some,
+            Err(e) if e.kind() == std::io::ErrorKind::Interrupted => continue,
+            Err(_) => return None,
+        };
+        if some.is_empty() {
+            return (!line.is_empty()).then(|| String::from_utf8_lossy(&line).into_owned());
+        }
+        let end = some.iter().position(|b| *b == b'\n');
+        let part = &some[..end.unwrap_or(some.len())];
+        line.extend_from_slice(&part[..part.len().min(LONGEST.saturating_sub(line.len()))]);
+        let used = end.map_or(some.len(), |e| e + 1);
+        from.consume(used);
+        if end.is_some() {
+            return Some(String::from_utf8_lossy(&line).trim_end_matches('\r').to_owned());
+        }
+    }
+}
+
 /// One run of FFmpeg: how many frames it gave, and how it ended.
 enum End {
     Canceled,
@@ -368,7 +392,10 @@ fn once(
     let listener = std::thread::spawn(move || {
         let mut heard = Found::default();
         let mut said = String::new();
-        for line in BufReader::new(errors).lines().map_while(Result::ok) {
+        let mut errors = BufReader::new(errors);
+        // A song's tags are printed as they are, in whatever letters. Read to the end all the
+        // same: a process nobody listens to is stopped.
+        while let Some(line) = next_line(&mut errors) {
             if line.contains("[error]") || line.contains("[fatal]") {
                 if said.len() < 4096 {
                     let words = line.rsplit(']').next().unwrap_or_default().trim();
@@ -557,6 +584,27 @@ mod tests {
         sync::atomic::AtomicUsize,
         time::Instant,
     };
+
+    #[test]
+    fn what_a_process_says_is_read_to_its_end() {
+        let said = [b"one\r\n    title : Caf\xE9\n\n".to_vec(), vec![b'x'; 200_000], b"\nlast".to_vec()].concat();
+        let mut from = BufReader::new(&said[..]);
+        let lines: Vec<String> = std::iter::from_fn(|| next_line(&mut from)).collect();
+        assert_eq!(lines.len(), 5);
+        assert_eq!((lines[0].as_str(), lines[1].as_str(), lines[2].as_str(), lines[4].as_str()), ("one", "    title : Caf\u{FFFD}", "", "last"));
+        assert_eq!(lines[3].len(), 16 * 1024, "of a long one the beginning");
+    }
+
+    #[test]
+    fn what_ffmpeg_says_of_a_broken_file_is_no_more_than_that() {
+        let good = "  Duration: 00:03:20.10, start: 0.000000, bitrate: 910 kb/s\n  Stream #0:0: Audio: flac, 44100 Hz, stereo, s32 (24 bit), 128 kb/s\n";
+        crate::outside::broken::all("ffmpeg", 15_000, &[good.as_bytes()], |b| {
+            let mut found = Found::default();
+            String::from_utf8_lossy(b).lines().for_each(|l| found.read(l));
+            assert!(found.duration.is_finite() && found.duration >= 0.);
+            let _ = crate::outside::duration(found.duration);
+        });
+    }
 
     /// How the test server behaves.
     #[derive(Clone, Copy, PartialEq)]
@@ -878,10 +926,12 @@ mod tests {
         let server = serve(list, Way::Fine);
         let (mut pcm, _t) = Pcm::new(&ffmpeg, Input::Stream(stream(format!("{}/a.m3u8", server.base)), None), 0., 44_100, Clock::default()).unwrap();
         let start = Instant::now();
-        while pcm.next().is_some() && start.elapsed() < Duration::from_secs(30) {
+        // It is tried again a few times first: ten seconds on a computer with nothing else to do.
+        while pcm.next().is_some() {
+            assert!(start.elapsed() < Duration::from_secs(90), "still trying");
             std::thread::sleep(Duration::from_millis(1));
         }
-        assert!(!pcm.error().lock().unwrap().is_empty());
+        assert!(!pcm.error().lock().unwrap().is_empty(), "it ended without a word after {:?}", start.elapsed());
     }
 
     #[test]

@@ -27,7 +27,7 @@ use std::{
 
 pub(crate) const PAGES: [&str; 5] = ["Look", "Sound", "Music and services", "Shortcuts", "About"];
 
-const KEYS: [(&str, &str); 19] = [
+const KEYS: [(&str, &str); 24] = [
     ("Space", "Play or pause"),
     ("Ctrl + Right", "Next song"),
     ("Ctrl + Left", "Previous song"),
@@ -41,12 +41,17 @@ const KEYS: [(&str, &str); 19] = [
     ("F or Ctrl + L", "Full-screen lyrics"),
     ("L", "The panel at the right"),
     ("P", "Mini player"),
-    ("Ctrl + K", "Search"),
+    ("/ or Ctrl + K", "Search"),
+    ("Shift + F10", "A song's menu"),
     ("Ctrl + B", "Fold or open Your Library"),
     ("Alt + Left", "Go back"),
     ("Alt + Right", "Go forward"),
     ("Ctrl + ,", "Settings"),
     ("Escape", "Close what is in front"),
+    ("D", "Two decks"),
+    ("Q or E", "On the decks: left or right, play or pause"),
+    ("X", "On the decks: mix it for me"),
+    ("0", "On a knob or the fader: to the middle"),
 ];
 
 /// A key as it is called on this computer.
@@ -68,6 +73,13 @@ pub(crate) struct Panel {
     server_note: String,
     tidal_busy: bool,
     tidal_note: String,
+    /// Which TIDAL sign-in the window is waiting on. A sign-in started over answers for both,
+    /// so what an earlier wait brings back is dropped instead of undoing the new one.
+    tidal_try: u64,
+    /// What is the matter with the TIDAL sign-in, as it was last looked at.
+    tidal_trouble: Option<source::tidal::Trouble>,
+    /// Why the client ID typed last was not taken.
+    tidal_client_note: &'static str,
     pub update: Update,
     said: HashMap<&'static str, String>,
     waits: HashMap<&'static str, Arc<AtomicU64>>,
@@ -91,6 +103,9 @@ impl Default for Panel {
             server_note: String::new(),
             tidal_busy: false,
             tidal_note: String::new(),
+            tidal_try: 0,
+            tidal_trouble: None,
+            tidal_client_note: "",
             update: Update::default(),
             said: HashMap::new(),
             waits: HashMap::new(),
@@ -266,6 +281,7 @@ fn sound_page(app: &App) -> Groups {
             "From song to song",
             vec![
                 Pref { number: s.crossfade, low: 0., high: 12., value: shared(&if s.crossfade < 0.5 { "Off".to_owned() } else { format!("{:.0} s", s.crossfade) }), ..row("slider", "crossfade", "Crossfade", "Songs run into each other. Off, they follow without a gap.") },
+                switch("automix", "Automix", "Where two songs fit, the beat of one runs into the beat of the next. Records stay as they were made.", s.automix),
                 switch("normalize", "Even loudness", "Brings every song to a similar level.", s.normalize),
             ],
         ),
@@ -327,19 +343,6 @@ fn music_page(app: &App, more: bool) -> Groups {
         },
     });
     let tidal_in = source::tidal::signed_in();
-    let tidal_note = match () {
-        _ if p.tidal_busy => "Finish signing in on TIDAL's page in your browser.".to_owned(),
-        _ if !p.tidal_note.is_empty() => p.tidal_note.clone(),
-        _ if tidal_in => format!("Signed in. {}", source::tidal::ABOUT),
-        _ if source::tidal::client_id(&s.tidal_client).is_none() => "Needs a client ID from developer.tidal.com, under More.".to_owned(),
-        _ => "With your own TIDAL subscription, in its full quality.".to_owned(),
-    };
-    if source::tidal::OFFERED {
-        place.push(Pref {
-            on: p.tidal_busy,
-            ..button("tidal", "TIDAL", tidal_note, if p.tidal_busy { "Waiting" } else if tidal_in { "Sign out" } else { "Sign in" }, false)
-        });
-    }
     let attached = plugin::manager().sources();
     let mut sources: Vec<(&str, &str)> = vec![(provider::MUSIC, provider::MUSIC)];
     if source::subsonic::signed_in() {
@@ -366,6 +369,9 @@ fn music_page(app: &App, more: bool) -> Groups {
     // Whoever sets how good the sound that comes in is, looks for how it goes out there too.
     place.extend(exclusive(app));
     let mut out = vec![group("Where your music is", place)];
+    if source::tidal::OFFERED {
+        out.push(group("TIDAL", tidal_rows(app)));
+    }
     let rows: Vec<Pref> = attached
         .iter()
         .filter(|i| i.id != "local")
@@ -438,13 +444,91 @@ fn music_page(app: &App, more: bool) -> Groups {
                 field("lastfm_key", "Last.fm API key", "From last.fm/api/account/create.", "API key", &s.lastfm_key, false),
                 field("lastfm_secret", "Last.fm shared secret", "", "Shared secret", &s.lastfm_secret, true),
                 switch("lastfm_scrobble", "Scrobble to Last.fm", "", s.lastfm_scrobble),
-            ]
-            .into_iter()
-            .chain(source::tidal::OFFERED.then(|| field("tidal_client", "TIDAL client ID", "Only for a build of your own: from developer.tidal.com. There is no secret.", "Client ID", &s.tidal_client, false)))
-            .collect(),
+            ],
         ));
     }
     out
+}
+
+/// How it stands with TIDAL, in a line: signed in or not, and what is the matter.
+fn tidal_stands(app: &App) -> String {
+    use source::tidal::Trouble;
+    let (p, trouble) = (&app.prefs, source::tidal::trouble());
+    if p.tidal_busy {
+        // The countdown, and the way out of a page that cannot be found, are said while the
+        // browser works. What the listener pasted and TIDAL refused goes in front of that,
+        // so they see both what went wrong and what to do next.
+        let waiting = match source::tidal::sign_in_waited() {
+            Some(waited) => format!(
+                "Waiting for TIDAL, {} left. Its page very often ends on one that cannot be found, which is nothing wrong: copy the whole address from the browser's bar and paste it in the box.",
+                time_left(waited)
+            ),
+            None => "Waiting for TIDAL's page in your browser.".to_owned(),
+        };
+        return if p.tidal_note.is_empty() { waiting } else { format!("{} {}", p.tidal_note, waiting) };
+    }
+    if source::tidal::signed_in() {
+        return match trouble {
+            Some(Trouble::NotRenewed(why)) => format!("Signed in, but the sign-in could not be renewed just now. {why}"),
+            _ => format!("Signed in. {}", source::tidal::ABOUT),
+        };
+    }
+    match () {
+        _ if !p.tidal_note.is_empty() => p.tidal_note.clone(),
+        _ if trouble == Some(Trouble::Ended) => "Not signed in: TIDAL ended your sign-in. Sign in again to go on.".to_owned(),
+        _ if source::tidal::client_id(&app.settings.tidal_client).is_none() => "Not signed in. Rillune needs a client ID first, below.".to_owned(),
+        _ => "Not signed in. You sign in on TIDAL's own page, and Rillune never sees your password.".to_owned(),
+    }
+}
+
+/// TIDAL: signing in and how it stands, the client ID, and which one is in use.
+fn tidal_rows(app: &App) -> Vec<Pref> {
+    use source::tidal::{self, Origin};
+    let (p, s) = (&app.prefs, &app.settings);
+    let signed_in = tidal::signed_in();
+    // Something kept from before IDs were checked is not used, and is said to be wrong.
+    let wrong = match p.tidal_client_note {
+        // Said only where there is that button.
+        tidal::EMPTY if !s.tidal_client.is_empty() => "Type a client ID, or press Restore default.",
+        "" if !s.tidal_client.is_empty() => tidal::checked(&s.tidal_client).err().unwrap_or_default(),
+        said => said,
+    };
+    vec![
+        Pref {
+            // The window sends these back untouched: `value` is what the main button means,
+            // `action` is what it says, `action2` what the box's button says.
+            on: p.tidal_busy,
+            value: shared(if p.tidal_busy { "again" } else if signed_in { "out" } else { "in" }),
+            action: shared(if p.tidal_busy { "Start again" } else if signed_in { "Sign out" } else { "Sign in" }),
+            action2: shared("Finish signing in"),
+            placeholder: shared("Paste the address from the browser"),
+            primary: !p.tidal_busy && !signed_in,
+            ..row("tidal", "tidal", "Connection", tidal_stands(app))
+        },
+        Pref {
+            on: !wrong.is_empty(),
+            value: shared(&s.tidal_client),
+            action: shared("Save"),
+            action2: shared(if s.tidal_client.is_empty() { "" } else { "Restore default" }),
+            placeholder: shared("Client ID"),
+            ..row(
+                "client",
+                "tidal_client",
+                "Client ID",
+                if wrong.is_empty() { "Your own, from developer.tidal.com. It is not a secret, and Rillune asks for none. Another one signs you out of TIDAL." } else { wrong },
+            )
+        },
+        row(
+            "said",
+            "tidal_active",
+            "Client ID in use",
+            match tidal::active_client(&s.tidal_client) {
+                Some(a) if a.origin == Origin::Configured => format!("{} · set by you, above", a.id),
+                Some(a) => format!("{} · the default of this build", a.id),
+                None => "None yet. This build has no client ID of its own: set yours above.".to_owned(),
+            },
+        ),
+    ]
 }
 
 fn keys_page(app: &App) -> Groups {
@@ -480,7 +564,11 @@ fn about_page(app: &App) -> Groups {
                 Pref { action: shared(action), primary: action == "Update", ..row("button", "update", "Updates", note) },
                 button("welcome", "The first screens", "Look, feel, music and the artists your mixes begin with.", "Show them", false),
                 switch("auto_update", "Update by itself", "", s.auto_update),
-                switch("keep_in_tray", "Keep playing in the tray", "Closing the window leaves Rillune in the tray. Off, closing ends it.", s.keep_in_tray),
+                if crate::frame::DOCK {
+                    switch("keep_in_tray", "Keep playing in the Dock", "Closing the window hides Rillune, and its icon in the Dock brings it back. Off, closing ends it.", s.keep_in_tray)
+                } else {
+                    switch("keep_in_tray", "Keep playing in the tray", "Closing the window leaves Rillune in the tray. Off, closing ends it.", s.keep_in_tray)
+                },
                 row(
                     "note",
                     "",
@@ -540,7 +628,10 @@ fn tools_note(app: &App) -> String {
 
 fn page(app: &App, tab: usize, more: bool) -> Groups {
     match tab {
-        0 => look_page(&app.settings, &app.slim, more),
+        0 => match crate::columns::mode(app) {
+            Some(mode) => look_page(&Settings { color_mode: mode.into(), ..app.settings.clone() }, &app.slim, more),
+            None => look_page(&app.settings, &app.slim, more),
+        },
         1 => sound_page(app),
         2 => music_page(app, more),
         3 => keys_page(app),
@@ -668,8 +759,9 @@ pub(crate) fn basics(ui: &AppWindow, app: &App) {
     g.set_version(shared(env!("CARGO_PKG_VERSION")));
     g.set_quiet(crate::outside::quiet());
     g.set_panel(app.slim.panel);
-    g.set_color_mode(shared(match s.color_mode.as_str() {
-        "Light" | "System" => s.color_mode.as_str(),
+    // Columns has a mode of its own.
+    g.set_color_mode(shared(match crate::columns::mode(app).unwrap_or(&s.color_mode) {
+        mode @ ("Light" | "System") => mode,
         _ => "Dark",
     }));
     g.set_accent(shared(&look::accent_key(theme::accent(&s.accent))));
@@ -696,13 +788,13 @@ pub(crate) fn sources(ui: &AppWindow, app: &App) {
         .map(|&name| crate::SourceRow {
             name: name.into(),
             note: match name {
-                n if n == tidal => "Your TIDAL, with your plan",
+                n if n == tidal => "What there is on TIDAL, and yours",
                 n if n == source::soundcloud::SOURCE => "What artists put up themselves",
                 _ => "Every song there is",
             }
             .into(),
             chip: match name {
-                n if n == tidal && source::tidal::previews_only() => "Previews for now",
+                n if n == tidal && source::tidal::plays_previews() => "30-second previews",
                 n if n == tidal => "Lossless · HiRes",
                 n if n == source::soundcloud::SOURCE => "MP3 · AAC",
                 _ => "Opus · AAC",
@@ -758,10 +850,10 @@ pub(crate) fn sources(ui: &AppWindow, app: &App) {
     picker.set_step(step as i32);
     picker.set_now(shared(&now));
     picker.set_detail(shared(&detail));
-    let previews = searched == tidal && source::tidal::previews_only();
+    let previews = searched == tidal && source::tidal::plays_previews();
     picker.set_badge(shared(if previews { "Preview" } else { named(chosen).2 }));
     picker.set_about(shared(match () {
-        _ if previews => "TIDAL gives Rillune's app 30-second previews for now, whatever your plan. Whole songs play here, and can be kept, as soon as TIDAL opens them to Rillune. A preview is never kept.",
+        _ if previews => "Rillune plays TIDAL's 30-second previews, whatever your plan. Whole songs need TIDAL's authorization, which Rillune does not have: open them in TIDAL. A preview is never kept.",
         _ if searched == tidal => source::tidal::ABOUT,
         _ => "",
     }));
@@ -770,7 +862,7 @@ pub(crate) fn sources(ui: &AppWindow, app: &App) {
 /// What a step of sound quality plays, said in one line under the steps.
 fn detail(service: &str, name: &str, note: &str) -> String {
     match (service, name) {
-        (s, "Max") if s == source::tidal::SOURCE => "Max: up to FLAC 24-bit/192 kHz, as far as your plan goes.".to_owned(),
+        (s, "Max") if s == source::tidal::SOURCE => "Max: up to FLAC 24-bit/192 kHz, as TIDAL has it.".to_owned(),
         (s, _) if s == source::tidal::SOURCE => format!("{name}: {note}."),
         (s, "Low") if s == source::soundcloud::SOURCE => "Low: the smallest stream SoundCloud sends, for little data.".to_owned(),
         (s, _) if s == source::soundcloud::SOURCE => "Best: the best stream SoundCloud sends for each song.".to_owned(),
@@ -784,6 +876,8 @@ pub(crate) fn open(ui: &AppWindow, app: &mut App, shown: bool) {
     app.prefs.shown = shown;
     app.prefs.filter.clear();
     app.prefs.devices_open = false;
+    app.prefs.tidal_client_note = "";
+    ui.global::<Prefs>().set_tidal_client(shared(&app.settings.tidal_client));
     ui.global::<Prefs>().set_filter(SharedString::default());
     ui.global::<Nav>().set_settings_shown(shown);
     fill(ui, app);
@@ -829,6 +923,7 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
         // ---- Look
         "color_mode" => {
             s.color_mode = value.into();
+            crate::columns::recolour(&app.store, &mut app.columns, value, app.system_dark);
             restyle = true;
         }
         "accent" => {
@@ -895,12 +990,14 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
         "theme" => {
             if let Some(t) = value.parse::<usize>().ok().and_then(|i| built_in_themes().into_iter().nth(i)) {
                 t.apply(s);
+                crate::columns::recolour(&app.store, &mut app.columns, &s.color_mode, app.system_dark);
                 restyle = true;
             }
         }
         "own_theme" => {
             if let Some(t) = value.parse::<usize>().ok().and_then(|i| s.saved_themes.get(i).cloned()) {
                 t.apply(s);
+                crate::columns::recolour(&app.store, &mut app.columns, &s.color_mode, app.system_dark);
                 restyle = true;
             }
         }
@@ -921,6 +1018,7 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
         "design" => {
             match value {
                 "Performance" => return,
+                "Rillune" | "Columns" => return crate::columns::turn(ui, app, value == "Columns"),
                 _ if crate::outside::quiet() => return,
                 "Amp" => app.open_classic = true,
                 _ => app.open_full = true,
@@ -987,6 +1085,10 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
             engine = true;
         }
         "autoplay" => s.autoplay = on,
+        "automix" => {
+            s.automix = on;
+            engine = true;
+        }
         "normalize" => {
             s.normalize = on;
             engine = true;
@@ -1072,10 +1174,19 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
         }
         "lastfm_connect" => desk::lastfm_press(app),
         "tidal" => {
-            tidal(ui, app);
+            tidal(ui, app, if value.is_empty() { "in" } else { value });
             return;
         }
-        "tidal_client" => s.tidal_client = value.trim().into(),
+        // Something else is being typed: what was wrong with the last one is not wrong with this.
+        "tidal_client_typed" => {
+            app.prefs.tidal_client_note = "";
+            fill(ui, app);
+            return;
+        }
+        "tidal_client" | "tidal_client_default" => {
+            tidal_client(ui, app, (key == "tidal_client").then_some(value));
+            return;
+        }
         "lastfm_scrobble" => s.lastfm_scrobble = on,
         "lastfm_key" | "lastfm_secret" => {
             *(if key == "lastfm_key" { &mut s.lastfm_key } else { &mut s.lastfm_secret }) = value.trim().into();
@@ -1160,41 +1271,195 @@ pub(crate) fn server(ui: &AppWindow, app: &mut App, url: &str, user: &str, passw
     fill(ui, app);
 }
 
-/// Signing in to TIDAL on its own page, or out of it.
-fn tidal(ui: &AppWindow, app: &mut App) {
-    if app.prefs.tidal_busy {
+/// What is left of a sign-in that waits, as `9:41`.
+fn time_left(waited: std::time::Duration) -> String {
+    let left = source::tidal::WAIT.saturating_sub(waited).as_secs();
+    format!("{}:{:02}", left / 60, left % 60)
+}
+
+/// The client ID typed in its box, or the build's own again (None). A wrong one is said under
+/// its name and changes nothing; another one than was in use signs out of TIDAL, whose tokens
+/// belong to the ID they were given to, and asks for a new sign-in.
+fn tidal_client(ui: &AppWindow, app: &mut App, typed: Option<&str>) {
+    let data = rillune_core::store::data_dir();
+    let was_in = source::tidal::signed_in();
+    let changed = match typed {
+        Some(typed) => match source::tidal::configure(&data, &mut app.settings, typed) {
+            Ok(changed) => changed,
+            Err(why) => {
+                app.prefs.tidal_client_note = why;
+                fill(ui, app);
+                return;
+            }
+        },
+        None => source::tidal::restore_default(&data, &mut app.settings),
+    };
+    app.prefs.tidal_client_note = "";
+    if changed {
+        // Whatever sign-in was waiting is of the old ID.
+        app.prefs.tidal_try += 1;
+        app.prefs.tidal_busy = false;
+        app.prefs.tidal_note.clear();
+        ui.global::<Prefs>().set_tidal_paste(shared(""));
+        tidal_left(ui, app);
+    }
+    app.save();
+    ui.global::<Prefs>().set_tidal_client(shared(&app.settings.tidal_client));
+    let done = if typed.is_some() { "Client ID saved." } else { "Back to the default client ID." };
+    match () {
+        _ if source::tidal::client_id(&app.settings.tidal_client).is_none() => say(ui, "Client ID removed. This build has none of its own."),
+        _ if changed && was_in => say(ui, format!("{done} Sign in to TIDAL again.")),
+        _ => say(ui, done),
+    }
+    fill(ui, app);
+}
+
+/// Nobody is signed in to TIDAL any more: the search goes back to YouTube Music, with what was
+/// typed, TIDAL leaves the picker beside it, and Home shows nothing of theirs.
+fn tidal_left(ui: &AppWindow, app: &mut App) {
+    if app.settings.music_source == source::tidal::SOURCE {
+        app.settings.music_source = provider::MUSIC.into();
+        app.save();
+        crate::searched_anew(ui, app);
+    } else {
+        sources(ui, app);
+    }
+    app.home.tidal_changed();
+}
+
+/// TIDAL: signing in on TIDAL's own page, signing out, or going on with what the listener
+/// carried back from the browser.
+///
+/// The browser answers to Rillune by itself when TIDAL can reach it, which is the usual case.
+/// Very often it cannot: TIDAL sends the browser to an address with no page behind it, and the
+/// listener stands in front of a page that cannot be found with the answer still sitting in the
+/// address bar. That is why the row keeps a box for the address and waits long enough for the
+/// sign-in to be finished by hand — see `tidal_paste`, and the note the row says while waiting.
+pub(crate) fn tidal(ui: &AppWindow, app: &mut App, what: &str) {
+    let data = rillune_core::store::data_dir();
+    if what == "open" {
+        // The browser did not come, or came and the listener wants another look at the page.
+        if let Some(page) = source::tidal::sign_in_page() {
+            crate::outside::open(&page);
+            say(ui, "TIDAL's page opened again.");
+        }
         return;
     }
-    app.prefs.tidal_note.clear();
-    let data = rillune_core::store::data_dir();
-    if source::tidal::signed_in() {
+    if what == "out" {
         source::tidal::Account::forget(&data);
-        if app.settings.music_source == source::tidal::SOURCE {
-            app.settings.music_source = rillune_core::provider::MUSIC.into();
-            app.save();
-        }
+        app.prefs.tidal_note.clear();
+        tidal_left(ui, app);
         say(ui, "Signed out of TIDAL.");
         fill(ui, app);
         return;
     }
     let Some(client) = source::tidal::client_id(&app.settings.tidal_client) else {
-        app.prefs.tidal_note = "This build has no TIDAL client ID. Put yours under More, Accounts.".into();
+        app.prefs.tidal_note = source::tidal::MISSING.into();
         fill(ui, app);
         return;
     };
+    if app.prefs.tidal_busy {
+        // Started over. TIDAL gives one code per sign-in and it is spent once used or a few
+        // minutes gone by, so a fresh sign-in is the only way to a fresh code.
+        source::tidal::cancel_sign_in();
+    }
+    app.prefs.tidal_try += 1;
+    let attempt = app.prefs.tidal_try;
     app.prefs.tidal_busy = true;
+    app.prefs.tidal_note.clear();
+    ui.global::<Prefs>().set_tidal_paste(shared(""));
+    // The browser is opened here, on the window's own thread, rather than on the thread that
+    // waits: the row can then offer the page again the moment it says it is waiting.
+    source::tidal::begin_sign_in(&client, source::tidal::DESKTOP_REDIRECT, |url| crate::outside::open(url));
     app.prefs.away(move || {
-        let answer = source::tidal::sign_in_here(&client, &data, |url| crate::outside::open(url)).map_err(|e| e.to_string());
+        let answer = source::tidal::wait_for_sign_in(&data).map_err(|e| e.to_string());
         Box::new(move |ui, app| {
+            if app.prefs.tidal_try != attempt {
+                // A sign-in started over, or one finished from the box, answers for this too.
+                return;
+            }
             app.prefs.tidal_busy = false;
+            ui.global::<Prefs>().set_tidal_paste(shared(""));
             match answer {
-                Ok(_) => say(ui, "Signed in to TIDAL."),
+                Ok(_) => {
+                    // What went wrong on the way, with an address that was pasted, is over.
+                    app.prefs.tidal_note.clear();
+                    app.home.tidal_changed();
+                    say(ui, "Signed in to TIDAL.");
+                }
                 Err(e) => app.prefs.tidal_note = e,
             }
             fill(ui, app);
         })
     });
     fill(ui, app);
+}
+
+/// TIDAL signed the listener out by itself (the sign-in was taken back, or a renewal refused):
+/// the search goes back to YouTube Music, whichever service it was on it is said, and the row
+/// in Settings says why. A sign-in that only could not be renewed just now is said there too.
+pub(crate) fn tidal_gone(ui: &AppWindow, app: &mut App) {
+    let trouble = source::tidal::trouble();
+    let new = trouble != app.prefs.tidal_trouble;
+    if new {
+        app.prefs.tidal_trouble = trouble;
+    }
+    if app.prefs.tidal_busy || source::tidal::signed_in() {
+        if new {
+            fill(ui, app);
+        }
+        return;
+    }
+    let ended = new && app.prefs.tidal_trouble == Some(source::tidal::Trouble::Ended);
+    if !ended && app.settings.music_source != source::tidal::SOURCE {
+        return;
+    }
+    if ended {
+        // Nothing said before is in front of why.
+        app.prefs.tidal_note.clear();
+    }
+    tidal_left(ui, app);
+    if source::tidal::OFFERED {
+        say(ui, "TIDAL signed you out. Sign in again under Settings, Music and services.");
+    }
+    fill(ui, app);
+}
+
+/// The address the listener copied out of the browser's bar, which finishes the sign-in waiting
+/// for it. Exchanged away from the window, because it is TIDAL answering and not the browser.
+pub(crate) fn tidal_paste(ui: &AppWindow, app: &mut App, link: &str) {
+    if !app.prefs.tidal_busy {
+        app.prefs.tidal_note = "No sign-in is waiting. Press Sign in, sign in on TIDAL's page, and paste the address afterwards.".into();
+        fill(ui, app);
+        return;
+    }
+    let data = rillune_core::store::data_dir();
+    let link = link.trim().to_owned();
+    let attempt = app.prefs.tidal_try;
+    app.prefs.away(move || {
+        let answer = source::tidal::paste_sign_in(&data, &link).map_err(|e| e.to_string());
+        Box::new(move |ui, app| {
+            if app.prefs.tidal_try != attempt {
+                return;
+            }
+            match answer {
+                Ok(_) => {
+                    // Emptying the box and moving on from this sign-in: the browser's own page
+                    // may still be on its way, and it would say the same thing twice.
+                    app.prefs.tidal_try += 1;
+                    app.prefs.tidal_busy = false;
+                    app.prefs.tidal_note.clear();
+                    ui.global::<Prefs>().set_tidal_paste(shared(""));
+                    app.home.tidal_changed();
+                    say(ui, "Signed in to TIDAL.");
+                }
+                // Refused: the box keeps what was pasted, and the wait goes on, so a listener
+                // can look at the address and try it again.
+                Err(e) => app.prefs.tidal_note = e,
+            }
+            fill(ui, app);
+        })
+    });
 }
 
 /// A file or a folder, asked for away from the window.

@@ -7,7 +7,7 @@
 //! first. A file that is missing or does not decode is remembered as missing, so a
 //! list scrolled past it does not ask the disk again.
 
-use slint::{Image, Rgba8Pixel, SharedPixelBuffer};
+use slint::{Image, Rgb8Pixel, Rgba8Pixel, SharedPixelBuffer};
 use std::{
     collections::HashMap,
     path::{Path, PathBuf},
@@ -64,18 +64,81 @@ impl Default for Covers {
 }
 
 /// A square of `size` pixels from the middle of a cover. The library keeps a 192 pixel
-/// copy next to every cover; it is read instead whenever it is big enough.
-pub fn decode(path: &Path, size: u32) -> Option<Image> {
+/// copy next to every cover; it is read instead whenever it is big enough — that is, for
+/// any square up to 192 pixels, cards included, which at the ordinary scale is most of the
+/// covers a page decodes. Reading the 640 pixel original for a 192 pixel card was the bulk
+/// of a page change's work, and gained nothing the eye could see.
+/// The second number is the bytes it takes: three for each pixel, or four if any of it can be
+/// seen through, which photographs never are.
+pub fn decode(path: &Path, size: u32) -> Option<(Image, usize)> {
     let small = rillune_core::library::small_cover(path);
-    let file = if size <= 128 && small.is_file() { small } else { path.to_path_buf() };
+    let file = if size <= rillune_core::theme::COVER_SMALL && small.is_file() { small } else { path.to_path_buf() };
     let img = image::open(&file).ok()?;
     let side = img.width().min(img.height()).max(1);
     let img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
     // Halving first costs little and leaves the filter few pixels to weigh.
     let img = if side > size * 3 { img.thumbnail_exact(size * 2, size * 2) } else { img };
-    // into_rgba8 takes over pixels that are already RGBA instead of copying them once more.
-    let rgba = img.resize_exact(size, size, image::imageops::FilterType::CatmullRom).into_rgba8();
-    Some(Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), size, size)))
+    let img = img.resize_exact(size, size, image::imageops::FilterType::CatmullRom);
+    // The conversions take over pixels that are already of that kind instead of copying them.
+    if img.color().has_alpha() {
+        let rgba = img.into_rgba8();
+        if rgba.pixels().any(|p| p.0[3] < 255) {
+            let image = Image::from_rgba8(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(rgba.as_raw(), size, size));
+            return Some((image, rgba.as_raw().len()));
+        }
+        let rgb = image::DynamicImage::from(rgba).into_rgb8();
+        return Some((Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(rgb.as_raw(), size, size)), rgb.as_raw().len()));
+    }
+    let rgb = img.into_rgb8();
+    Some((Image::from_rgb8(SharedPixelBuffer::<Rgb8Pixel>::clone_from_slice(rgb.as_raw(), size, size)), rgb.as_raw().len()))
+}
+
+/// The first three covers of a set, one leaning over the other, as its board has them: 134 by
+/// 112. The window's own drawing cannot turn a picture, so it is made here once.
+pub fn fan(paths: &[PathBuf], scale: f32) -> Option<Image> {
+    // Its side, where its corner is, and how far it leans.
+    const PLACES: [(f32, f32, f32, f32); 3] = [(88., 0., 10., -7.), (92., 22., 6., -1.), (92., 42., 4., 5.)];
+    let (w, h) = ((134. * scale).round() as u32, (112. * scale).round() as u32);
+    let mut out = image::RgbaImage::new(w, h);
+    for (path, (side, left, top, lean)) in paths.iter().zip(PLACES) {
+        let small = rillune_core::library::small_cover(path);
+        let img = image::open(if small.is_file() { &small } else { path }).ok()?;
+        let cut = img.width().min(img.height()).max(1);
+        let px = (side * scale).round() as u32;
+        let img = img.crop_imm((img.width() - cut) / 2, (img.height() - cut) / 2, cut, cut).resize_exact(px, px, image::imageops::FilterType::CatmullRom).to_rgba8();
+        let (sin, cos) = lean.to_radians().sin_cos();
+        let half = px as f32 / 2.;
+        let (cx, cy, round) = ((left + side / 2.) * scale, (top + side / 2.) * scale, 10. * scale);
+        for (x, y, to) in out.enumerate_pixels_mut() {
+            let (dx, dy) = (x as f32 + 0.5 - cx, y as f32 + 0.5 - cy);
+            // Where this place is on the cover, from its middle.
+            let (u, v) = (dx * cos + dy * sin, dy * cos - dx * sin);
+            let (a, b) = (u.abs() - half + round, v.abs() - half + round);
+            let off = a.max(0.).hypot(b.max(0.)) + a.max(b).min(0.) - round;
+            let there = (0.5 - off).clamp(0., 1.);
+            if there > 0. {
+                let from = at(&img, u + half - 0.5, v + half - 0.5);
+                for c in 0..3 {
+                    // As much of the colour as is there, which is how the picture is handed over.
+                    to.0[c] = (from[c] * there + f32::from(to.0[c]) * (1. - there)).round() as u8;
+                }
+                to.0[3] = (255. * there + f32::from(to.0[3]) * (1. - there)).round() as u8;
+            }
+        }
+    }
+    Some(Image::from_rgba8_premultiplied(SharedPixelBuffer::<Rgba8Pixel>::clone_from_slice(out.as_raw(), w, h)))
+}
+/// The colour between four pixels.
+fn at(img: &image::RgbaImage, x: f32, y: f32) -> [f32; 3] {
+    let last = img.width() as f32 - 1.;
+    let (x, y) = (x.clamp(0., last), y.clamp(0., last));
+    let (l, t) = (x as u32, y as u32);
+    let (r, b) = ((l + 1).min(last as u32), (t + 1).min(last as u32));
+    let (fx, fy) = (x.fract(), y.fract());
+    std::array::from_fn(|c| {
+        let p = |x, y| f32::from(img.get_pixel(x, y).0[c]);
+        (p(l, t) * (1. - fx) + p(r, t) * fx) * (1. - fy) + (p(l, b) * (1. - fx) + p(r, b) * fx) * fy
+    })
 }
 
 impl Covers {
@@ -103,8 +166,7 @@ impl Covers {
             entry.used = self.tick;
             return entry.image.clone();
         }
-        let image = decode(&key.0, key.1);
-        let bytes = if image.is_some() { (key.1 * key.1 * 4) as usize } else { 0 };
+        let (image, bytes) = decode(&key.0, key.1).map_or((None, 0), |(image, bytes)| (Some(image), bytes));
         let budget = (BUDGET as f32 * self.scale * self.scale) as usize;
         while self.held + bytes > budget
             && let Some(oldest) = self.map.iter().filter(|(_, e)| e.bytes > 0).min_by_key(|(_, e)| e.used).map(|(k, _)| k.clone())
@@ -195,12 +257,29 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
+    /// Nothing can be seen through a photograph: a byte less for each pixel, held and painted.
+    /// A picture that can be seen through keeps what it is.
+    #[test]
+    fn only_a_cover_that_can_be_seen_through_keeps_how_much() {
+        let dir = std::env::temp_dir().join(format!("rillune-slim-through-{}", std::process::id()));
+        let solid = write_cover(&dir, "solid.png", 80, 80);
+        let (image, bytes) = decode(&solid, ROW).unwrap();
+        assert_eq!(bytes, (ROW * ROW * 3) as usize);
+        assert!(image.to_rgb8().is_some_and(|p| p.as_slice().iter().all(|p| (p.r, p.g, p.b) == (200, 40, 90))));
+        let glass = dir.join("glass.png");
+        image::RgbaImage::from_pixel(80, 80, image::Rgba([200, 40, 90, 100])).save(&glass).unwrap();
+        let (image, bytes) = decode(&glass, ROW).unwrap();
+        assert_eq!(bytes, (ROW * ROW * 4) as usize);
+        assert!(image.to_rgba8().is_some_and(|p| p.as_slice().iter().all(|p| p.a == 100)));
+        std::fs::remove_dir_all(&dir).ok();
+    }
+
     #[test]
     fn the_cache_keeps_its_budget_and_remembers_missing_files() {
         let dir = std::env::temp_dir().join(format!("rillune-slim-lru-{}", std::process::id()));
         let mut covers = Covers::default();
         const FULL: u32 = 380;
-        let fits = BUDGET / (FULL * FULL * 4) as usize;
+        let fits = BUDGET / (FULL * FULL * 3) as usize;
         let paths: Vec<PathBuf> = (0..fits + 2).map(|i| write_cover(&dir, &format!("{i}.png"), 64, 64)).collect();
         for p in &paths {
             assert!(covers.get(Some(p), FULL).is_some());
@@ -209,7 +288,7 @@ mod tests {
         assert!(covers.held <= BUDGET && !covers.map.contains_key(&(paths[0].clone(), FULL)));
         covers.arrived(&paths[fits]);
         assert_eq!(covers.map.len(), fits - 1);
-        assert_eq!(covers.held, (fits - 1) * (FULL * FULL * 4) as usize);
+        assert_eq!(covers.held, (fits - 1) * (FULL * FULL * 3) as usize);
         let missing = dir.join("nope.png");
         assert!(covers.get(Some(&missing), ROW).is_none());
         assert!(covers.map.contains_key(&(missing, ROW)), "a missing cover is remembered");

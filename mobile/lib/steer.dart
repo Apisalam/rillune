@@ -38,6 +38,7 @@ Future<void> steerTo(BuildContext context, Map computer) async {
 Future<bool?> _codeSheet(BuildContext context, String name) {
   final field = TextEditingController();
   var note = 'Rillune on $name shows six digits now.';
+  // The box for the code goes when its sheet does, and is not left behind.
   return sheet<bool>(
     context,
     title: 'Pair with $name',
@@ -64,7 +65,7 @@ Future<bool?> _codeSheet(BuildContext context, String name) {
         ]),
       );
     }),
-  );
+  ).whenComplete(field.dispose);
 }
 
 /// A computer typed in by its address, for a phone that cannot hear the network (an iPhone).
@@ -137,19 +138,19 @@ class SteerScreen extends StatefulWidget {
 
 class _SteerState extends State<SteerScreen> {
   Map now = const {};
-  Timer? every;
+  Beat? every;
   double? dragging;
 
   @override
   void initState() {
     super.initState();
     read();
-    every = Timer.periodic(const Duration(milliseconds: 500), (_) => read());
+    every = Beat(const Duration(milliseconds: 500), read);
   }
 
   @override
   void dispose() {
-    every?.cancel();
+    every?.end();
     super.dispose();
   }
 
@@ -180,7 +181,7 @@ class _SteerState extends State<SteerScreen> {
   Widget build(BuildContext context) {
     final t = context.tone;
     final size = MediaQuery.sizeOf(context);
-    final art = math(size.width - 64, 320);
+    final art = math(math(size.width - 64, 320), size.height * .5);
     final duration = (now['duration'] as num? ?? 0).toDouble(), position = (now['position'] as num? ?? 0).toDouble();
     final playing = now['playing'] == true, name = '${steering.value?['name'] ?? now['host'] ?? 'the computer'}';
     final next = tracksOf(now['next']);
@@ -190,7 +191,7 @@ class _SteerState extends State<SteerScreen> {
         child: ListView(padding: const EdgeInsets.fromLTRB(22, 8, 22, 24), children: [
           Row(children: [
             Tap('chevron-down', 'Close', () => Navigator.pop(context), size: 26),
-            Expanded(child: Row(mainAxisAlignment: MainAxisAlignment.center, spacing: 8, children: [Glyph('computer', size: 16, color: t.lit), Flexible(child: Text('Playing on $name', maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontSize: 14)))])),
+            Expanded(child: Row(mainAxisAlignment: MainAxisAlignment.center, spacing: 8, children: [Glyph('computer', size: 16, color: t.lit), Flexible(child: Text('Playing on $name', maxLines: 2, textAlign: TextAlign.center, textWidthBasis: TextWidthBasis.longestLine, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontSize: 14)))])),
             const SizedBox(width: 46),
           ]),
           const SizedBox(height: 14),

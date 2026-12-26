@@ -7,7 +7,8 @@ Inside the program it wears the listener's accent; these are the violet ones.
 
 Everything downstream is generated from here so the pictures cannot drift from each
 other: assets/rillune.svg for Linux and the web, assets/hicolor/<size>/apps/rillune.png
-for the icon theme, and assets/rillune.ico for the Windows executable and installer.
+for the icon theme, assets/rillune.ico for the Windows executable and installer, and
+assets/mac/rillune.png, from which the Mac's package makes its icon.
 """
 
 import os
@@ -196,6 +197,16 @@ def write_phone():
         render(size).save(os.path.join(res, f"mipmap-{name}", "ic_launcher.png"), optimize=True)
 
 
+def write_mac():
+    """What a Mac's Dock, Finder and previews show on a sharp screen: up to 1024 pixels."""
+    folder = os.path.join(ASSETS, "mac")
+    os.makedirs(folder, exist_ok=True)
+    # Drawn twice as large first, so that its edges are smooth.
+    big = tile(MASTER * 2, TILE_TOP, TILE_BOTTOM)
+    big.alpha_composite(mark(MASTER * 2))
+    big.resize((MASTER, MASTER), Image.LANCZOS).save(os.path.join(folder, "rillune.png"), optimize=True)
+
+
 def main():
     images = {size: render(size) for size in SIZES}
     write_svg(os.path.join(ASSETS, "rillune.svg"))
@@ -208,6 +219,7 @@ def main():
     write_svg(os.path.join(scalable, "rillune.svg"))
     write_ico(images, os.path.join(ASSETS, "rillune.ico"))
     write_phone()
+    write_mac()
     print("sizes:", ", ".join(str(size) for size in SIZES))
 
 

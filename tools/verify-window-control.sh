@@ -9,9 +9,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-export WINIT_UNIX_BACKEND=wayland
+. tools/linux-screen.sh
 build=${BUILD:-debug}
 binary="$CARGO_TARGET_DIR/$build/rillune"
 [ -x "$binary" ] || { echo "missing $binary; build it first"; exit 1; }
@@ -21,7 +19,7 @@ data=$(mktemp -d)
 probe() {
   local label=$1 start=$2 asked=$3
   env RILLUNE_OFFLINE=1 RILLUNE_DATA_DIR="$data" RILLUNE_WINDOW="$start" RILLUNE_RESIZE="$asked" \
-    RILLUNE_BOUNDS="$data/$label.json" timeout 6 "$binary" >"$data/$label.log" 2>&1
+    RILLUNE_BOUNDS="$data/$label.json" timeout 6 "$binary" --full >"$data/$label.log" 2>&1
   printf '%-20s %s -> %s exit=%s log=%s\n' "$label" "$start" "$asked" "$?" "$(wc -c <"$data/$label.log")"
 }
 probe bigger 1000x700 1200x820

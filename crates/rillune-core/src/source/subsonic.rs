@@ -7,7 +7,7 @@
 //! they are needed and never stored with a song.
 
 use super::{Stream, http};
-use crate::{model::Track, work::Ticket};
+use crate::{model::Track, outside, work::Ticket};
 use anyhow::{Context, Result};
 use md5::{Digest, Md5};
 use serde::{Deserialize, Serialize};
@@ -41,6 +41,10 @@ pub fn load(data: &Path) {
         *slot = account;
     }
 }
+#[cfg(test)]
+pub(crate) fn use_for_test(server: &str) {
+    *ACCOUNT.lock().unwrap() = Some(Account { server: server.into(), user: "somebody".into(), salt: "s".into(), token: "t".into() });
+}
 pub fn account() -> Option<Account> {
     ACCOUNT.lock().ok().and_then(|a| a.clone())
 }
@@ -52,15 +56,22 @@ pub fn sign_out() {
         *slot = None;
     }
     if let Some(path) = FILE.lock().ok().and_then(|f| f.clone()) {
-        let _ = std::fs::remove_file(path);
+        let _ = crate::outside::forget(&path);
     }
 }
 
-/// What a listener types: "music.home:4533" and "https://music.example.com/" both work.
+/// What a listener types: "music.home:4533" and "https://music.example.com/" both work. A
+/// server at home is asked as they are set up there; one on the internet is never asked in the
+/// clear unless the listener writes so.
 fn address(text: &str) -> Result<String> {
     let text = text.trim().trim_end_matches('/');
     anyhow::ensure!(!text.is_empty(), "Enter the server's address");
-    let full = if text.contains("://") { text.to_owned() } else { format!("http://{text}") };
+    let home = |t: &str| url::Url::parse(&format!("http://{t}")).is_ok_and(|u| match u.host() {
+        Some(url::Host::Ipv6(ip)) => ip.is_loopback() || ip.is_unique_local() || ip.is_unicast_link_local(),
+        Some(host) => outside::at_home(&host.to_string()),
+        None => false,
+    });
+    let full = if text.contains("://") { text.to_owned() } else { format!("{}://{text}", if home(text) { "http" } else { "https" }) };
     let url = url::Url::parse(&full).context("That is not a server address")?;
     anyhow::ensure!(
         matches!(url.scheme(), "http" | "https") && url.host_str().is_some() && url.username().is_empty(),
@@ -107,7 +118,10 @@ fn check(v: Value) -> Result<Value> {
         Some(_) => match v["error"]["code"].as_i64() {
             Some(40) => anyhow::bail!("The server does not know that name and password."),
             Some(41) => anyhow::bail!("This server cannot sign in this way. Turn on token sign-in there."),
-            _ => anyhow::bail!("{}", v["error"]["message"].as_str().unwrap_or("The server refused.")),
+            _ => anyhow::bail!("{}", match outside::line(&crate::secret::clean(v["error"]["message"].as_str().unwrap_or_default()), 200) {
+                none if none.is_empty() => "The server refused.".into(),
+                its => format!("The server says: {its}"),
+            }),
         },
         None => anyhow::bail!("That address did not answer like a music server"),
     }
@@ -116,16 +130,14 @@ fn check(v: Value) -> Result<Value> {
 /// Try a sign-in, and keep it when the server takes it.
 pub fn sign_in(server: &str, user: &str, password: &str) -> Result<Account> {
     let account = Account::new(server, user, password)?;
-    account.call("ping", &[])?;
-    let path = FILE.lock().ok().and_then(|f| f.clone()).context("Rillune has nowhere to keep the sign-in")?;
-    let tmp = path.with_extension("json.tmp");
-    std::fs::write(&tmp, serde_json::to_vec(&account)?)?;
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o600))?;
+    if let Err(e) = account.call("ping", &[]) {
+        // The connection is not made without encryption behind the listener's back.
+        let guessed = !server.contains("://") && account.server.starts_with("https:");
+        anyhow::ensure!(!guessed, "{e} It was asked over https; write http:// in front of the address if your server has none.");
+        return Err(e);
     }
-    std::fs::rename(&tmp, &path)?;
+    let path = FILE.lock().ok().and_then(|f| f.clone()).context("Rillune has nowhere to keep the sign-in")?;
+    outside::write(&path, &serde_json::to_vec(&account)?, true).map_err(|e| anyhow::anyhow!("The sign-in could not be kept. {}", outside::unwritten(&e)))?;
     if let Ok(mut slot) = ACCOUNT.lock() {
         *slot = Some(account.clone());
     }
@@ -138,7 +150,7 @@ fn current() -> Result<Account> {
 
 fn song(v: &Value) -> Option<Track> {
     let text = |k: &str| v[k].as_str().unwrap_or_default().to_owned();
-    let number = |k: &str| v[k].as_u64().unwrap_or_default() as u32;
+    let number = |k: &str| v[k].as_u64().and_then(|n| u32::try_from(n).ok()).unwrap_or_default();
     let id = v["id"].as_str()?;
     if v["isDir"] == true || v["isVideo"] == true {
         return None;
@@ -149,7 +161,7 @@ fn song(v: &Value) -> Option<Track> {
         title: text("title"),
         artist: text("artist"),
         album: text("album"),
-        duration: v["duration"].as_f64().unwrap_or_default(),
+        duration: outside::seconds(v["duration"].as_f64().unwrap_or_default()),
         source: SOURCE.into(),
         source_id: id.to_owned(),
         codec: match suffix.as_str() {
@@ -163,7 +175,7 @@ fn song(v: &Value) -> Option<Track> {
         },
         bitrate: number("bitRate"),
         sample_rate: number("samplingRate"),
-        bit_depth: number("bitDepth") as u8,
+        bit_depth: u8::try_from(number("bitDepth")).unwrap_or_default(),
         // Not the address itself: that would keep the sign-in in the library.
         thumbnail: v["coverArt"].as_str().map(|c| format!("subsonic:{c}")).unwrap_or_default(),
         ..Track::default()
@@ -219,7 +231,7 @@ pub fn stream(t: &Track) -> Result<Stream> {
         url: url.into(),
         agent: "Rillune".into(),
         mime: mime.into(),
-        bitrate: t.bitrate * 1000,
+        bitrate: t.bitrate.saturating_mul(1000),
         sample_rate: t.sample_rate,
         expires: u64::MAX,
         ..Stream::default()
@@ -240,6 +252,39 @@ mod tests {
         assert!(url.as_str().starts_with("http://music.home:4533/rest/search3.view?u=me&t="));
         assert!(url.as_str().ends_with("query=a%26b"));
         assert!(Account::new("ftp://x", "a", "b").is_err() && Account::new("  ", "a", "b").is_err());
+    }
+
+    #[test]
+    fn a_server_on_the_internet_is_not_asked_in_the_clear() {
+        for (typed, asked) in [
+            ("music.home:4533", "http://music.home:4533"),
+            ("192.168.1.9:4533", "http://192.168.1.9:4533"),
+            ("[::1]:4533", "http://[::1]:4533"),
+            ("nas", "http://nas"),
+            ("music.example.com", "https://music.example.com"),
+            ("203.0.113.9:4533", "https://203.0.113.9:4533"),
+            ("http://music.example.com", "http://music.example.com"),
+        ] {
+            assert_eq!(address(typed).unwrap(), asked);
+        }
+    }
+
+    #[test]
+    fn a_broken_answer_is_no_more_than_that() {
+        let good = r#"{"subsonic-response":{"status":"ok","song":[{"id":"7","title":"Blue","artist":"B","album":"H","duration":343,"suffix":"flac","bitRate":2890,"samplingRate":96000,"bitDepth":24,"coverArt":"c"}]}}"#;
+        let no = r#"{"subsonic-response":{"status":"failed","error":{"code":70,"message":"nothing"}}}"#;
+        crate::outside::broken::all("subsonic", 8000, &[good.as_bytes(), no.as_bytes()], |b| {
+            let Ok(v) = serde_json::from_slice(b) else { return };
+            if let Ok(v) = check(v) {
+                for t in songs(&v["song"]) {
+                    assert!(t.duration.is_finite());
+                    let _ = t.bitrate.saturating_mul(1000);
+                }
+            }
+        });
+        let long = check(serde_json::json!({"subsonic-response": {"status": "failed", "error": {"message": format!("bad\ntoken=abc12345678 {}", "x".repeat(5000))}}}));
+        let said = long.unwrap_err().to_string();
+        assert!(said.len() < 300 && !said.contains("abc12345678") && !said.contains('\n'), "{said}");
     }
 
     #[test]

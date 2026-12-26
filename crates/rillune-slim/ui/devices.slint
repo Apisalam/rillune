@@ -1,6 +1,6 @@
 // Play on: where the music comes out, after its boards.
 
-import { Theme } from "theme.slint";
+import { Theme, More, KeysIn, KeysRound, Turn } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Devices, DeviceRow, Player } from "state.slint";
 import { Bar, Button, Switch, IconButton, Scrim, Sheet } from "widgets.slint";
@@ -33,7 +33,7 @@ component Row inherits Rectangle {
     height: d.quiet ? 58px : d.toggle ? max(56px, words.preferred-height + 18px) : 56px;
     border-radius: 14px * Theme.corner;
     property <color> ink: d.on ? Theme.on-accent-container : Theme.foreground;
-    background: d.on ? Theme.accent-container : ta.has-hover ? Theme.hover : transparent;
+    background: d.on ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.t-hover; }
     accessible-role: radio-button;
     accessible-label: d.name + (d.note == "" ? "" : ", " + d.note);
@@ -97,16 +97,19 @@ component Row inherits Rectangle {
 }
 
 export component DevicesLayer inherits Rectangle {
+    in property <bool> leaving;
     in property <length> bar-height: 96px;
     property <length> most: root.height - root.bar-height - 64px;
-    TouchArea { clicked => { Devices.shown = false; } }
+    TouchArea { enabled: !root.leaving; clicked => { Devices.shown = false; } }
+    first := KeysIn { leaving: root.leaving; }
     Sheet {
+        leaving: root.leaving;
         x: root.width - self.width - 16px;
         y: root.height - self.height - root.bar-height;
         width: 384px;
         height: min(root.most, body.preferred-height);
         TouchArea { }
-        Flickable {
+        view := Flickable {
             content-height: body.preferred-height;
             body := VerticalLayout {
                 padding: 10px;
@@ -154,6 +157,10 @@ export component DevicesLayer inherits Rectangle {
                             value: Player.volume;
                             fill: Theme.lit;
                             track: Theme.highest;
+                            accessible-label: "Volume";
+                            accessible-action-increment => { Player.set-volume(min(1, Player.volume + 0.05)); }
+                            accessible-action-decrement => { Player.set-volume(max(0, Player.volume - 0.05)); }
+                            Turn { radius: 8px; by(n) => { Player.set-volume(clamp(Player.volume + n * 0.05, 0, 1)); } end(top) => { Player.set-volume(top ? 1 : 0); } }
                             moved(v) => { Player.set-volume(v); }
                             released(v) => { Player.set-volume(v); }
                         }
@@ -168,14 +175,19 @@ export component DevicesLayer inherits Rectangle {
                 }
             }
         }
+        More { y: parent.height - self.height; shown: view.content-y > view.height - view.content-height + 4px; ground: Theme.panel; }
     }
+    KeysRound { round => { first.focus(); } }
 }
 
 // The device that played has gone.
 export component LostLayer inherits Rectangle {
-    Scrim { width: root.width; height: root.height; }
-    TouchArea { }
+    in property <bool> leaving;
+    Scrim { leaving: root.leaving; width: root.width; height: root.height; }
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; }
     Sheet {
+        leaving: root.leaving;
         x: (root.width - self.width) / 2;
         y: (root.height - self.height) / 2;
         width: 440px;
@@ -194,4 +206,5 @@ export component LostLayer inherits Rectangle {
             }
         }
     }
+    KeysRound { round => { first.focus(); } }
 }

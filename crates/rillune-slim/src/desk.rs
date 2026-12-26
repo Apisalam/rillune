@@ -2,14 +2,17 @@
 //! taskbar buttons, the media keys, Last.fm and the sleep timer. All of it is the
 //! core's, shared with the full player; this only says when.
 
-use crate::{App, AppWindow, Nav, Player, Sleep};
+use crate::{App, AppWindow, Nav, Player, Sleep, frame};
 use rillune_core::{
     audio::{Command, State},
     integrations::{Action, NowPlaying, hotkeys, lastfm, media, sleep, taskbar, tray, unix_now},
-    model::Settings,
+    model::{Settings, Track, supported},
 };
 use slint::{ComponentHandle, SharedString};
-use std::{path::Path, time::Instant};
+use std::{
+    path::{Path, PathBuf},
+    time::Instant,
+};
 
 pub(crate) struct Desk {
     pub tray: Option<tray::Tray>,
@@ -77,7 +80,7 @@ pub(crate) fn start(ui: &AppWindow, app: &mut App) {
         let hwnd = hwnd(ui);
         app.desk.tray = tray::Tray::start();
         app.desk.taskbar = taskbar::install(hwnd);
-        app.desk.media = media::Controls::new(hwnd, app.engine.command_sender()).ok();
+        app.desk.media = media::Controls::new(hwnd, crate::decks::media_keys(app.engine.command_sender())).ok();
         apply_hotkeys(app);
     }
 }
@@ -135,6 +138,7 @@ pub(crate) fn step(ui: &AppWindow, app: &mut App, st: &State, song: Option<&NowP
         }
     }
     if let Some(media) = &mut app.desk.media {
+        media.volume(app.settings.volume);
         media.update(st);
     }
     let mut told = false;
@@ -262,6 +266,9 @@ fn sleep_step(ui: &AppWindow, app: &mut App, st: &State) {
     if !st.playing {
         // Time ran out while the music was paused: there is nothing left to stop.
         if app.desk.sleep.remaining(Instant::now()).is_some_and(|left| left.is_zero()) {
+            if crate::decks::sleep(app) {
+                ui.global::<Nav>().invoke_say("Sleep timer: paused. Good night.".into());
+            }
             app.desk.sleep.cancel();
             show_sleep(ui, app);
         }
@@ -287,6 +294,24 @@ fn sleep_step(ui: &AppWindow, app: &mut App, st: &State) {
     show_sleep(ui, app);
 }
 
+/// Songs that a file manager gave the program are played.
+fn open(ui: &AppWindow, app: &mut App, files: Vec<PathBuf>) {
+    if files.is_empty() {
+        return;
+    }
+    let tracks: Vec<Track> = files.iter().filter(|p| p.is_file() && supported(p)).filter_map(|p| Track::local(p).ok()).take(5000).collect();
+    let left = files.len() - tracks.len();
+    if !tracks.is_empty() {
+        crate::home::start(app, "", "", tracks, 0);
+    }
+    if left > 0 {
+        ui.global::<Nav>().invoke_say(SharedString::from(match left {
+            1 => "One file could not be opened.".to_owned(),
+            n => format!("{n} files could not be opened."),
+        }));
+    }
+}
+
 /// A press in the tray, on the taskbar or of a global shortcut.
 pub(crate) fn act(ui: &AppWindow, app: &std::rc::Rc<std::cell::RefCell<App>>, action: Action) {
     match action {
@@ -298,6 +323,10 @@ pub(crate) fn act(ui: &AppWindow, app: &std::rc::Rc<std::cell::RefCell<App>>, ac
                 let _ = ui.show();
                 window.set_minimized(false);
             }
+        }
+        Action::Show => {
+            frame::forward(ui);
+            open(ui, &mut app.borrow_mut(), rillune_core::integrations::front::take());
         }
         Action::PlayPause => ui.global::<Player>().invoke_toggle(),
         Action::Next => ui.global::<Player>().invoke_next(),

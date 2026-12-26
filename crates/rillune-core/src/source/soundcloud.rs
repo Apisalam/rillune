@@ -28,13 +28,17 @@ fn send(url: url::Url) -> Result<Vec<u8>> {
 /// What names the page in every request, read from the page itself. `old` is one that
 /// is no longer taken.
 fn name(old: Option<&str>) -> Result<String> {
-    let mut known = PAGE.lock().unwrap_or_else(|e| e.into_inner());
-    if known.is_empty() || old == Some(known.as_str()) {
-        let page = send(url::Url::parse("https://m.soundcloud.com/")?)
-            .map_err(|_| anyhow::anyhow!("SoundCloud does not answer. Check the connection and try again."))?;
-        *known = named(&String::from_utf8_lossy(&page)).context("SoundCloud answered in a way Rillune does not know yet.")?;
+    let known = || PAGE.lock().unwrap_or_else(|e| e.into_inner());
+    // Let go of again before the page is asked for: nobody else waits for this answer.
+    let now = known().clone();
+    if !now.is_empty() && old != Some(now.as_str()) {
+        return Ok(now);
     }
-    Ok(known.clone())
+    let page = send(url::Url::parse("https://m.soundcloud.com/")?)
+        .map_err(|_| anyhow::anyhow!("SoundCloud does not answer. Check the connection and try again."))?;
+    let new = named(&String::from_utf8_lossy(&page)).context("SoundCloud answered in a way Rillune does not know yet.")?;
+    known().clone_from(&new);
+    Ok(new)
 }
 fn named(page: &str) -> Option<String> {
     page.split("\"clientId\":\"").skip(1).find_map(|rest| {
@@ -103,7 +107,7 @@ fn track(v: &Value) -> Option<Track> {
         source_id: id.to_string(),
         location: location.into(),
         thumbnail: if cover.starts_with("https://") { cover.replace("-large.", "-t500x500.") } else { String::new() },
-        duration: v["full_duration"].as_f64().or_else(|| v["duration"].as_f64()).unwrap_or_default() / 1000.,
+        duration: crate::outside::seconds(v["full_duration"].as_f64().or_else(|| v["duration"].as_f64()).unwrap_or_default() / 1000.),
         ..Track::default()
     })
 }
@@ -275,6 +279,23 @@ mod tests {
         assert!(pieces(&at, &list.replace("#EXTINF:10,\ndata0", "#EXT-X-KEY:METHOD=SAMPLE-AES,URI=\"skd://a\"\ndata0")).is_err());
         assert!(pieces(&at, &list.replace("cf-hls-media.sndcdn.com", "example.com")).is_err());
         assert!(pieces(&at, "<html>").is_err());
+    }
+    #[test]
+    fn a_broken_answer_is_no_more_than_that() {
+        let at = url::Url::parse("https://playback.media-streaming.soundcloud.cloud/x/list.m3u8").unwrap();
+        let list = "#EXTM3U\n#EXT-X-MAP:URI=\"init.mp4?a=1\"\n#EXT-X-KEY:METHOD=NONE\n#EXTINF:10,\ndata0.m4s\nhttps://cf-hls-media.sndcdn.com/data1.m4s\n";
+        let good = song("hls", "ALLOW").to_string();
+        let page = format!("{{\"clientId\":\"{}\"}}", "a1".repeat(16));
+        crate::outside::broken::all("soundcloud", 8000, &[good.as_bytes(), list.as_bytes(), page.as_bytes()], |b| {
+            let text = String::from_utf8_lossy(b);
+            named(&text);
+            if let Ok(urls) = pieces(&at, &text) {
+                assert!(urls.iter().all(|u| secure(u).is_ok()));
+            }
+            if let Ok(v) = serde_json::from_slice(b) {
+                assert!(track(&v).is_none_or(|t| t.duration.is_finite()));
+            }
+        });
     }
     #[test]
     #[ignore = "reaches soundcloud.com"]

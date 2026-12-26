@@ -1,13 +1,14 @@
 // What floats over the window: the song menu, the hover tip and the
 // word about what was just done.
 
-import { Theme } from "theme.slint";
+import { Theme, Reach, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Menu, MenuEntry, Tip, Nav, Sources, SourceRow, QualityRow } from "state.slint";
 import { Button, Field, Sheet, Shadow, Scrim } from "widgets.slint";
 
 // The icons a menu may name, by name.
 global Glyph {
+    out property <image> nothing;
     public pure function of(n: string) -> image {
         return n == "play" ? Icons.play-solid : n == "next" ? Icons.next : n == "queue" ? Icons.queue
             : n == "like" ? Icons.like : n == "liked" ? Icons.liked : n == "add" ? Icons.add
@@ -16,7 +17,7 @@ global Glyph {
             : n == "rename" ? Icons.rename : n == "pin" ? Icons.pin : n == "duplicate" ? Icons.new-playlist
             : n == "down-arrow" ? Icons.download : n == "up" ? Icons.chevron-up : n == "down" ? Icons.chevron-down : n == "sort" ? Icons.sort
             : n == "picture" ? Icons.image : n == "share" ? Icons.share : n == "trash" ? Icons.trash : n == "back" ? Icons.back
-            : n == "note" ? Icons.note : Icons.playlists;
+            : n == "note" ? Icons.note : n == "check" ? Icons.check : n == "smart" ? Icons.filter : n == "mix" ? Icons.mix : n == "decks" ? Icons.decks : n == "headphones" ? Icons.headphones : n == "none" ? root.nothing : Icons.playlists;
     }
 }
 
@@ -40,10 +41,14 @@ export component SourceMark inherits Rectangle {
 
 component Entry inherits Rectangle {
     in property <MenuEntry> e;
+    // The arrow keys are on it.
+    in property <bool> lit;
     callback clicked;
+    callback came(length);
     height: 38px;
     border-radius: 11px * Theme.corner;
-    background: ta.has-hover ? Theme.raised : transparent;
+    background: ta.pressed ? Theme.highest : ta.has-hover || root.lit ? Theme.raised : transparent;
+    changed lit => { if (root.lit) { fs.focus(); root.came(root.absolute-position.y); } }
     animate background { duration: Theme.t-hover; }
     accessible-role: button;
     accessible-label: e.text;
@@ -67,7 +72,7 @@ component Entry inherits Rectangle {
             width: 18px;
             height: 18px;
             source: Glyph.of(e.icon);
-            colorize: e.danger ? Theme.danger : e.accent ? Theme.on-accent : ta.has-hover ? Theme.lit : Theme.muted;
+            colorize: e.danger ? Theme.danger : e.accent || ta.has-hover || root.lit ? Theme.lit : Theme.muted;
         }
         Text { text: e.text; font-size: 14px; font-weight: e.accent ? 600 : 400; color: root.ink; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
         if e.more: Image { y: (parent.height - self.height) / 2; width: 16px; height: 16px; source: Icons.forward; colorize: Theme.muted; }
@@ -76,15 +81,19 @@ component Entry inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    fs := FocusScope { focus-on-click: false; focus-on-tab-navigation: false; }
+    if root.lit: Rectangle { border-radius: root.border-radius; border-width: 2px; border-color: Theme.lit; }
 }
 
 // What is pressed most, one press away: a tile with its icon and a word.
 component Quick inherits Rectangle {
     in property <MenuEntry> e;
+    in property <bool> lit;
     callback clicked;
     height: 58px;
     border-radius: 13px * Theme.corner;
-    background: e.accent ? Theme.accent.transparentize(0.82) : ta.pressed ? Theme.highest : ta.has-hover ? Theme.highest : Theme.raised;
+    changed lit => { if (root.lit) { fs.focus(); } }
+    background: e.accent ? Theme.accent.transparentize(ta.pressed ? 0.62 : ta.has-hover ? 0.72 : 0.82) : ta.pressed ? Theme.highest.mix(Theme.foreground, 88%) : ta.has-hover ? Theme.highest : Theme.raised;
     animate background { duration: Theme.t-hover; }
     accessible-role: button;
     accessible-label: e.text;
@@ -99,15 +108,51 @@ component Quick inherits Rectangle {
         Text { text: e.text; font-size: 11px; font-weight: 600; color: e.accent ? Theme.lit : Theme.muted; horizontal-alignment: center; overflow: elide; }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    fs := FocusScope { focus-on-click: false; focus-on-tab-navigation: false; }
+    if root.lit: Rectangle { border-radius: root.border-radius; border-width: 2px; border-color: Theme.lit; }
 }
 
 export component MenuLayer inherits Rectangle {
-    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { Menu.shown = false; } } }
-    FocusScope {
-        init => { self.focus(); }
-        key-pressed(e) => { if (e.text == Key.Escape) { Menu.shown = false; return accept; } reject }
+    in property <bool> leaving;
+    changed leaving => { if (!root.leaving) { root.at = -1; keys.focus(); } }
+    // Where the keyboard is: the tiles first, then the rows; before all of them, nowhere.
+    property <int> at: -1;
+    property <int> tiles: Menu.quick.length;
+    property <int> count: root.tiles + Menu.entries.length;
+    function step(by: int) {
+        if (root.count > 0) { root.at = root.at < 0 ? (by > 0 ? 0 : root.count - 1) : mod(root.at + by, root.count); }
     }
+    function take() {
+        if (root.at >= 0 && root.at < root.tiles) { Menu.pick(Menu.quick[root.at].what); }
+        else if (root.at >= root.tiles && root.at < root.count) { Menu.pick(Menu.entries[root.at - root.tiles].what); }
+    }
+    // Another menu in the same place, a step further in or back: from the top again.
+    property <string> of: Menu.title;
+    changed of => { root.at = -1; if (!Menu.finding) { keys.focus(); } }
+    property <string> asked: Menu.find-text;
+    changed asked => { root.at = -1; }
+    TouchArea { enabled: !root.leaving; pointer-event(e) => { if (e.kind == PointerEventKind.down) { Menu.shown = false; } } }
+    keys := FocusScope {
+        focus-on-click: false;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { Menu.shown = false; return accept; }
+            // The tiles stand beside each other: down leads out of them, up back to the first.
+            if (e.text == Key.DownArrow && root.at >= 0 && root.at < root.tiles && Menu.entries.length > 0) { root.at = root.tiles; return accept; }
+            if (e.text == Key.UpArrow && root.at == root.tiles && root.tiles > 0) { root.at = 0; return accept; }
+            if (e.text == Key.DownArrow || e.text == Key.Tab) { root.step(1); return accept; }
+            if (e.text == Key.UpArrow || e.text == Key.Backtab) { root.step(-1); return accept; }
+            if (e.text == Key.Home) { root.at = 0; return accept; }
+            if (e.text == Key.End) { root.at = root.count - 1; return accept; }
+            if (e.text == Key.RightArrow && root.at < root.tiles) { root.step(1); return accept; }
+            if (e.text == Key.LeftArrow && root.at > 0 && root.at < root.tiles) { root.step(-1); return accept; }
+            if (e.text == Key.RightArrow && root.at >= root.tiles && root.at < root.count && Menu.entries[root.at - root.tiles].more) { root.take(); return accept; }
+            if (e.text == Key.LeftArrow && Menu.back) { Menu.pick("back"); return accept; }
+            if ((e.text == "\n" || e.text == " ") && root.at >= 0) { root.take(); return accept; }
+            reject
+        }
     Sheet {
+        leaving: root.leaving;
         x: clamp(Menu.x, 8px, max(8px, root.width - self.width - 8px));
         y: clamp(Menu.y, 8px, max(8px, root.height - self.height - 8px));
         width: 286px;
@@ -155,7 +200,7 @@ export component MenuLayer inherits Rectangle {
                     width: 32px;
                     height: 32px;
                     border-radius: 16px;
-                    background: bta.has-hover ? Theme.raised : transparent;
+                    background: bta.pressed ? Theme.highest : bta.has-hover ? Theme.raised : transparent;
                     accessible-role: button;
                     accessible-label: "Back";
                     accessible-action-default => { Menu.pick("back"); }
@@ -174,6 +219,9 @@ export component MenuLayer inherits Rectangle {
                     placeholder: "Find a playlist";
                     text <=> Menu.find-text;
                     edited(t) => { Menu.find(t); }
+                    init => { self.take(); }
+                    // Enter takes the first that was found.
+                    done => { if (Menu.find-text != "" && Menu.entries.length > 1) { Menu.pick(Menu.entries[1].what); } }
                 }
             }
             if Menu.quick.length > 0: HorizontalLayout {
@@ -181,24 +229,29 @@ export component MenuLayer inherits Rectangle {
                 padding-bottom: 6px;
                 spacing: 4px;
                 // All of one width, whatever their words.
-                for q in Menu.quick: Quick { width: (286px - 16px - (Menu.quick.length - 1) * 4px) / max(1, Menu.quick.length); e: q; clicked => { Menu.pick(q.what); } }
+                for q[i] in Menu.quick: Quick { lit: root.at == i; width: (286px - 16px - (Menu.quick.length - 1) * 4px) / max(1, Menu.quick.length); e: q; clicked => { Menu.pick(q.what); } }
             }
-            Flickable {
+            rows := Flickable {
                 vertical-stretch: 1;
                 content-height: Menu.whole * 1px;
+                function show(y: length) {
+                    if (y < self.absolute-position.y) { self.content-y += self.absolute-position.y - y; }
+                    else if (y + 38px > self.absolute-position.y + self.height) { self.content-y -= y + 38px - self.absolute-position.y - self.height; }
+                }
                 VerticalLayout {
                     spacing: 1px;
                     alignment: start;
-                    for e in Menu.entries: VerticalLayout {
+                    for e[i] in Menu.entries: VerticalLayout {
                         if e.line: Rectangle {
                             height: 12px;
                             Rectangle { x: 10px; width: parent.width - 20px; y: 6px; height: 1px; background: Theme.border.transparentize(0.5); }
                         }
-                        Entry { e: e; clicked => { Menu.pick(e.what); } }
+                        Entry { e: e; lit: root.at == root.tiles + i; came(y) => { rows.show(y); } clicked => { Menu.pick(e.what); } }
                     }
                 }
             }
         }
+    }
     }
 }
 
@@ -225,7 +278,7 @@ component SourceLine inherits Rectangle {
     callback clicked;
     height: 62px;
     border-radius: 15px * Theme.corner;
-    background: item.chosen ? Theme.accent.transparentize(0.84) : ta.has-hover ? Theme.hover : transparent;
+    background: item.chosen ? Theme.accent.transparentize(0.84) : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
     border-width: item.chosen ? 1px : 0px;
     border-color: Theme.accent.transparentize(0.6);
     animate background { duration: Theme.t-hover; }
@@ -271,7 +324,6 @@ component SourceLine inherits Rectangle {
             font-size: 11px;
             font-weight: 600;
             color: Theme.muted;
-            opacity: 0.7;
             vertical-alignment: center;
         }
         Rectangle {
@@ -281,11 +333,12 @@ component SourceLine inherits Rectangle {
             border-radius: 11px;
             background: item.chosen ? Theme.accent : transparent;
             border-width: item.chosen ? 0px : 2px;
-            border-color: Theme.highest;
+            border-color: ta.has-hover ? Theme.muted : Theme.outline;
             if item.chosen: Image { width: 14px; height: 14px; source: Icons.check; colorize: Theme.on-accent; }
         }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Reach { radius: root.border-radius; away: -1px; used => { root.clicked(); } }
 }
 
 component QualityStep inherits Rectangle {
@@ -293,7 +346,7 @@ component QualityStep inherits Rectangle {
     callback clicked;
     height: 64px;
     border-radius: 12px * Theme.corner;
-    background: item.chosen ? Theme.accent : ta.has-hover ? Theme.hover : transparent;
+    background: item.chosen ? Theme.accent : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
     drop-shadow-blur: item.chosen && Theme.rich ? 14px : 0px;
     drop-shadow-offset-y: 4px;
     drop-shadow-color: Theme.accent.transparentize(0.66);
@@ -309,13 +362,17 @@ component QualityStep inherits Rectangle {
         Text { text: item.name; font-size: 13px; font-weight: 700; color: item.chosen ? Theme.on-accent : Theme.foreground; horizontal-alignment: center; overflow: elide; }
     }
     ta := TouchArea { mouse-cursor: pointer; clicked => { root.clicked(); } }
+    Reach { radius: root.border-radius; away: 2px; used => { root.clicked(); } }
 }
 
 // Where songs come from and how good they sound. It hangs from the pill beside the search,
 // right-aligned under it, with a point at the pill.
 export component SourceLayer inherits Rectangle {
-    TouchArea { pointer-event(e) => { if (e.kind == PointerEventKind.down) { Sources.shown = false; } } }
-    FocusScope {
+    in property <bool> leaving;
+    changed leaving => { if (!root.leaving) { keys.focus(); } }
+    TouchArea { enabled: !root.leaving; pointer-event(e) => { if (e.kind == PointerEventKind.down) { Sources.shown = false; } } }
+    keys := FocusScope {
+        focus-on-click: false;
         init => { self.focus(); }
         key-pressed(e) => {
             if (e.text == Key.Escape) { Sources.shown = false; return accept; }
@@ -326,8 +383,9 @@ export component SourceLayer inherits Rectangle {
             if (e.text == Key.RightArrow && Sources.step + 1 < Sources.qualities.length) { Sources.pick-quality(Sources.qualities[Sources.step + 1].key); return accept; }
             reject
         }
-    }
+    // Inside the keys, so that they answer wherever in it Tab has come to.
     sheet := Sheet {
+        leaving: root.leaving;
         x: clamp(Sources.right - self.width, 8px, max(8px, root.width - self.width - 8px));
         y: clamp(Sources.y, 8px, max(8px, root.height - self.height - 8px));
         width: 376px;
@@ -404,13 +462,18 @@ export component SourceLayer inherits Rectangle {
         stroke-width: 1px;
         commands: "M 0 9 L 8 1 L 16 9";
     }
+    KeysRound { round => { keys.focus(); } }
+    }
 }
 
 // The name of a playlist, written over whatever is open.
 export component NameLayer inherits Rectangle {
-    Scrim { }
-    TouchArea { clicked => { Menu.naming = false; } }
+    in property <bool> leaving;
+    changed leaving => { if (!root.leaving) { name.take(); } }
+    Scrim { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Menu.naming = false; } }
     Sheet {
+        leaving: root.leaving;
         width: 420px;
         height: body.preferred-height;
         TouchArea { }
@@ -427,6 +490,7 @@ export component NameLayer inherits Rectangle {
             }
         }
     }
+    KeysRound { round => { name.take(); } }
 }
 
 // What is copied passes through here: only a text field may write to the clipboard.
@@ -546,7 +610,7 @@ export component ToastLayer inherits Rectangle {
         triggered => { Nav.toast-seen = true; }
     }
     if !Nav.toast-seen && Nav.toast != "": Sheet {
-        property <length> act: Nav.toast-action != "" ? 78px : 0px;
+        property <length> act: Nav.toast-action != "" ? deed.preferred-width + 34px : 0px;
         width: min(words.preferred-width + 36px + self.act, root.width - 48px);
         height: 44px;
         x: (root.width - self.width) / 2;
@@ -554,9 +618,11 @@ export component ToastLayer inherits Rectangle {
         radius: 22px;
         rise: 14px;
         fill: Theme.highest;
+        // How wide the action is written: only measured here.
+        deed := Text { visible: false; text: Nav.toast-action; font-size: 13px; font-weight: 700; }
         words := Text {
             x: 18px;
-            width: root.width > 0 ? parent.width - 36px - (Nav.toast-action != "" ? 78px : 0px) : 0px;
+            width: root.width > 0 ? parent.width - 36px - parent.act : 0px;
             text: Nav.toast;
             font-size: 13px;
             font-weight: 600;
@@ -565,17 +631,19 @@ export component ToastLayer inherits Rectangle {
         }
         if Nav.toast-action != "": Rectangle {
             x: parent.width - self.width - 6px;
-            width: 76px;
+            width: parent.act - 2px;
             height: 32px;
             border-radius: 16px;
-            background: at.has-hover ? Theme.hover : transparent;
+            background: at.pressed ? Theme.pressed : at.has-hover ? Theme.hover : transparent;
             accessible-role: button;
             accessible-label: Nav.toast-action;
+            accessible-action-default => { Nav.toast-do(); }
             at := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Nav.toast-do(); }
             }
-            Text { text: Nav.toast-action; font-size: 13px; font-weight: 700; color: Theme.lit; }
+            Text { text: Nav.toast-action; font-size: 13px; font-weight: 700; color: Theme.lit-raised; }
+            Reach { radius: parent.border-radius; away: -1px; used => { Nav.toast-do(); } }
         }
     }
 }

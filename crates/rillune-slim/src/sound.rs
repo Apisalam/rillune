@@ -94,7 +94,7 @@ pub(crate) fn fill(ui: &AppWindow, app: &App) {
     if !g.get_shown() {
         return;
     }
-    let accent = t.get_accent();
+    let accent = t.get_lit();
     g.set_curve(draw::curve(&s.eq, accent));
     g.set_dial(draw::dial(s.speed, accent, t.get_border(), t.get_raised(), t.get_border()));
     let cards: Vec<PresetCard> = presets(s)

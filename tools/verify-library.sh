@@ -9,9 +9,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-export WINIT_UNIX_BACKEND=wayland
+. tools/linux-screen.sh
 build=${BUILD:-debug}
 binary="$CARGO_TARGET_DIR/$build/rillune"
 [ -x "$binary" ] || { echo "missing $binary; build it first"; exit 1; }
@@ -20,7 +18,7 @@ data=$(mktemp -d)
 probe=$data/probe.json
 printf 'not a database at all, not even close' > "$data/library.sqlite"
 before=$(sha256sum "$data/library.sqlite" | cut -d' ' -f1)
-env RILLUNE_DATA_DIR="$data" RILLUNE_BOUNDS="$probe" timeout 8 "$binary" >"$data/log" 2>&1
+env RILLUNE_DATA_DIR="$data" RILLUNE_BOUNDS="$probe" timeout 8 "$binary" --full >"$data/log" 2>&1
 code=$?
 after=$(sha256sum "$data/library.sqlite" | cut -d' ' -f1)
 python3 - "$build" "$code" "$before" "$after" "$data" "$probe" "$data/log" <<'PY' > evidence/library-recovery.json

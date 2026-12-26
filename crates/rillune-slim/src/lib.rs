@@ -11,20 +11,33 @@
 slint::include_modules!();
 
 mod covers;
+mod about;
+mod columns;
+mod columns_layout;
+mod columns_list;
+mod columns_menu;
+mod columns_shots;
+mod decks;
 mod desk;
 mod devices;
 mod draw;
 mod frame;
+mod finder;
 mod home;
 mod import;
 mod list;
 mod look;
+mod measure;
 mod outside;
 mod pages;
 mod menus;
+mod meet;
+mod mixing;
 mod prefs;
 mod saving;
+mod new_shots;
 mod shots;
+mod smart;
 mod songs;
 mod updating;
 mod welcome;
@@ -88,10 +101,12 @@ struct SlimState {
     save_sound: bool,
     /// The time the Stats page speaks of.
     stats: String,
+    /// How loud what is heard ahead on the decks is, once the listener has set it.
+    ahead: Option<f32>,
 }
 impl Default for SlimState {
     fn default() -> Self {
-        Self { panel: true, panel_tab: "lyrics".into(), drawer: 320., wide: 340., pinned: Vec::new(), pictures: Default::default(), plain: false, follow_song: false, back_in: Vec::new(), seen: String::new(), update_told: String::new(), home_hidden: Vec::new(), library_sort: "Recent".into(), words_font: "Sans".into(), text_size: 100, save: Default::default(), save_sound: false, stats: "4 weeks".into() }
+        Self { panel: true, panel_tab: "lyrics".into(), drawer: 320., wide: 340., pinned: Vec::new(), pictures: Default::default(), plain: false, follow_song: false, back_in: Vec::new(), seen: String::new(), update_told: String::new(), home_hidden: Vec::new(), library_sort: "Recent".into(), words_font: "Sans".into(), text_size: 100, save: Default::default(), save_sound: false, stats: "4 weeks".into(), ahead: None }
     }
 }
 
@@ -113,7 +128,8 @@ thread_local! {
     /// The app, for what goes on by itself in this window.
     static WEAR: RefCell<Option<std::rc::Weak<RefCell<App>>>> = const { RefCell::new(None) };
     /// What looks at everything once; set when the window opens, on its thread.
-    static LOOK: RefCell<Option<Box<dyn Fn()>>> = const { RefCell::new(None) };
+    /// Told whether it was asked for, rather than come round to.
+    static LOOK: RefCell<Option<Box<dyn Fn(bool)>>> = const { RefCell::new(None) };
     /// The engine's last word and when it came, to carry the song's place on from.
     static HEARD: std::cell::Cell<(u64, f32, Option<Instant>)> = const { std::cell::Cell::new((0, 0., None)) };
 }
@@ -129,7 +145,7 @@ pub(crate) fn wake() {
             ASKED.store(false, std::sync::atomic::Ordering::Release);
             LOOK.with(|l| {
                 if let Some(look) = l.borrow().as_ref() {
-                    look();
+                    look(true);
                 }
             });
         });
@@ -140,7 +156,8 @@ pub(crate) fn wake() {
 }
 
 struct App {
-    engine: Engine,
+    /// Shared with the thread that opens the decks, which may wait long for an output.
+    engine: std::sync::Arc<Engine>,
     store: Store,
     settings: Settings,
     slim: SlimState,
@@ -158,11 +175,18 @@ struct App {
     /// What would suit the playlist that is open, or what a search for it found.
     ideas: Rc<SongModel>,
     list: list::List,
+    /// Playlists that fill themselves.
+    smart: smart::Smarts,
+    mixing: mixing::Mixer,
+    meet: meet::Meeting,
+    decks: decks::Table,
     /// The tracks behind the Made for you shelf, in card order.
     mix: Vec<Track>,
     view: View,
     back: Vec<View>,
     forward: Vec<View>,
+    /// How far down each of them was left.
+    scrolled: Vec<(View, f32)>,
     library_offset: usize,
     lyrics: Lyrics,
     lyric_for: String,
@@ -173,6 +197,7 @@ struct App {
     /// SoundCloud, asked beside the source that is searched first.
     cloud: rillune_core::seek::Seek,
     search_pending: Option<(String, Instant)>,
+    finder: finder::Finder,
     /// The button beside the search field: the other source is searched, until Rillune ends.
     swapped: bool,
     searching: bool,
@@ -239,9 +264,15 @@ struct App {
     home_filter: i32,
     /// A folder import running on its own thread, and what it found.
     imports: Option<mpsc::Receiver<Result<(usize, usize, usize), String>>>,
+    /// The Columns design, while it is on.
+    columns: columns::Columns,
 }
 
 impl App {
+    /// The library that is open, for threads that open it for themselves.
+    fn library(&self) -> PathBuf {
+        self.store.path().unwrap_or_else(|| self.data.join("library.sqlite"))
+    }
     fn model(&self, list: &str) -> Rc<SongModel> {
         match list {
             "jump-back" => self.jump_back.clone(),
@@ -276,6 +307,9 @@ impl App {
         let mut s = self.settings.clone();
         if let Some(rgb) = self.worn {
             s.accent = format!("#{rgb:06X}");
+        }
+        if let Some(mode) = columns::mode(self) {
+            s.color_mode = mode.into();
         }
         s
     }
@@ -342,7 +376,7 @@ impl App {
         self.store.learn_length(&track.id, f64::from(self.engine.state().duration));
         if !skipped {
             let log = rillune_core::stats::log_path(&rillune_core::store::data_dir());
-            rillune_core::stats::log_play(&log, &track.id, rillune_core::integrations::unix_now());
+            rillune_core::stats::log_play_soon(log, self.store.path(), track.id.clone(), rillune_core::integrations::unix_now());
         }
         self.session.insert(0, (track.clone(), skipped));
         self.session.truncate(60);
@@ -485,6 +519,27 @@ fn tiles(list: Vec<Tile>) -> ModelRc<Tile> {
     ModelRc::new(VecModel::from(list))
 }
 
+/// Cards or rows that are shown already take what is new in them and keep the rest: a list
+/// made anew is taken apart, built and painted again whole. With `other` they may also be of
+/// other things than before.
+fn renew(shown: &ModelRc<Tile>, list: Vec<Tile>, other: bool, set: impl FnOnce(ModelRc<Tile>)) {
+    let old = shown.as_any().downcast_ref::<VecModel<Tile>>();
+    let Some(old) = old.filter(|old| old.row_count() > 0 && (other || old.row_count() == list.len() && old.iter().zip(&list).all(|(a, b)| a.kind == b.kind && a.key == b.key))) else {
+        set(tiles(list));
+        return;
+    };
+    while old.row_count() > list.len() {
+        old.remove(old.row_count() - 1);
+    }
+    for (i, t) in list.into_iter().enumerate() {
+        match old.row_data(i) {
+            Some(was) if was == t => {}
+            Some(_) => old.set_row_data(i, t),
+            None => old.push(t),
+        }
+    }
+}
+
 /// The first cover among an artist's or a record's songs, and otherwise the first
 /// song whose cover can be downloaded.
 fn group_art(store: &Store, kind: &str, name: &str) -> (Option<PathBuf>, Option<Track>) {
@@ -517,6 +572,13 @@ fn pinned_first(app: &App) -> Vec<(i64, String, usize)> {
     let mut picks = app.store.playlist_picks().unwrap_or_default();
     picks.sort_by_key(|(id, _, _)| app.slim.pinned.iter().position(|p| p == id).unwrap_or(usize::MAX));
     picks
+}
+
+/// What a listener reads when the library could not be written. Why is for whoever started
+/// Rillune from a console.
+pub(crate) fn unsaved(why: impl std::fmt::Display) -> String {
+    eprintln!("the library was not written: {why}");
+    "Rillune could not save that. Try again.".into()
 }
 
 /// Whether every word of a search is in a name.
@@ -560,7 +622,7 @@ fn load_sidebar(ui: &AppWindow, app: &mut App) {
             }
         })
         .collect();
-    nav.set_recent(tiles(recent));
+    renew(&nav.get_recent(), recent, true, |m| nav.set_recent(m));
     let find = nav.get_library_find().trim().to_lowercase();
     nav.set_library_sort(shared(&app.slim.library_sort));
     let small = |app: &App, cover: Option<&std::path::Path>| app.covers.borrow_mut().get(cover, covers::ROW);
@@ -614,7 +676,8 @@ fn load_sidebar(ui: &AppWindow, app: &mut App) {
                 }
             })
             .collect(),
-        _ => playlists_sorted(app)
+        _ => {
+            let mut all: Vec<Tile> = playlists_sorted(app)
             .into_iter()
             .filter(|(_, name, _)| holds_words(name, &find))
             .map(|(id, name, count)| {
@@ -631,9 +694,13 @@ fn load_sidebar(ui: &AppWindow, app: &mut App) {
                     ..Tile::default()
                 }
             })
-            .collect(),
+            .collect();
+            smart::among(app, &find, &mut all);
+            all
+        }
     };
-    nav.set_items(tiles(items));
+    renew(&nav.get_items(), items, true, |m| nav.set_items(m));
+    columns::tabs(app);
 }
 
 fn load_library(ui: &AppWindow, app: &mut App) {
@@ -655,22 +722,23 @@ fn load_library(ui: &AppWindow, app: &mut App) {
                     tile(app, name, &plural(*n, "song"), cover.as_deref(), &kind.to_lowercase(), name)
                 })
                 .collect();
-            lists.set_grid(tiles(grid));
+            renew(&lists.get_grid(), grid, false, |m| lists.set_grid(m));
             lists.set_count_note(shared(&plural(total, if tab == 1 { "album" } else { "artist" })));
             lists.set_more_before(offset > 0);
             lists.set_more_after(offset + GRID_PAGE < total);
         }
         3 => {
             let picks = pinned_first(app);
-            let grid: Vec<Tile> = picks
+            let mut grid: Vec<Tile> = picks
                 .iter()
                 .map(|(id, name, n)| {
                     let cover = playlist_cover(app, *id);
                     tile(app, name, &plural(*n, "song"), cover.as_deref(), "playlist", &id.to_string())
                 })
                 .collect();
-            lists.set_count_note(shared(&plural(picks.len(), "playlist")));
-            lists.set_grid(tiles(grid));
+            grid.extend(smart::cards(app));
+            lists.set_count_note(shared(&plural(grid.len(), "playlist")));
+            renew(&lists.get_grid(), grid, false, |m| lists.set_grid(m));
             lists.set_more_before(false);
             lists.set_more_after(false);
         }
@@ -700,7 +768,7 @@ fn playlist_cover(app: &App, id: i64) -> Option<PathBuf> {
 
 fn load_collection(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
     ui.global::<Lists>().set_offline(app.settings.offline);
-    if home::open_page(ui, app, kind, key) {
+    if home::open_page(ui, app, kind, key) || smart::open_page(ui, app, kind, key) {
         return;
     }
     ui.global::<Lists>().set_header_note(SharedString::default());
@@ -786,10 +854,6 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
     lists.set_page_kind(shared(&kind));
     lists.set_page_key(shared(&key));
     lists.set_page_tidal(key.starts_with("tidal:"));
-    {
-        use rillune_core::source::tidal;
-        lists.set_page_keeps(!key.starts_with("tidal:") || tidal::signed_in() && !tidal::previews_only());
-    }
     lists.set_tidal_about(rillune_core::source::tidal::ABOUT.into());
     // An artist of the library by name, one of the service by its id.
     let (can, id, name) = match kind.as_str() {
@@ -827,6 +891,8 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
     } else {
         lists.set_page_shelves(ModelRc::default());
     }
+    // A few words about the artist, and their work year by year; filled in after the page.
+    about::load(ui, app);
     let full = match app.engine.state().queue.current().cloned() {
         Some(track) if app.view.page == Page::Lyrics => {
             let cover = app.with_cover(track).cover;
@@ -838,6 +904,8 @@ fn show(ui: &AppWindow, app: &mut App, view: View) {
     ui.global::<Player>().set_art_full(full.unwrap_or_default());
     nav.set_can_back(!app.back.is_empty());
     nav.set_can_forward(!app.forward.is_empty());
+    columns::shown(ui, app);
+    decks::shown(ui, app);
 }
 
 fn go(ui: &AppWindow, app: &mut App, view: View) {
@@ -851,7 +919,40 @@ fn go(ui: &AppWindow, app: &mut App, view: View) {
             app.back.remove(0);
         }
         app.forward.clear();
+        left(ui, app);
+        start_at(ui, 0.);
     }
+    show(ui, app, view);
+}
+/// The page is left: how far down it was is kept for the way back.
+fn left(ui: &AppWindow, app: &mut App) {
+    let scrolled = ui.global::<Scrolled>();
+    app.scrolled.retain(|(v, _)| *v != app.view);
+    app.scrolled.push((app.view.clone(), scrolled.get_now()));
+    if app.scrolled.len() > 50 {
+        app.scrolled.remove(0);
+    }
+    scrolled.set_now(0.);
+}
+/// The page that comes starts this far down, and no further than it goes once it is laid out.
+fn start_at(ui: &AppWindow, y: f32) {
+    let scrolled = ui.global::<Scrolled>();
+    scrolled.set_to(y);
+    scrolled.set_turns(scrolled.get_turns() + 1);
+    if y != 0. {
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(30), move || {
+            if let Some(ui) = weak.upgrade() {
+                let scrolled = ui.global::<Scrolled>();
+                scrolled.set_settles(scrolled.get_settles() + 1);
+            }
+        });
+    }
+}
+/// Back or forward: the page as it was left.
+fn again_at(ui: &AppWindow, app: &mut App, view: View) {
+    left(ui, app);
+    start_at(ui, app.scrolled.iter().find(|(v, _)| *v == view).map_or(0., |(_, y)| *y));
     show(ui, app, view);
 }
 
@@ -912,6 +1013,7 @@ fn wear(ui: &AppWindow, app: &mut App) {
 fn dress(ui: &AppWindow, app: &App) {
     look::apply(ui, &app.dressed(), app.system_dark);
     song_look(ui, app);
+    columns::palette(ui, app);
 }
 
 /// The pictures that fill what room there is, at the size they have now.
@@ -1085,9 +1187,26 @@ fn show_lines(ui: &AppWindow, app: &App, active: Option<usize>, fresh: bool) {
     player.set_line(active.map_or(-1, |a| a as i32));
 }
 
+/// What is done about all that moves with the music: the bar, the words, what dances.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Moves {
+    Now,
+    /// The timer comes round for it in a moment.
+    Later,
+    /// The window is put away or behind another: only the clock goes on.
+    No,
+}
+
+/// How far along the bar is, in steps of about half a pixel of the longest bar there is:
+/// moving it by less paints it again for nothing.
+fn along(position: f32, duration: f32) -> f32 {
+    const STEPS: f32 = 1400.;
+    if duration > 0. { ((position / duration).clamp(0., 1.) * STEPS).round() / STEPS } else { 0. }
+}
+
 /// The clock, the sweep, and everything the workers have finished. Returns whether
 /// the lyric sweep is on screen and moving, which sets the timer's pace.
-fn tick(ui: &AppWindow, app: &mut App) -> bool {
+fn tick(ui: &AppWindow, app: &mut App, moves: Moves) -> bool {
     let st = app.engine.state();
     let player = ui.global::<Player>();
     // Discord gets the song and the clock; it only talks when something changed.
@@ -1115,15 +1234,30 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
         player.set_loading(loading);
     }
     // What went wrong with a song or an output is said, once.
-    if app.said != st.status {
+    // The next one TIDAL alone plays is said again, in the same words, and has its own way there.
+    let refused = st.queue.current().filter(|_| rillune_core::source::tidal::plays_in_tidal(&st.status)).map(|t| t.source_id.clone());
+    if app.said != st.status || refused.as_ref().is_some_and(|r| *r != app.menus.refused) {
         app.said.clone_from(&st.status);
         if !st.status.is_empty() && !st.status.starts_with("Preparing audio") && !matches!(&st.elsewhere, Some(e) if matches!(e.stage, rillune_core::devices::Stage::Lost(_))) {
             ui.global::<Nav>().invoke_say(shared(&provider::explain(&st.status)));
+            // Only TIDAL itself plays this one: the way there, beside the words, and the song's
+            // place in the bar says it as long as the song is there.
+            if let Some(id) = refused {
+                app.menus.refused = id;
+                ui.global::<Nav>().set_toast_action(shared(menus::IN_TIDAL));
+                player.set_from(shared("TIDAL · plays only in TIDAL's own app"));
+            }
         }
     }
-    player.set_elapsed(shared(&clock(f64::from(st.position))));
+    let elapsed = clock(f64::from(st.position));
+    let other = player.get_elapsed() != elapsed.as_str();
+    if other {
+        player.set_elapsed(shared(&elapsed));
+    }
     player.set_total(shared(&clock(f64::from(st.duration))));
-    player.set_progress(if st.duration > 0. { (st.position / st.duration).clamp(0., 1.) } else { 0. });
+    if moves == Moves::Now || other {
+        player.set_progress(along(st.position, st.duration));
+    }
     if !app.last_queue.as_ref().is_some_and(|q| Arc::ptr_eq(q, &st.queue)) {
         app.last_queue = Some(st.queue.clone());
         queue_changed(ui, app, &st);
@@ -1153,11 +1287,15 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
     }
     home::note(app, &st);
     app.autoplay(&st);
-    collect_workers(ui, app);
+    collect_workers(ui, app, moves == Moves::Now);
     steer::step(ui, app, &st);
     dj_step(app, &st);
+    mixing::step(ui, app, &st);
+    meet::step(ui, app);
+    decks::step(ui, app, &st);
     if let Some((query, since)) = &app.search_pending
         && since.elapsed() >= SEARCH_SETTLE
+        && !app.finder.busy()
     {
         let query = query.clone();
         app.search_pending = None;
@@ -1190,7 +1328,10 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
     });
     let now = f64::from(place) + app.settings.offset_for(st.queue.current().map_or("", |t| t.id.as_str()));
     let active = app.lyrics.active(now);
-    if app.lyric_shown != Some(active) {
+    // A new line begins with its own sweep. Going over to it is many pictures, which behind
+    // another window nobody sees: there it waits until the window can be seen again.
+    let line = app.lyric_shown != Some(active) && (app.lyric_shown.is_none() || frame::seen(ui) != frame::Seen::Covered);
+    if line {
         let fresh = app.lyric_shown.is_none();
         app.lyric_shown = Some(active);
         show_lines(ui, app, active, fresh);
@@ -1208,15 +1349,16 @@ fn tick(ui: &AppWindow, app: &mut App) -> bool {
             }
         })
         .unwrap_or(0.);
-    if (player.get_sweep() - sweep).abs() > 0.001 {
+    if (moves == Moves::Now || line) && (player.get_sweep() - sweep).abs() > 0.001 {
         player.set_sweep(sweep);
     }
+    columns::step(ui, app, &st, moves);
     let nav = ui.global::<Nav>();
-    let lyrics_visible = nav.get_page() == Page::Lyrics || nav.get_panel_visible();
-    st.playing && active.is_some() && lyrics_visible
+    let lyrics_visible = nav.get_page() == Page::Lyrics || if app.columns.on { app.columns.sings() } else { nav.get_panel_visible() };
+    st.playing && active.is_some() && lyrics_visible && moves != Moves::No
 }
 
-fn collect_workers(ui: &AppWindow, app: &mut App) {
+fn collect_workers(ui: &AppWindow, app: &mut App, moves: bool) {
     let player = ui.global::<Player>();
     let mut told = false;
     while let Ok(done) = app.prefs.done.try_recv() {
@@ -1224,7 +1366,23 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
         told = true;
     }
     sound::follow(ui, app);
-    words::follow(ui, app);
+    if moves && app.words.dancing && ui.global::<Nav>().get_page() == Page::Lyrics {
+        // The renderer keeps three places apart that are to be painted, and paints all that is
+        // between any more. The bars are many, so they do not go with the words and the clock.
+        let weak = ui.as_weak();
+        slint::Timer::single_shot(Duration::from_millis(20), move || {
+            WEAR.with(|w| {
+                if let Some(app) = w.borrow().as_ref().and_then(std::rc::Weak::upgrade)
+                    && let Ok(mut app) = app.try_borrow_mut()
+                    && let Some(ui) = weak.upgrade()
+                {
+                    words::follow(&ui, &mut app);
+                }
+            });
+        });
+    } else if moves {
+        words::follow(ui, app);
+    }
     if told || app.prefs.moving() {
         prefs::fill(ui, app);
     }
@@ -1243,6 +1401,7 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
     saving::look(ui, app);
     let st = app.engine.state();
     devices::look(ui, app, &st);
+    prefs::tidal_gone(ui, app);
     home::step(app);
     import::step(app);
     while let Some(rillune_core::seek::Found { query, tracks: found, .. }) = app.cloud.next() {
@@ -1317,6 +1476,7 @@ fn collect_workers(ui: &AppWindow, app: &mut App) {
         };
         app.prefs.done_say(ui, &note);
         app.tiles_stale = true;
+        columns::imported(app);
         if app.view.page == Page::Library {
             load_library(ui, app);
         }
@@ -1371,10 +1531,28 @@ fn words_font(name: &str) -> &'static str {
         ("DejaVu Serif", "DejaVu Sans Mono")
     };
     match name {
+        #[cfg(target_os = "linux")]
+        "Serif" => system_font("serif", serif),
+        #[cfg(target_os = "linux")]
+        "Mono" => system_font("monospace", mono),
         "Serif" => serif,
         "Mono" => mono,
         _ => "Inter",
     }
+}
+/// The typeface this Linux has for a kind of them: which ones are there differs with every one.
+#[cfg(target_os = "linux")]
+fn system_font(kind: &'static str, otherwise: &'static str) -> &'static str {
+    static FOUND: std::sync::Mutex<Vec<(&str, &str)>> = std::sync::Mutex::new(Vec::new());
+    let mut found = FOUND.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some((_, font)) = found.iter().find(|(k, _)| *k == kind) {
+        return font;
+    }
+    let said = std::process::Command::new("fc-match").args(["-f", "%{family[0]}", kind]).output().ok();
+    let name = said.filter(|o| o.status.success()).and_then(|o| String::from_utf8(o.stdout).ok()).filter(|n| !n.trim().is_empty());
+    let font = name.map_or(otherwise, |n| &*n.trim().to_owned().leak());
+    found.push((kind, font));
+    font
 }
 /// Everything larger or smaller than the system draws it, as it was asked for.
 fn zoom(ui: &AppWindow, percent: u32) {
@@ -1423,6 +1601,10 @@ fn rest(ui: &AppWindow, app: &mut App) {
         app.seek.forget();
         // The cards of a search hold their covers; they are made again when it is shown.
         ui.global::<Lists>().set_found_cards(ModelRc::default());
+    }
+    // So do the artists and albums of the library.
+    if app.view.page != Page::Library {
+        ui.global::<Lists>().set_grid(ModelRc::default());
     }
     // So do Home's shelves, and Home is made again whenever it is shown.
     if app.view.page != Page::Home {
@@ -1553,11 +1735,16 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     std::fs::create_dir_all(&data)?;
     rillune_core::source::subsonic::load(&data);
     rillune_core::source::spotify::forget_sign_in(&data);
-    let store = Store::open(&data.join("library.sqlite"))?;
+    // One that cannot be read at all stays where it is, and a new one beside it is opened.
+    let (store, beside) = Store::open_resilient(&data.join("library.sqlite"))?;
+    let library = store.path().unwrap_or_else(|| data.join("library.sqlite"));
     let mut settings: Settings = store.state("settings").unwrap_or_default();
+    measure::mark("the library is open");
     // Opened here, it opens here the next time.
     settings.edition = "slim".into();
-    if rillune_core::theme::skin(&settings.theme) != rillune_core::theme::Skin::Rillune {
+    // The Columns design is drawn here as well.
+    let columns = rillune_core::theme::skin(&settings.theme) == rillune_core::theme::Skin::Columns;
+    if !columns && rillune_core::theme::skin(&settings.theme) != rillune_core::theme::Skin::Rillune {
         settings.theme = "Rillune".into();
     }
     if settings.music_source == rillune_core::source::spotify::SOURCE {
@@ -1572,13 +1759,18 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     let engine = Engine::new(settings.clone(), queue, data.join("audio-cache"));
 
     rillune_core::memory::thrift();
+    measure::mark("the engine runs");
     frame::backend()?;
     let ui = AppWindow::new()?;
+    measure::mark("the pages are there, empty");
     // What the start needed and nothing else does.
     slint::Timer::single_shot(Duration::from_secs(15), rillune_core::memory::give_back);
     // What the files leave open is looked up once everything else has settled.
     rillune_core::musicbrainz::allow();
-    slint::Timer::single_shot(Duration::from_secs(25), || rillune_core::musicbrainz::start(rillune_core::store::data_dir().join("library.sqlite")));
+    slint::Timer::single_shot(Duration::from_secs(25), {
+        let library = library.clone();
+        move || rillune_core::musicbrainz::start(library)
+    });
     ui.set_frameless(true);
     ui.global::<Nav>().set_apple(cfg!(target_os = "macos") || std::env::var_os("RILLUNE_LOOK_MAC").is_some());
     let held = Rc::new(RefCell::new(Covers::default()));
@@ -1599,7 +1791,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
             cache: data.join("audio-cache"),
             covers: data.join("covers"),
             lyrics: data.join("lyrics"),
-            database: data.join("library.sqlite"),
+            database: library,
             lyrics_source: settings.lyrics_source.clone(),
             quality: rillune_core::source::Quality::from_setting(&settings.quality),
             offline: settings.offline,
@@ -1607,7 +1799,8 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         wake,
     );
     let app = Rc::new(RefCell::new(App {
-        engine,
+        columns: columns::load(&store, columns),
+        engine: std::sync::Arc::new(engine),
         store,
         unmuted: if settings.volume > 0. { settings.volume } else { 0.65 },
         songs: SongModel::new(held.clone(), covers::ROW),
@@ -1618,11 +1811,16 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         pressed: None,
         up_next: SongModel::new(held.clone(), covers::ROW),
         ideas: SongModel::new(held.clone(), covers::ROW),
+        smart: smart::Smarts::new(held.clone()),
+        mixing: mixing::Mixer::new(),
+        meet: meet::Meeting::default(),
+        decks: decks::Table::new(),
         covers: held,
         mix: Vec::new(),
         view: View { page: Page::Home, collection: None },
         back: Vec::new(),
         forward: Vec::new(),
+        scrolled: Vec::new(),
         library_offset: 0,
         lyrics: Lyrics::default(),
         lyric_for: String::new(),
@@ -1632,6 +1830,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         seek: rillune_core::seek::Seek::new(wake),
         cloud: rillune_core::seek::Seek::new(wake),
         search_pending: None,
+        finder: finder::Finder::default(),
         swapped: false,
         searching: false,
         art: rillune_core::art::Art::new(data.join("covers"), wake),
@@ -1697,13 +1896,19 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         nav.set_drawer(a.slim.drawer.clamp(260., 480.));
         nav.set_panel_wide(a.slim.wide.clamp(260., 720.));
         ui.global::<Player>().set_volume(a.settings.volume);
+        measure::mark("the rest is ready");
         dress(&ui, &a);
+        measure::mark("its colours");
         prefs::basics(&ui, &a);
         sound::fill(&ui, &a);
         a.words.translated = a.settings.auto_translate;
         words::style(&ui, &a);
+        measure::mark("the settings");
+        smart::load(&a);
         load_sidebar(&ui, &mut a);
-        show(&ui, &mut a, View { page: Page::Home, collection: None });
+        measure::mark("the sidebar");
+        show(&ui, &mut a, View { page: if columns { Page::Library } else { Page::Home }, collection: None });
+        measure::mark("Home");
         let st = a.engine.state();
         queue_changed(&ui, &mut a, &st);
         a.last_queue = Some(st.queue.clone());
@@ -1715,8 +1920,13 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         if resume || std::env::var_os("RILLUNE_PLAY").is_some() {
             let _ = a.engine.send(Command::Play);
         }
+        // A library that can only be read, or that a newer Rillune made: the listener is told.
+        if let Some(notice) = beside.or_else(|| a.store.notice()) {
+            ui.global::<Nav>().invoke_say(shared(&notice));
+        }
     }
 
+    measure::mark("the song");
     WEAR.with(|w| *w.borrow_mut() = Some(Rc::downgrade(&app)));
     // How large the pictures are that fill what room there is: decoded again once the
     // window has come to rest at a size.
@@ -1758,19 +1968,23 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     let a = app.clone();
     let weak = ui.as_weak();
     let pacer = Rc::downgrade(&timer);
-    let look = move || {
+    let look = move |asked: bool| {
         let Some(ui) = weak.upgrade() else { return };
         // Asked for from inside something that has the app: the timer will come round.
         let Ok(mut app) = a.try_borrow_mut() else { return };
-        let sweeping = tick(&ui, &mut app);
+        let shown = frame::seen(&ui) == frame::Seen::Yes;
+        // While the timer comes round this often anyway, what moves moves with it alone. The
+        // engine asks five times a second, and each time would be a picture more.
+        let often = pacer.upgrade().is_some_and(|t| t.interval() <= Duration::from_millis(50));
+        let sweeping = tick(&ui, &mut app, if !shown { Moves::No } else if asked && often { Moves::Later } else { Moves::Now });
         if rillune_core::memory::asked_for() {
             told(&app);
         }
         rest(&ui, &mut app);
-        let busy = app.search_pending.is_some() || app.searching || app.refill.busy() || app.art.busy() || app.imports.is_some() || app.prefs.moving();
-        let pace = if app.sound.open {
+        let busy = app.search_pending.is_some() || app.searching || app.refill.busy() || app.art.busy() || app.imports.is_some() || app.prefs.moving() || app.meet.sounds();
+        let pace = if shown && app.sound.open {
             40
-        } else if sweeping || app.words.dancing {
+        } else if shown && (sweeping || app.words.dancing) {
             50
         } else if busy {
             100
@@ -1789,7 +2003,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     timer.start(slint::TimerMode::Repeated, Duration::from_millis(250), || {
         LOOK.with(|l| {
             if let Some(look) = l.borrow().as_ref() {
-                look();
+                look(false);
             }
         });
     });
@@ -1834,9 +2048,13 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     }
 
     let _soak = shots::soak(&ui).or_else(|| shots::monkey(&ui));
+    let _pace = shots::pace(&ui);
+    let _hunt = shots::hunt(&ui);
+    let _measure = measure::begin(&ui);
     let _tour = std::env::var_os("RILLUNE_SLIM_SHOTS").map(|dir| shots::tour(&ui, PathBuf::from(dir)));
 
     ui.show()?;
+    shots::place(&ui);
     // The window's own handle exists once the loop has it on screen.
     let a = app.clone();
     let weak = ui.as_weak();
@@ -1856,18 +2074,18 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         }
     });
     frame::listen(&ui);
+    let a = app.clone();
+    let weak = ui.as_weak();
+    frame::at_the_end(move || {
+        if let (Some(ui), Ok(mut app)) = (weak.upgrade(), a.try_borrow_mut()) {
+            leave(&ui, &mut app);
+        }
+    });
     slint::run_event_loop_until_quit()?;
+    frame::last_words();
     let _ = ui.hide();
 
-    let mut app = app.borrow_mut();
-    app.slim.panel = ui.global::<Nav>().get_panel_shown();
-    let st = app.engine.state();
-    let mut q = st.queue.as_ref().clone();
-    q.position = st.position;
-    q.resume_playing = (app.open_full || app.open_classic) && st.playing;
-    let _ = app.store.save_state("queue", &q);
-    let _ = app.store.save_state("settings", &app.settings);
-    let _ = app.store.save_state("slim", &app.slim);
+    let app = app.borrow();
     Ok(if app.open_classic {
         Exit::Classic
     } else if app.open_full {
@@ -1877,15 +2095,40 @@ fn run_until_exit() -> anyhow::Result<Exit> {
     })
 }
 
+/// What is kept when the program ends: the queue and where its song was, the settings, the window.
+fn leave(ui: &AppWindow, app: &mut App) {
+    app.slim.panel = ui.global::<Nav>().get_panel_shown();
+    let st = app.engine.state();
+    let mut q = st.queue.as_ref().clone();
+    q.position = st.position;
+    q.resume_playing = (app.open_full || app.open_classic) && st.playing;
+    let _ = app.store.save_state("queue", &q);
+    let _ = app.store.save_state("settings", &app.settings);
+    let _ = app.store.save_state("slim", &app.slim);
+}
+
+/// Whether closing the window leaves Rillune playing: it was asked to, and there is something
+/// to come back by, the tray or a Mac's Dock.
+fn stays(app: &App) -> bool {
+    app.settings.keep_in_tray && (app.desk.tray.is_some() || frame::DOCK)
+}
+
 fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     let player = ui.global::<Player>();
     let a = app.clone();
     player.on_toggle(move || {
-        let _ = a.borrow().engine.send(Command::Toggle);
+        let mut app = a.borrow_mut();
+        if !decks::toggled(&mut app) {
+            let _ = app.engine.send(Command::Toggle);
+        }
     });
     let a = app.clone();
     player.on_next(move || {
         let mut app = a.borrow_mut();
+        // The decks have no next song: what the queue holds waits.
+        if app.decks.open() {
+            return;
+        }
         if let Some(track) = app.engine.state().queue.current().cloned() {
             app.heard(&track, true);
         }
@@ -1893,7 +2136,10 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     });
     let a = app.clone();
     player.on_previous(move || {
-        let _ = a.borrow().engine.send(Command::Previous);
+        let app = a.borrow();
+        if !app.decks.open() {
+            let _ = app.engine.send(Command::Previous);
+        }
     });
     let a = app.clone();
     player.on_seek(move |f| {
@@ -1905,7 +2151,8 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     let weak = ui.as_weak();
     player.on_set_volume(move |v| {
         let mut app = a.borrow_mut();
-        if devices::volume(&app, v) {
+        // The decks sound here, wherever the ordinary player does.
+        if !app.decks.open() && devices::volume(&app, v) {
             if let Some(ui) = weak.upgrade() {
                 ui.global::<Player>().set_volume(v);
             }
@@ -1916,6 +2163,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
             app.unmuted = v;
         }
         let _ = app.engine.send(Command::Volume(v * app.desk.scale()));
+        wake();
         if let Some(ui) = weak.upgrade() {
             ui.global::<Player>().set_volume(v);
         }
@@ -1925,7 +2173,9 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     player.on_mute(move || {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();
-        if let Some(v) = devices::mute(&mut app) {
+        if !app.decks.open()
+            && let Some(v) = devices::mute(&mut app)
+        {
             ui.global::<Player>().set_volume(v);
             return;
         }
@@ -1977,6 +2227,11 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     nav.on_navigate(move |page| {
         let Some(ui) = weak.upgrade() else { return };
         let mut app = a.borrow_mut();
+        // Settings is a layer over the page, not a page of its own: as a page it was blank.
+        if page == Page::Settings {
+            prefs::open(&ui, &mut app, true);
+            return;
+        }
         if page == Page::Library {
             app.library_offset = 0;
         }
@@ -1990,7 +2245,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         if let Some(view) = app.back.pop() {
             let here = app.view.clone();
             app.forward.push(here);
-            show(&ui, &mut app, view);
+            again_at(&ui, &mut app, view);
         }
     });
     let a = app.clone();
@@ -2001,7 +2256,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         if let Some(view) = app.forward.pop() {
             let here = app.view.clone();
             app.back.push(here);
-            show(&ui, &mut app, view);
+            again_at(&ui, &mut app, view);
         }
     });
     let a = app.clone();
@@ -2107,7 +2362,13 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         load_sidebar(&ui, &mut app);
     });
     menus::wire(ui, app);
+    columns::wire(ui, app);
     list::wire(ui, app);
+    smart::wire(ui, app);
+    mixing::wire(ui, app);
+    meet::wire(ui, app);
+    decks::wire(ui, app);
+    about::wire(ui, app);
     saving::wire(ui, app);
     devices::wire(ui, app);
     home::wire(ui, app);
@@ -2229,6 +2490,18 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     });
     let a = app.clone();
     let weak = ui.as_weak();
+    ui.global::<Prefs>().on_tidal(move |what, link| {
+        let Some(ui) = weak.upgrade() else { return };
+        let mut app = a.borrow_mut();
+        if what.as_str() == "paste" {
+            // The address the listener copied out of the browser's bar, from the box in the row.
+            prefs::tidal_paste(&ui, &mut app, link.as_str());
+        } else {
+            prefs::tidal(&ui, &mut app, what.as_str());
+        }
+    });
+    let a = app.clone();
+    let weak = ui.as_weak();
     nav.on_show_settings(move |shown| {
         let Some(ui) = weak.upgrade() else { return };
         prefs::open(&ui, &mut a.borrow_mut(), shown);
@@ -2247,12 +2520,14 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         app.system_dark = ui.get_system_dark();
         dress(&ui, &app);
     });
-    // Closing ends the app, unless it was asked to wait in the tray.
+    // Closing ends the app, unless it was asked to wait in the tray or the Dock.
     let a = app.clone();
     ui.window().on_close_requested(move || {
-        let app = a.borrow();
-        if !(app.settings.keep_in_tray && app.desk.tray.is_some()) {
+        if !stays(&a.borrow()) {
             let _ = slint::quit_event_loop();
+        } else if frame::to_dock() {
+            // The Dock brings back the whole program, not a window that was closed.
+            return slint::CloseRequestResponse::KeepWindowShown;
         }
         slint::CloseRequestResponse::HideWindow
     });
@@ -2271,11 +2546,10 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
                 let _ = slint::quit_event_loop();
             }
             _ => {
-                let app = a.borrow();
-                if app.settings.keep_in_tray && app.desk.tray.is_some() {
-                    let _ = ui.hide();
-                } else {
+                if !stays(&a.borrow()) {
                     let _ = slint::quit_event_loop();
+                } else if !frame::to_dock() {
+                    let _ = ui.hide();
                 }
             }
         }
@@ -2376,6 +2650,7 @@ fn open(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
                 home::play_when_here(app, key);
                 home::open(ui, app, what, key);
             }
+            "smart" => smart::play(app, key, false),
             _ => {
                 let tracks = home::songs(app, what, key);
                 if !tracks.is_empty() {
@@ -2407,6 +2682,7 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
     let lists = ui.global::<Lists>();
     let query = query.trim();
     if query.is_empty() {
+        app.finder.forget();
         app.found_local.set(Vec::new());
         app.found_online.set(Vec::new());
         app.found_cloud.set(Vec::new());
@@ -2419,28 +2695,8 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
         lists.set_searching(false);
         return;
     }
-    let found = app.store.page(query, "", "Title", 0, 60).unwrap_or_default();
-    let lower = query.to_lowercase();
-    let mut names: Vec<String> = Vec::new();
-    for t in &found {
-        if t.artist.to_lowercase().contains(&lower) && !names.iter().any(|n| n.eq_ignore_ascii_case(&t.artist)) {
-            names.push(t.artist.clone());
-        }
-    }
-    let artists: Vec<Tile> = names
-        .iter()
-        .take(5)
-        .map(|name| {
-            let n = app.store.count_group("Artist", name).unwrap_or(0);
-            let cover = group_cover(app, "Artist", name);
-            tile(app, name, &format!("Artist · {}", plural(n, "song")), cover.as_deref(), "artist", name)
-        })
-        .collect();
-    lists.set_found_artists(tiles(artists));
-    let here: Vec<Track> = found.into_iter().take(20).collect();
-    app.want_art(here.iter().take(8));
-    app.found_local.set(here);
-    app.found_local.set_playing(&app.last_track);
+    lists.set_found_artists(ModelRc::default());
+    finder::ask(app, query);
     lists.set_search_note(SharedString::default());
     lists.set_cloud_note(SharedString::default());
     app.search_pending = Some((query.to_owned(), Instant::now()));
@@ -2450,6 +2706,47 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
 mod tests {
     use super::*;
 
+    /// A page the window can be sent to is drawn somewhere; Settings is the one layer among
+    /// them, and navigating to it opens the layer (the Browse tile "Settings" left a blank page).
+    #[test]
+    fn every_page_is_drawn_and_settings_is_a_layer() {
+        let state = include_str!("../ui/state.slint");
+        let app = include_str!("../ui/app.slint");
+        let pages = state.split("export enum Page {").nth(1).and_then(|t| t.split('}').next()).unwrap();
+        for page in pages.split(',').map(str::trim).filter(|p| !p.is_empty()) {
+            if page == "settings" {
+                assert!(app.contains("Nav.settings-shown") && !app.contains("Nav.page == Page.settings"));
+                continue;
+            }
+            assert!(app.contains(&format!("Nav.page == Page.{page}")), "nothing draws the {page} page");
+        }
+        let browse = include_str!("../ui/pages.slint");
+        assert!(browse.contains("if (t.page == Page.settings) { Nav.show-settings(true); return; }"));
+    }
+
+    /// Every layer that can hold the keyboard gives it back to the window's keys when it
+    /// closes: a menu's FocusScope that went took the keys with it, and Esc, the space bar and
+    /// every other shortcut stopped answering until something was clicked.
+    #[test]
+    fn the_keys_come_back_when_a_layer_closes() {
+        let app = include_str!("../ui/app.slint");
+        let state = include_str!("../ui/state.slint");
+        let open = state.split("out property <int> open:").nth(1).and_then(|t| t.split(';').next()).unwrap();
+        let mut layers = 0;
+        for line in app.lines().map(str::trim).filter(|l| l.starts_with("if ") && (l.contains("Layer {") || l.contains("QuickSave {"))) {
+            let when = line.trim_start_matches("if ").split(':').next().unwrap().trim_start_matches('(');
+            let shown = when.split([' ', ')']).next().unwrap();
+            assert!(open.contains(&format!("({shown} ?")), "{shown} opens a layer the keys do not come back from");
+            layers += 1;
+        }
+        assert_eq!(layers, open.matches('?').count());
+        assert!(app.contains("if (root.layers < root.layers-were && !Nav.typing) { root.keys-back(); }"));
+        // The keys take the keyboard back a tick later, not in the change the layer closes in,
+        // and they hold it from the start so the shortcuts answer before anything is clicked.
+        assert!(app.contains("if (Layers.open == 0) { keys.focus(); } else { Layers.tops += 1; }"));
+        assert!(app.contains("init => { self.focus(); }"));
+    }
+
     #[test]
     fn what_was_set_in_the_old_window_comes_along() {
         let s = moved_in(Old { pinned: vec![3, 1], playlist_covers: [(3, "C:/a.png".into())].into(), lyrics_font: "Serif".into(), font_size: "Large".into() });
@@ -2457,6 +2754,32 @@ mod tests {
         assert!(!s.follow_song, "a song may change the accent only where that was set in this window");
         let s = moved_in(Old::default());
         assert_eq!((s.pinned.len(), s.words_font.as_str(), s.text_size), (0, "Sans", 100));
+    }
+
+    /// The same cards again are not made again, and one that is different is the only one.
+    #[test]
+    fn cards_that_are_shown_keep_what_is_the_same() {
+        let card = |key: &str, title: &str| Tile { key: key.into(), title: title.into(), ..Tile::default() };
+        let shown = tiles(vec![card("a", "A"), card("b", "B"), card("c", "C")]);
+        let titles = |m: &ModelRc<Tile>| m.iter().map(|t| t.title.to_string()).collect::<String>();
+        renew(&shown, vec![card("a", "A"), card("b", "X"), card("c", "C")], false, |_| panic!("made anew"));
+        assert_eq!(titles(&shown), "AXC");
+        // Other things are another list, where that matters for how far it is scrolled.
+        let mut other = None;
+        renew(&shown, vec![card("d", "D")], false, |m| other = Some(m));
+        assert_eq!((titles(&shown), titles(&other.unwrap())), ("AXC".into(), "D".into()));
+        renew(&shown, vec![card("d", "D")], true, |_| panic!("made anew"));
+        assert_eq!(titles(&shown), "D");
+        renew(&shown, vec![card("d", "D"), card("e", "E")], true, |_| panic!("made anew"));
+        assert_eq!(titles(&shown), "DE");
+    }
+
+    #[test]
+    fn the_bar_goes_by_steps_that_show() {
+        assert_eq!(along(0., 0.), 0.);
+        assert_eq!(along(500., 200.), 1.);
+        assert_eq!(along(50., 200.), along(50.01, 200.));
+        assert!((along(77., 200.) - 0.385).abs() < 0.0004);
     }
 
     #[test]

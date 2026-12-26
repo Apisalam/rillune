@@ -191,18 +191,10 @@ impl Options {
 /// the listener attached plays is only played.
 pub fn may(track: &Track) -> Result<(), &'static str> {
     let source = track.source.as_str();
-    // TIDAL's own songs are kept for a subscriber, as its approval allows; whether the plan
-    // gives the whole song is asked of TIDAL when it is fetched.
+    // TIDAL's own songs never, signed in or not, and whatever TIDAL would give: Rillune has no
+    // authorization to keep them.
     if crate::source::tidal::is_tidal(track) {
-        use crate::source::tidal;
-        return if !tidal::signed_in() {
-            Err("Sign in to TIDAL with your subscription to keep its songs.")
-        } else if tidal::previews_only() {
-            // Known already: nothing is queued that could only fail.
-            Err(tidal::NOT_KEPT)
-        } else {
-            Ok(())
-        };
+        return Err(crate::source::tidal::NOT_KEPT);
     }
     if source == crate::source::spotify::SOURCE || source.starts_with("Spotify") || source.starts_with("TIDAL") {
         return Err("Songs from Spotify are played, and not saved.");
@@ -347,7 +339,7 @@ impl Source for Pipe {
 /// The part of a file between two moments, with the sound that is wanted on it.
 pub fn sound(ffmpeg: &Path, file: &Path, rate: u32, from: f64, to: f64, shape: Option<&Shape>) -> Result<Box<dyn Source<Item = f32> + Send>> {
     let mut pipe = Pipe::open(ffmpeg, file, rate)?;
-    let at = |seconds: f64| (seconds.max(0.) * f64::from(rate)).round() as usize * 2;
+    let at = |seconds: f64| (crate::outside::seconds(seconds) * f64::from(rate)).round() as usize * 2;
     let skip = at(from);
     // The place is counted in samples, so that a cut is where it was asked for.
     for _ in 0..skip {
@@ -524,19 +516,6 @@ fn tag(file: &Path, track: &Track, title: &str, options: &Options, extras: &Extr
     if options.lyrics && !extras.lyrics.is_empty() {
         t.insert_text(ItemKey::Lyrics, extras.lyrics.clone());
     }
-    // A song kept from TIDAL says so in its own tags, whatever its name or folder becomes:
-    // its plays are TIDAL's to hear of, and its plan is asked about.
-    if crate::source::tidal::is_tidal(track) && !track.source_id.is_empty() {
-        use lofty::tag::{ItemValue, TagItem, TagType};
-        let id = track.source_id.clone();
-        // A key of one's own is not in lofty's lists, so it is put in as it is: a comment of
-        // that name in FLAC and Ogg, a freeform atom in MP4, the source's address in ID3.
-        t.insert_unchecked(match kind {
-            TagType::Id3v2 => TagItem::new(ItemKey::AudioSourceUrl, ItemValue::Locator(format!("{TIDAL_TRACK}{id}"))),
-            TagType::Mp4Ilst => TagItem::new(ItemKey::Unknown(format!("----:com.apple.iTunes:{TIDAL_TAG}")), ItemValue::Text(id)),
-            _ => TagItem::new(ItemKey::Unknown(TIDAL_TAG.into()), ItemValue::Text(id)),
-        });
-    }
     if options.cover
         && let Some(cover) = extras.cover.as_deref()
         && let Ok(bytes) = std::fs::read(cover)
@@ -549,7 +528,8 @@ fn tag(file: &Path, track: &Track, title: &str, options: &Options, extras: &Extr
     Ok(())
 }
 
-/// The tag a song kept from TIDAL carries its id in.
+/// The tag an earlier build put the id of a song it kept from TIDAL in. It is only read now:
+/// nothing is kept from TIDAL.
 const TIDAL_TAG: &str = "TIDAL_ID";
 const TIDAL_TRACK: &str = "https://tidal.com/browse/track/";
 
@@ -579,6 +559,24 @@ pub fn tidal_id_of(file: &Path) -> Option<String> {
 pub(crate) fn tag_for_test(file: &Path, track: &Track) {
     tag(file, track, &track.title, &Options::default(), &Extras::default()).unwrap();
 }
+/// Marks a file as earlier builds marked a song they kept from TIDAL: a comment of that name in
+/// FLAC and Ogg, a freeform atom in MP4, the source's address in ID3.
+#[cfg(test)]
+pub(crate) fn mark_for_test(file: &Path, id: &str) {
+    use lofty::{
+        config::WriteOptions,
+        file::{AudioFile, TaggedFileExt},
+        tag::{ItemKey, ItemValue, TagItem, TagType},
+    };
+    let mut tagged = lofty::read_from_path(file).unwrap();
+    let kind = tagged.primary_tag_type();
+    tagged.primary_tag_mut().unwrap().insert_unchecked(match kind {
+        TagType::Id3v2 => TagItem::new(ItemKey::AudioSourceUrl, ItemValue::Locator(format!("{TIDAL_TRACK}{id}"))),
+        TagType::Mp4Ilst => TagItem::new(ItemKey::Unknown(format!("----:com.apple.iTunes:{TIDAL_TAG}")), ItemValue::Text(id.into())),
+        _ => TagItem::new(ItemKey::Unknown(TIDAL_TAG.into()), ItemValue::Text(id.into())),
+    });
+    tagged.save_to_path(file, WriteOptions::default()).unwrap();
+}
 
 /// Words with their times, as other players read them.
 pub fn lyric_text(l: &crate::lyrics::Lyrics) -> String {
@@ -595,7 +593,7 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
     // Without FFmpeg there is what this program can make by itself.
     let bare = !ffmpeg.is_file();
     anyhow::ensure!(!bare || matches!(options.format.as_str(), "same" | "flac" | "wav"), "Downloading in that format needs FFmpeg. Settings has a button that gets it.");
-    std::fs::create_dir_all(folder).map_err(|e| anyhow::anyhow!("The folder cannot be used: {e}"))?;
+    std::fs::create_dir_all(folder).map_err(|e| anyhow::anyhow!(crate::outside::unwritten(&e)))?;
     let found = if bare { crate::bare::probe(source) } else { probe(ffmpeg, source) };
     let duration = if found.duration > 0. { found.duration } else { track.duration };
     let (from, end) = (options.from.max(0.), options.end(duration));
@@ -686,6 +684,9 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
             let title = if name.is_empty() { track.title.clone() } else { name.clone() };
             // A file without its tags is better than no file.
             let _ = tag(&temp, track, &title, options, extras);
+            if ending == "flac" {
+                crate::flac::check(&temp, canceled)?;
+            }
             let stem = if name.is_empty() { stem.clone() } else { crate::download::sanitize(&format!("{stem} - {:02} {name}", i + 1), "Part") };
             let mut path = free(folder, &stem, ending);
             let mut moved = std::fs::rename(&temp, &path);
@@ -722,21 +723,33 @@ pub fn make(ffmpeg: &Path, source: &Path, track: &Track, options: &Options, fold
 /// it has come, in bytes.
 pub fn recording(tools: &Tools, track: &Track, cache: &Path, quality: crate::source::Quality, canceled: &dyn Fn() -> bool, told: &mut dyn FnMut(u64, u64)) -> Result<(Track, PathBuf)> {
     may(track).map_err(|e| anyhow::anyhow!(e))?;
-    if crate::source::tidal::is_tidal(track) {
-        let dir = cache.join("keeping");
-        std::fs::create_dir_all(&dir)?;
-        let (track, p) = provider::keep_tidal(track, &dir, quality)?;
-        wait(&p, canceled, told)?;
-        return Ok((track, p.done_path.clone()));
-    }
     let ready = provider::prepare(tools, track, cache, false, quality, canceled)?;
     anyhow::ensure!(ready.stream.is_none() && may(&ready.track).is_ok(), "It comes from a source you attached, and those are not saved.");
     let Some(p) = ready.progress.clone() else {
         anyhow::ensure!(ready.path.is_file(), "The file is not there any more.");
+        whole(track, &ready.path, cache, canceled)?;
         return Ok((ready.track, ready.path));
     };
     wait(&p, canceled, told)?;
+    whole(track, &p.done_path, cache, canceled)?;
     Ok((ready.track, p.done_path.clone()))
+}
+
+/// A broken FLAC from a service does not become a download, in FLAC or anything else. Its copy
+/// in the cache goes, so that the next try fetches it anew. Only what lies in the cache is
+/// Rillune's to delete: a song from a service may be played from the listener's own file, and
+/// that one stays, whatever the song is called.
+fn whole(track: &Track, file: &Path, cache: &Path, canceled: &dyn Fn() -> bool) -> Result<()> {
+    if track.is_local() || !file.starts_with(cache) {
+        return Ok(());
+    }
+    match crate::flac::check(file, canceled) {
+        Err(e) if !canceled() => {
+            let _ = std::fs::remove_file(file);
+            Err(e)
+        }
+        r => r,
+    }
 }
 
 /// Until a song is all here, saying how far it is.
@@ -967,21 +980,49 @@ mod tests {
         let _ = std::fs::remove_dir_all(dir);
     }
 
+    /// A song from a service can be played from the listener's own file, when that is the best copy
+    /// there is, and is still called the service's. The file is theirs all the same.
+    #[test]
+    fn a_listeners_own_file_is_never_deleted_whatever_it_stands_in_for() {
+        let dir = std::env::temp_dir().join(format!("rillune-own-stays-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let (cache, music) = (dir.join("cache"), dir.join("music"));
+        std::fs::create_dir_all(&cache).unwrap();
+        std::fs::create_dir_all(&music).unwrap();
+        let (kept, own) = (cache.join("kept.audio"), music.join("Low Tide.flac"));
+        for file in [&kept, &own] {
+            std::fs::write(file, b"fLaC and then nothing that makes sense").unwrap();
+        }
+        let song = Track { source: provider::MUSIC.into(), plays_from: "Local".into(), codec: "FLAC".into(), ..track() };
+        assert!(whole(&song, &kept, &cache, &|| false).is_err() && !kept.exists());
+        assert!(whole(&song, &own, &cache, &|| false).is_ok());
+        assert!(own.exists(), "the listener's own file is gone");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
     #[test]
     fn what_may_not_be_saved_is_not() {
         for source in ["Spotify", "Spotify import", "TIDAL import"] {
             assert!(may(&Track { source: source.into(), ..track() }).is_err(), "{source}");
         }
-        // TIDAL's own songs only for a listener signed in with a plan.
+        // TIDAL's own songs never, signed in or not, whatever TIDAL would give.
         let tidal = Track { source: crate::source::tidal::SOURCE.into(), id: "tidal:1".into(), source_id: "1".into(), ..track() };
-        assert_eq!(may(&tidal).is_ok(), crate::source::tidal::signed_in() && !crate::source::tidal::previews_only());
+        assert_eq!(may(&tidal), Err(crate::source::tidal::NOT_KEPT));
+        // Nor is one fetched to be made into a file, whatever asks for it: nothing is written.
+        let dir = std::env::temp_dir().join(format!("rillune-never-kept-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        for t in [tidal.clone(), Track { source: "Something else".into(), ..tidal.clone() }] {
+            let why = recording(&provider::Tools::default(), &t, &dir, crate::source::Quality::Max, &|| false, &mut |_, _| ()).err().expect("it was fetched");
+            assert_eq!(why.to_string(), crate::source::tidal::NOT_KEPT);
+        }
+        assert!(!dir.exists(), "something was written for a TIDAL song");
         for source in ["Local", provider::MUSIC, "SoundCloud", crate::source::subsonic::SOURCE, crate::source::archive::SOURCE] {
             assert!(may(&Track { source: source.into(), ..track() }).is_ok(), "{source}");
         }
     }
 
     #[test]
-    fn a_song_kept_from_tidal_carries_its_id() {
+    fn a_file_marked_as_kept_from_tidal_is_known_and_made_into_nothing() {
         let dir = std::env::temp_dir().join(format!("rillune-kept-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let tone: Vec<f32> = (0..44_100 * 2).map(|i| ((i / 2) as f32 * 0.05).sin() * 0.5).collect();
@@ -989,8 +1030,11 @@ mod tests {
         for f in [&kept, &own] {
             crate::bare::encode(&mut tone.iter().copied(), 44_100, "flac", false, f, &|| false, &mut |_| ()).unwrap();
         }
-        let tidal = Track { title: "Kept".into(), source: crate::source::tidal::SOURCE.into(), id: "tidal:164866043".into(), source_id: "164866043".into(), ..track() };
-        tag_for_test(&kept, &tidal);
+        let mark = |f: &Path| {
+            tag_for_test(f, &Track { title: "Kept".into(), ..track() });
+            mark_for_test(f, "164866043");
+        };
+        mark(&kept);
         tag_for_test(&own, &Track { title: "Mine".into(), ..track() });
         assert_eq!(tidal_id_of(&kept).as_deref(), Some("164866043"));
         assert_eq!(tidal_id_of(&own), None);
@@ -1001,10 +1045,19 @@ mod tests {
                 let f = dir.join(format!("kept.{ending}"));
                 let made = Command::new(&ffmpeg).args(["-v", "error", "-y", "-f", "lavfi", "-i", "sine=f=330:d=2:r=48000", "-c:a", codec]).arg(&f).status().unwrap();
                 assert!(made.success(), "{ending}");
-                tag_for_test(&f, &tidal);
+                mark(&f);
                 assert_eq!(tidal_id_of(&f).as_deref(), Some("164866043"), "{ending}");
             }
         }
+        // Where TIDAL is offered it is neither played nor made into another file, whoever is
+        // signed in; it stays where it is. One's own file is as it was.
+        let made = |f: &Path| recording(&provider::Tools::default(), &Track { source: "Local".into(), location: f.to_string_lossy().into(), ..track() }, &dir, crate::source::Quality::Max, &|| false, &mut |_, _| ());
+        assert!(made(&own).is_ok());
+        match made(&kept) {
+            Err(e) => assert!(crate::source::tidal::OFFERED && e.to_string() == crate::source::tidal_kept::REFUSED, "{e}"),
+            Ok(_) => assert!(!crate::source::tidal::OFFERED),
+        }
+        assert!(kept.is_file());
         let _ = std::fs::remove_dir_all(dir);
     }
 

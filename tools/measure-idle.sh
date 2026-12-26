@@ -10,9 +10,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-export WINIT_UNIX_BACKEND=wayland
+. tools/linux-screen.sh
 seconds=${IDLE_SECONDS:-8}
 runs=${RUNS:-3}
 build=${BUILD:-release}
@@ -21,7 +19,7 @@ binary="$CARGO_TARGET_DIR/$build/rillune"
 mkdir -p evidence
 sample() {
   local pid ticks
-  "$@" "$binary" >/dev/null 2>&1 &
+  "$@" "$binary" --full >/dev/null 2>&1 &
   pid=$!
   sleep "$seconds"
   ticks=$(awk '{print $14 + $15}' "/proc/$pid/stat" 2>/dev/null || echo 0)

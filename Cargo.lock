@@ -7002,7 +7002,7 @@ dependencies = [
 
 [[package]]
 name = "rillune"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7039,7 +7039,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-core"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7075,7 +7075,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-lite"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "fastrand 2.5.0",
@@ -7083,13 +7083,15 @@ dependencies = [
  "miniz_oxide 0.8.9",
  "rfd",
  "rillune-core",
+ "slint",
+ "slint-build",
  "softbuffer",
  "winit",
 ]
 
 [[package]]
 name = "rillune-mobile"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "fastrand 2.5.0",
@@ -7102,7 +7104,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-plugins"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "rillune-core",
@@ -7113,17 +7115,19 @@ dependencies = [
 
 [[package]]
 name = "rillune-slim"
-version = "0.5.1"
+version = "0.7.0"
 dependencies = [
  "anyhow",
  "chrono",
  "fastrand 2.5.0",
  "image",
+ "lofty",
  "open",
  "raw-window-handle",
  "rfd",
  "rillune-core",
  "serde",
+ "serde_json",
  "slint",
  "slint-build",
 ]
@@ -8142,8 +8146,6 @@ dependencies = [
 [[package]]
 name = "souvlaki"
 version = "0.9.3"
-source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "edf43785a0649d5247f4f2ce8b59bf243be2ed0c18da01753f149ae3aac4c6e7"
 dependencies = [
  "base64 0.22.1",
  "block",

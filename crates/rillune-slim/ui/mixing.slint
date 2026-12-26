@@ -1,0 +1,112 @@
+// Songs that go over into each other, after the boards of the playlist and of the window: the
+// line of a set's energy, how a song meets the one below it, and what comes next.
+
+import { Theme, Reach } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Mixing, MixRow, Player } from "state.slint";
+import { Button, Cover } from "widgets.slint";
+
+// How a song goes over into the one below it, between the two.
+export component JoinLine inherits Rectangle {
+    in property <MixRow> mix;
+    in property <length> inset;
+    callback open();
+    // Only what can be set by hand opens.
+    property <bool> opens: root.mix.kind > 0;
+    height: 32px;
+    accessible-role: button;
+    accessible-label: root.mix.join;
+    accessible-enabled: root.opens;
+    accessible-action-default => { if (root.opens) { root.open(); } }
+    HorizontalLayout {
+        padding-left: root.inset;
+        padding-right: 18px;
+        spacing: 12px;
+        if root.mix.kind > 0: Rectangle {
+            width: 74px;
+            for side in [{ out: true }, { out: false }]: Image {
+                width: 74px;
+                height: 20px;
+                y: (parent.height - self.height) / 2;
+                source: root.mix.kind == 1 ? (side.out ? Icons.wedge-out : Icons.wedge-in) : side.out ? Icons.block-out : Icons.block-in;
+                colorize: side.out ? Theme.muted.with-alpha(0.35) : Theme.accent.with-alpha(0.75);
+            }
+        }
+        Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.mix.join;
+            font-size: 13px;
+            color: ta.has-hover && root.opens ? Theme.foreground : Theme.muted;
+            vertical-alignment: center;
+            overflow: elide;
+        }
+        if root.mix.hand: Text { text: "Set by you"; font-size: 12px; font-weight: 600; color: Theme.lit; vertical-alignment: center; }
+    }
+    ta := TouchArea {
+        enabled: root.opens;
+        mouse-cursor: root.opens ? pointer : default;
+        clicked => { root.open(); }
+    }
+}
+
+// The energy of a set from its first song to its last. What is behind is in the accent.
+export component EnergyLine inherits Rectangle {
+    property <length> wide: self.width;
+    changed wide => { Mixing.widened(self.wide / 1px); }
+    init => { Mixing.widened(self.wide / 1px); }
+    height: 92px;
+    accessible-role: image;
+    accessible-label: "How lively the songs are, from the first to the last";
+    Image { width: 100%; height: 100%; image-fit: fill; source: Mixing.line; colorize: Theme.muted; }
+    Image { width: 100%; height: 100%; image-fit: fill; source: Mixing.line-lit; colorize: Theme.lit; }
+    if !Mixing.drawn: Text {
+        text: Mixing.hearing > 0 ? "The line appears as Rillune hears the songs" : "";
+        font-size: 13px;
+        color: Theme.muted;
+    }
+}
+
+// What comes next, beside the song that plays.
+export component NextCard inherits Rectangle {
+    // Whether there is room for how the two lie over each other.
+    in property <bool> tall;
+    background: Theme.foreground.with-alpha(0.05);
+    border-radius: 14px * Theme.corner;
+    VerticalLayout {
+        padding: 14px;
+        spacing: 12px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text { text: Mixing.when; font-size: 14px; font-weight: 600; color: Theme.foreground; horizontal-stretch: 1; min-width: 0px; overflow: elide; accessible-role: text; }
+            Text { text: Mixing.length; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
+        }
+        if root.tall && Mixing.waves: Rectangle {
+            height: 74px;
+            Image { y: 0; width: 100%; height: 34px; image-fit: fill; source: Mixing.wave-old; colorize: Theme.muted; }
+            Image { y: 40px; width: 100%; height: 34px; image-fit: fill; source: Mixing.wave-new; colorize: Theme.accent; }
+            // How far it is, while both are heard.
+            if Mixing.running: Rectangle { x: parent.width * Mixing.wave-at; width: 2px; border-radius: 1px; background: Theme.foreground; }
+        }
+        HorizontalLayout {
+            spacing: 12px;
+            Rectangle {
+                width: 44px;
+                height: 44px;
+                Cover { width: 44px; height: 44px; border-radius: 8px * Theme.corner; source: Mixing.next-cover; has-cover: Mixing.next-has-cover; }
+            }
+            VerticalLayout {
+                alignment: center;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                Text { text: Mixing.next-title; font-size: 14px; font-weight: 600; color: Theme.foreground; overflow: elide; }
+                Text { text: Mixing.next-artist; font-size: 13px; color: Theme.muted; overflow: elide; }
+            }
+        }
+        if Mixing.running || !Mixing.clean: HorizontalLayout {
+            spacing: 8px;
+            Button { horizontal-stretch: 1; height: 36px; text: Mixing.running ? "Skip ahead" : "Mix now"; clicked => { Mixing.ask(Mixing.running ? "ahead" : "now"); } }
+            Button { horizontal-stretch: 1; height: 36px; ghost: true; text: Mixing.running ? "Stay with this" : "Not this time"; clicked => { Mixing.ask(Mixing.running ? "stay" : "not"); } }
+        }
+    }
+}

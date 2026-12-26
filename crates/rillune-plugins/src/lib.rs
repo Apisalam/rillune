@@ -8,7 +8,7 @@ pub fn register() {
     for about in found() {
         let name = about.name;
         if let Err(e) = rillune_core::plugin::manager().register(about) {
-            eprintln!("Rillune: the source {name:?} was not attached: {e}");
+            rillune_core::secret::log(format_args!("Rillune: the source {name:?} was not attached: {e}"));
         }
     }
 }

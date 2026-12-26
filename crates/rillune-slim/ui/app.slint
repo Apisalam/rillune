@@ -10,9 +10,9 @@ import "../../../assets/fonts/Inter-SemiBold.ttf";
 import "../../../assets/fonts/Inter-Bold.ttf";
 
 import { Palette } from "std-widgets.slint";
-import { Theme, Type, Metrics } from "theme.slint";
+import { Theme, Type, Metrics, Reached } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow, Updater, UpdateLine, Pair, Sources, SourceRow, QualityRow } from "state.slint";
+import { Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow, Updater, UpdateLine, Pair, Sources, SourceRow, QualityRow, About, AboutWork, Layers, Scrolled, Fills, RuleRow, Mixing, MixRow, Meet, Decks, DeckSide, DeckMark, DeckKnob, DeckSong } from "state.slint";
 import { Sidebar, TopBar, NowPlayingPanel, PlayBar } from "shell.slint";
 import { HomePage, SearchPage, LibraryPage, CollectionPage, StatsPage, QueuePage, LyricsPage } from "pages.slint";
 import { SettingsLayer } from "settings.slint";
@@ -24,8 +24,15 @@ import { DevicesLayer, LostLayer } from "devices.slint";
 import { WelcomeLayer, NewsLayer, PairLayer } from "welcome.slint";
 import { UpdateLayer } from "updater.slint";
 import { QuickSave, SaveLayer, DownloadsPage } from "saving.slint";
+import { SmartLayer } from "smart.slint";
+import { MeetLayer } from "meet.slint";
+import { DecksPage, DecksLayer } from "decks.slint";
+import { ColumnsShell } from "columns.slint";
+import { Fading } from "widgets.slint";
+import { Columns, ColumnsTab, ColumnsHead, ColumnsRow, ColumnsGroup, ColumnsFacet, ColumnsPanel, ColumnsBar, ColumnsFact, ColumnsKind, ColumnsNext, ColumnsEntry } from "columns_state.slint";
 
-export { Theme, Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow, Updater, UpdateLine, Pair, Sources, SourceRow, QualityRow }
+export { Theme, Reached, Scrolled, Page, Song, Tile, Line, Choice, Swatch, Pref, PrefGroup, ThemeCard, Player, Nav, Lists, Prefs, Tip, Menu, MenuEntry, Stats, Sound, Sleep, PresetCard, Importing, ImportSong, Saving, SaveFormat, SaveItem, HomeShelf, Welcome, Devices, DeviceRow, Updater, UpdateLine, Pair, Sources, SourceRow, QualityRow, About, AboutWork, Fills, RuleRow, Mixing, MixRow, Meet, Decks, DeckSide, DeckMark, DeckKnob, DeckSong }
+export { Columns, ColumnsTab, ColumnsHead, ColumnsRow, ColumnsGroup, ColumnsFacet, ColumnsPanel, ColumnsBar, ColumnsFact, ColumnsKind, ColumnsNext, ColumnsEntry }
 
 // The page the main pane shows, faded and lifted in over 150 ms when it changes.
 component PageHost inherits Rectangle {
@@ -35,7 +42,7 @@ component PageHost inherits Rectangle {
     // the timer that would end the arriving: whatever comes after them has arrived.
     init => { Nav.arriving = false; }
     changed shown => {
-        if (root.shown != Page.lyrics) { self.entered = false; Nav.arriving = Theme.rich && !Theme.reduced-motion; }
+        if (root.shown != Page.lyrics && root.shown != Page.decks) { self.entered = false; Nav.arriving = Theme.rich && !Theme.reduced-motion; }
     }
     // One tick after a page changes, let it in. The timer runs only for that tick.
     Timer {
@@ -98,8 +105,8 @@ export component AppWindow inherits Window {
     icon: Theme.window-icon;
     preferred-width: 1440px;
     preferred-height: 900px;
-    min-width: Nav.mini ? 300px : 960px;
-    min-height: Nav.mini ? 116px : 600px;
+    min-width: Nav.mini ? 300px : Columns.on ? 800px : 960px;
+    min-height: Nav.mini ? 116px : Columns.on ? 540px : 600px;
     always-on-top: Nav.mini;
     background: Theme.lowest;
     default-font-family: "Inter";
@@ -116,19 +123,75 @@ export component AppWindow inherits Window {
     changed system-dark => { root.system-scheme-changed(); }
 
     init => { Nav.window-width = self.width; Nav.window-height = self.height; }
+    // A layer that lies over the window (a menu, the services sheet, a name being typed) grabs
+    // the keyboard while it is open. When it closes the focused item is gone and nothing answers
+    // Esc, the space bar or any other key, so the keys take the keyboard back — but one tick
+    // later, through a timer, because taking it in the same change the layer closes in is undone
+    // by the layer's own removal from the tree.
+    // A layer that lies under the one that closed has them first; after it, whatever had the
+    // keyboard before the layer opened (`Stop` in theme.slint) has it again.
+    property <bool> take-keys;
+    property <bool> taken;
+    property <int> lost-keys: Layers.lost;
+    changed lost-keys => { root.keys-back(); }
+    function keys-back() { root.taken = false; root.take-keys = true; }
+    Timer {
+        interval: 1ms;
+        running: root.take-keys;
+        triggered => {
+            if (root.taken) { root.take-keys = false; Layers.returns += 1; return; }
+            root.taken = true;
+            // A menu or a box of Columns that has just opened keeps the keyboard.
+            if (Columns.menu-shown || Columns.details || Columns.naming) { return; }
+            if (Layers.open == 0) { keys.focus(); } else { Layers.tops += 1; }
+        }
+    }
+    // What has the window for itself, without the bar, the sidebar and the panel.
+    property <bool> whole: Nav.page == Page.lyrics || Nav.page == Page.decks;
+    // The full-screen lyrics and the mini player take the pages away, and with them the field
+    // that may have had the keyboard (the search box): it goes back to the keys, so that Esc
+    // and the other keys still answer there.
+    property <bool> covered: root.whole || Nav.mini;
+    changed covered => { Nav.typing = false; root.keys-back(); }
+    // Whatever lies over the window gives the keys back when it closes, and so does a page left
+    // behind, unless the search in the top bar has them or was just asked for.
+    property <bool> layered: Layers.open > 0;
+    property <int> layers: Layers.open;
+    property <int> layers-were;
+    changed layers => {
+        if (root.layers < root.layers-were && !Nav.typing) { root.keys-back(); }
+        root.layers-were = root.layers;
+    }
+    property <Page> page-now: Nav.page;
+    property <int> search-asked;
+    // The Columns design takes the place of the bar, the sidebar, the page and the panel.
+    property <bool> tabled: Columns.on && !root.whole && !Nav.mini;
+    changed page-now => {
+        if (!Nav.typing && Lists.focus-search == root.search-asked && !root.layered) { root.keys-back(); }
+        root.search-asked = Lists.focus-search;
+    }
     forward-focus: keys;
     keys := FocusScope {
+        // The keys hold the keyboard from the start, so the shortcuts answer before anything is
+        // clicked, and on a window that opened without being made active (a test, the background).
+        init => { self.focus(); }
         x: 0;
         y: 0;
         width: root.width;
         height: root.height;
         key-pressed(e) => {
+            if (root.tabled && !root.layered && Columns.key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt)) { return accept; }
+            if (Nav.page == Page.decks && !root.layered && !Nav.mini && Decks.key(e.text, e.modifiers.control, e.modifiers.shift, e.modifiers.alt)) { return accept; }
             // A Mac's own keys (Slint names Command "control" there, and Control "meta").
             if (Nav.apple && e.modifiers.control && e.modifiers.meta && e.text == "f") { Nav.window("maximize"); return accept; }
             if (Nav.apple && e.modifiers.control && e.text == "q") { Nav.window("quit"); return accept; }
             if (Nav.apple && e.modifiers.control && e.text == "w") { Nav.window("close"); return accept; }
             if (Nav.apple && e.modifiers.control && e.text == "m") { Nav.window("minimize"); return accept; }
-            if (e.modifiers.control && (e.text == "f" || e.text == "k")) {
+            // In Settings the search is the one that looks through the settings.
+            if (e.modifiers.control && (e.text == "f" || e.text == "k") && Nav.settings-shown) { Prefs.look += 1; return accept; }
+            // Under a layer the page stays as it is.
+            if (root.layered && e.modifiers.control && (e.text == "f" || e.text == "k" || e.text == "l")) { return accept; }
+            if ((e.modifiers.control && (e.text == "f" || e.text == "k")) || (e.text == "/" && !root.layered && Nav.page != Page.lyrics)) {
                 Nav.navigate(Page.search);
                 Lists.focus-search += 1;
                 return accept;
@@ -154,21 +217,25 @@ export component AppWindow inherits Window {
             if (e.text == Key.Escape && (Saving.quick || Saving.sheet)) { Saving.closed(); return accept; }
             if (e.text == Key.Escape && Menu.naming) { Menu.naming = false; return accept; }
             if (e.text == Key.Escape && Menu.shown) { Menu.shown = false; return accept; }
+            if (e.text == Key.Escape && Decks.asking) { Decks.asking = false; return accept; }
+            if (e.text == Key.Escape && Meet.shown) { Meet.shut(); return accept; }
+            if (e.text == Key.Escape && Fills.shown) { Fills.shown = false; return accept; }
             if (e.text == Key.Escape && Lists.chosen > 1 && !Nav.settings-shown && !Sound.shown && !Sleep.shown && !Importing.shown && !Saving.sheet) { Lists.with-chosen("none"); return accept; }
             if (e.modifiers.control && (e.text == "a" || e.text == "A")) { Lists.choose-all(); return accept; }
-            if (e.text == Key.Delete && Lists.chosen > 0 && Nav.page == Page.collection && Lists.page-kind == "playlist") { Lists.with-chosen("leave"); return accept; }
+            if (e.text == Key.Delete && Lists.chosen > 0 && ((Nav.page == Page.collection && Lists.page-kind == "playlist") || Nav.page == Page.queue)) { Lists.with-chosen("leave"); return accept; }
             if (e.text == Key.Escape && Nav.settings-shown) { Nav.show-settings(false); return accept; }
             if (e.text == Key.Escape && Importing.shown) { Importing.shown = false; return accept; }
             if (e.text == Key.Escape && Sleep.shown) { Sleep.shown = false; return accept; }
             if (e.text == Key.Escape && Sound.shown) { Sound.shown = false; return accept; }
             if ((e.text == Key.Escape || e.text == "f" || e.text == "F") && Nav.page == Page.lyrics) { Nav.back(); return accept; }
-            if (!e.modifiers.control && !e.modifiers.alt) {
+            if (!e.modifiers.control && !e.modifiers.alt && !root.layered) {
                 if (e.text == "p" || e.text == "P") { Nav.mini-player(); return accept; }
                 if (e.text == "m" || e.text == "M") { Player.mute(); return accept; }
                 if (e.text == "h" || e.text == "H") { Player.cycle-shuffle(); return accept; }
                 if (e.text == "r" || e.text == "R") { Player.cycle-repeat(); return accept; }
                 if (e.text == "l" || e.text == "L") { Nav.turn-panel(); return accept; }
                 if (e.text == "f" || e.text == "F") { Nav.navigate(Page.lyrics); return accept; }
+                if (e.text == "d" || e.text == "D") { Nav.navigate(Page.decks); return accept; }
             }
             reject
         }
@@ -181,7 +248,8 @@ export component AppWindow inherits Window {
             height: 64px;
             changed has-hover => { Nav.on-bar = self.has-hover; }
         }
-        if Nav.page != Page.lyrics && !Nav.mini: VerticalLayout {
+        if root.tabled: ColumnsShell { width: root.width; height: root.height; keys-back => { root.keys-back(); } }
+        if !root.whole && !Nav.mini && !root.tabled: VerticalLayout {
             x: 0;
             y: 0;
             width: root.width;
@@ -211,7 +279,7 @@ export component AppWindow inherits Window {
 
         // The sidebar's edge: pulled to widen it, pushed in to fold it into its rail,
         // and pulled out of the rail again.
-        if Nav.page != Page.lyrics && !Nav.mini: Rectangle {
+        if !root.whole && !Nav.mini && !root.tabled: Rectangle {
             x: (Nav.sidebar-expanded ? Nav.drawer-shown : Metrics.rail) + 6px;
             y: 64px;
             width: 12px;
@@ -245,7 +313,7 @@ export component AppWindow inherits Window {
         }
 
         // The right panel's edge, pulled the same way; a double click puts it back.
-        if root.panel && Nav.page != Page.lyrics && !Nav.mini: Rectangle {
+        if root.panel && !root.whole && !Nav.mini && !root.tabled: Rectangle {
             x: root.width - Nav.panel-width - 18px;
             y: 64px;
             width: 12px;
@@ -279,29 +347,57 @@ export component AppWindow inherits Window {
             height: root.height;
         }
 
-        if Nav.settings-shown && Nav.page != Page.lyrics: SettingsLayer { width: root.width; height: root.height; }
-        if Devices.shown && Nav.page != Page.lyrics: DevicesLayer { width: root.width; height: root.height; }
-        if Devices.lost: LostLayer { width: root.width; height: root.height; }
-        if Saving.quick: QuickSave { width: root.width; height: root.height; }
-        if Saving.sheet: SaveLayer { width: root.width; height: root.height; }
-        if Importing.shown: ImportLayer { width: root.width; height: root.height; }
-        if Sound.shown: SoundLayer { width: root.width; height: root.height; }
-        if Sleep.shown: SleepLayer { width: root.width; height: root.height; }
-        if Menu.shown: MenuLayer { width: root.width; height: root.height; }
-        if Sources.shown: SourceLayer { width: root.width; height: root.height; }
-        if Menu.naming: NameLayer { width: root.width; height: root.height; }
-        if Welcome.news: NewsLayer { width: root.width; height: root.height; }
-        if Pair.shown: PairLayer { width: root.width; height: root.height; }
-        if Updater.shown: UpdateLayer { width: root.width; height: root.height; }
+        if Nav.page == Page.decks && !Nav.mini: DecksPage {
+            width: root.width;
+            height: root.height;
+            lights: root.frameless && Nav.apple ? 78px : 0px;
+            buttons: root.frameless && !Nav.apple ? 134px : 0px;
+        }
+
+        // Each stays for the moment it takes to fade away (`Fading`).
+        settings-goes := Fading { open: Nav.settings-shown; }
+        devices-goes := Fading { open: Devices.shown; }
+        lost-goes := Fading { open: Devices.lost; }
+        quicksave-goes := Fading { open: Saving.quick; }
+        save-goes := Fading { open: Saving.sheet; }
+        import-goes := Fading { open: Importing.shown; }
+        smart-goes := Fading { open: Fills.shown; }
+        decks-goes := Fading { open: Decks.asking; }
+        meet-goes := Fading { open: Meet.shown; }
+        sound-goes := Fading { open: Sound.shown; }
+        sleep-goes := Fading { open: Sleep.shown; }
+        menu-goes := Fading { open: Menu.shown; }
+        source-goes := Fading { open: Sources.shown; }
+        name-goes := Fading { open: Menu.naming; }
+        news-goes := Fading { open: Welcome.news; }
+        pair-goes := Fading { open: Pair.shown; }
+        update-goes := Fading { open: Updater.shown; }
+        if (Nav.settings-shown || settings-goes.held) && Nav.page != Page.lyrics: SettingsLayer { leaving: !Nav.settings-shown; width: root.width; height: root.height; }
+        if (Devices.shown || devices-goes.held) && Nav.page != Page.lyrics: DevicesLayer { leaving: !Devices.shown; width: root.width; height: root.height; }
+        if Devices.lost || lost-goes.held: LostLayer { leaving: !Devices.lost; width: root.width; height: root.height; }
+        if Saving.quick || quicksave-goes.held: QuickSave { leaving: !Saving.quick; width: root.width; height: root.height; }
+        if Saving.sheet || save-goes.held: SaveLayer { leaving: !Saving.sheet; width: root.width; height: root.height; }
+        if Importing.shown || import-goes.held: ImportLayer { leaving: !Importing.shown; width: root.width; height: root.height; }
+        if Fills.shown || smart-goes.held: SmartLayer { leaving: !Fills.shown; width: root.width; height: root.height; }
+        if Meet.shown || meet-goes.held: MeetLayer { leaving: !Meet.shown; width: root.width; height: root.height; }
+        if Decks.asking || decks-goes.held: DecksLayer { leaving: !Decks.asking; width: root.width; height: root.height; }
+        if Sound.shown || sound-goes.held: SoundLayer { leaving: !Sound.shown; width: root.width; height: root.height; }
+        if Sleep.shown || sleep-goes.held: SleepLayer { leaving: !Sleep.shown; width: root.width; height: root.height; }
+        if Menu.shown || menu-goes.held: MenuLayer { leaving: !Menu.shown; width: root.width; height: root.height; }
+        if Sources.shown || source-goes.held: SourceLayer { leaving: !Sources.shown; width: root.width; height: root.height; }
+        if Menu.naming || name-goes.held: NameLayer { leaving: !Menu.naming; width: root.width; height: root.height; }
+        if Welcome.news || news-goes.held: NewsLayer { leaving: !Welcome.news; width: root.width; height: root.height; }
+        if Pair.shown || pair-goes.held: PairLayer { leaving: !Pair.shown; width: root.width; height: root.height; }
+        if Updater.shown || update-goes.held: UpdateLayer { leaving: !Updater.shown; width: root.width; height: root.height; }
         if Welcome.shown: WelcomeLayer { width: root.width; height: root.height; }
         Clipboard { }
         if Nav.mini: MiniPlayer { width: root.width; height: root.height; }
         // A Mac's three lights at the left, centred on the bar; elsewhere Rillune's own at the right.
-        if root.frameless && !Nav.mini && Nav.apple: MacLights {
-            x: Nav.sidebar-expanded && Nav.page != Page.lyrics ? 20px : 8px + (Metrics.rail - self.width) / 2;
+        if root.frameless && !Nav.mini && Nav.apple && !root.tabled: MacLights {
+            x: Nav.sidebar-expanded && !root.whole ? 20px : 8px + (Metrics.rail - self.width) / 2;
             y: (64px - self.height) / 2;
         }
-        if root.frameless && !Nav.mini && !Nav.apple: WindowButtons {
+        if root.frameless && !Nav.mini && !Nav.apple && !root.tabled: WindowButtons {
             ink: Nav.page == Page.lyrics ? Player.ink : Theme.muted;
             x: root.width - self.width - 10px;
             y: 16px;

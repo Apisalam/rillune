@@ -42,6 +42,26 @@ fn wash_set(p: &theme::Palette, light: bool, rich: bool) -> [u32; 5] {
     theme::washes(p, light, rich)
 }
 
+/// What the accent is written on: every surface there is, the accent's own tint of a tile and
+/// of the row that plays, and the wash behind a page.
+fn grounds(p: &theme::Palette, light: bool) -> [(&'static str, u32); 8] {
+    let tint = |ground: u32, strength: f32| theme::blend(ground, p.accent, strength);
+    [
+        ("the page", p.background),
+        ("the window", p.lowest),
+        ("a low surface", p.low),
+        ("a panel", p.panel),
+        ("a raised one", p.raised),
+        ("a tile in the accent's tint", tint(p.panel, 0.18)),
+        ("the row that plays", tint(p.background, 0.14)),
+        ("the wash", wash_set(p, light, true)[0]),
+    ]
+}
+/// The accent as words and marks are written in it: one colour that reads on all of them.
+fn lit(p: &theme::Palette, light: bool) -> u32 {
+    grounds(p, light).into_iter().fold(p.accent, |c, (_, ground)| theme::lit(c, ground))
+}
+
 /// The wash behind Home, the heads of lists, the panel and the bar: one colour, from the
 /// accent, as strong as the words on it allow.
 pub fn washes(ui: &crate::AppWindow, settings: &Settings, system_dark: bool, rich: bool) {
@@ -114,7 +134,7 @@ pub fn apply(ui: &crate::AppWindow, settings: &Settings, system_dark: bool) {
     t.set_border(color(p.border));
     t.set_danger(color(p.danger));
     t.set_accent(color(p.accent));
-    t.set_lit(color(theme::lit(p.accent, p.panel)));
+    t.set_lit(color(lit(&p, light)));
     t.set_on_accent(color(p.on_accent));
     t.set_tidal_on_accent(color(tidal_ink_on(p.on_accent)));
     let (top, foot) = theme::brand(p.accent);
@@ -172,13 +192,17 @@ mod tests {
                     ("quiet words on a panel", p.muted, p.panel, 4.5),
                     ("a pressed button", p.on_accent, p.accent, 4.5),
                     ("a chosen one", p.on_accent_container, p.accent_container, 4.5),
-                    ("a lit icon on the page", theme::lit(p.accent, p.panel), p.background, 3.),
-                    ("a lit icon or word on a panel", theme::lit(p.accent, p.panel), p.panel, 4.5),
                     ("a slider's fill on a panel", p.accent, p.panel, 2.2),
                 ] {
                     let c = contrast(a, b);
                     if c < least {
                         bad.push(format!("{mode} {name}: {what} {a:06x} on {b:06x} = {c:.2}"));
+                    }
+                }
+                for (ground, b) in grounds(&p, mode == "Light") {
+                    let c = contrast(lit(&p, mode == "Light"), b);
+                    if c < 4.5 {
+                        bad.push(format!("{mode} {name}: a lit word on {ground} {b:06x} = {c:.2}"));
                     }
                 }
                 let (top, foot) = theme::brand(p.accent);
@@ -278,6 +302,11 @@ mod tests {
             ("welcome", include_str!("../ui/welcome.slint")),
             ("devices", include_str!("../ui/devices.slint")),
             ("mini", include_str!("../ui/mini.slint")),
+            ("smart", include_str!("../ui/smart.slint")),
+            ("meet", include_str!("../ui/meet.slint")),
+            ("decks", include_str!("../ui/decks.slint")),
+            ("columns", include_str!("../ui/columns.slint")),
+            ("columns_state", include_str!("../ui/columns_state.slint")),
         ] {
             // The small picture of the Classic design is drawn in that design's colours.
             for line in text.lines().filter(|l| !l.trim_start().starts_with("//") && !(name == "settings" && l.contains("d4."))) {

@@ -23,28 +23,43 @@ class SearchScreen extends StatefulWidget {
 class _SearchState extends State<SearchScreen> {
   final field = TextEditingController(), focus = FocusNode();
   Timer? settle;
-  String filter = filterOf('${App.it.phone['source'] ?? ''}'), error = '', asked = '';
+  String filter = _chosen(), error = '', asked = '';
   Map? found;
   bool busy = false;
   late bool writing = widget.opened;
-  int n = 0;
+  int n = 0, services = App.it.services;
+
+  /// Where Search looks as the listener chose it, and everywhere for a TIDAL signed out of.
+  static String _chosen() {
+    final f = filterOf('${App.it.phone['source'] ?? ''}');
+    return f == 'TIDAL' && !App.it.tidalIn ? 'All' : f;
+  }
 
   @override
   void initState() {
     super.initState();
     if (widget.opened) WidgetsBinding.instance.addPostFrameCallback((_) => focus.requestFocus());
-    // TIDAL is a filter of its own once the listener is signed in to it.
-    App.it.ask('accounts').then((a) {
-      if (mounted && a is Map && (a['tidal'] as Map?)?['in'] == true) setState(() => tidal = true);
-      // TIDAL chosen and then signed out of: Search looks everywhere again.
-      if (mounted && !tidal && filter == 'TIDAL') setState(() => filter = 'All');
-    }, onError: (_) {});
+    App.it.addListener(signed);
   }
 
-  bool tidal = false;
+  /// TIDAL is a filter of its own once the listener is signed in to it.
+  bool get tidal => App.it.tidalIn;
+
+  /// Signed in to TIDAL, or out of it, while Search was open: its chip comes or goes, and a
+  /// search that looked only in TIDAL looks everywhere again.
+  void signed() {
+    if (!mounted || services == App.it.services) return;
+    services = App.it.services;
+    setState(() {});
+    if (!tidal && filter == 'TIDAL') {
+      filter = 'All';
+      if (field.text.trim().isNotEmpty) run();
+    }
+  }
 
   @override
   void dispose() {
+    App.it.removeListener(signed);
     settle?.cancel();
     field.dispose();
     focus.dispose();
@@ -58,6 +73,18 @@ class _SearchState extends State<SearchScreen> {
     await App.it.keep('searched', [what, ...searched.where((s) => '${s['kind']} ${s['id']}' != key)].take(12).toList());
   }
 
+  /// What was looked for is let go, and can be had back.
+  Future<void> forget() async {
+    final had = searched;
+    Future<void> to(List<Map> list) async {
+      await App.it.keep('searched', list);
+      if (mounted) setState(() {});
+    }
+
+    await to(const []);
+    App.it.say('Cleared', 'Undo', () => to(had));
+  }
+
   void typed(String text) {
     settle?.cancel();
     setState(() {});
@@ -66,11 +93,20 @@ class _SearchState extends State<SearchScreen> {
 
   Future<void> run() async {
     final query = field.text.trim(), mine = ++n;
-    if (query.isEmpty) return setState(() => found = null);
+    // A search still under way when the words were cleared is let go, and so is its spinner.
+    if (query.isEmpty) {
+      return setState(() {
+        found = null;
+        busy = false;
+        error = '';
+      });
+    }
     setState(() {
       busy = true;
       error = '';
-      if (query != asked) found = found;
+      // A new word drops what the last one found, so its results are not read as this one's;
+      // the same word under another filter keeps them, so the list does not blink to a spinner.
+      if (query != asked) found = null;
     });
     try {
       final got = await App.it.ask('find', {'query': query, 'filter': filter});
@@ -99,7 +135,7 @@ class _SearchState extends State<SearchScreen> {
       writing = false;
       found = null;
       error = '';
-      filter = filterOf('${App.it.phone['source'] ?? ''}');
+      filter = _chosen();
     });
   }
 
@@ -132,7 +168,7 @@ class _SearchState extends State<SearchScreen> {
         height: size,
         decoration: BoxDecoration(color: s.isEmpty ? t.accent.withValues(alpha: .18) : t.accent, shape: BoxShape.circle),
         // TIDAL's mark is black or white only, as its design guidelines ask.
-        child: Center(child: Glyph(glyph, size: size * .46, color: s == 'TIDAL' ? t.on : s.isEmpty ? t.lit : t.onAccent)),
+        child: Center(child: Glyph(glyph, size: size * .46, color: s == 'TIDAL' ? tidalInk(t) : s.isEmpty ? t.lit : t.onAccent)),
       ),
     );
   }
@@ -174,10 +210,10 @@ class _SearchState extends State<SearchScreen> {
         if (searched.isNotEmpty) ...[
           one(Padding(
             padding: const EdgeInsets.fromLTRB(16, 14, 6, 0),
-            child: Row(children: [Expanded(child: Text('Last looked for', style: t.h3)), Press(onTap: () => App.it.keep('searched', const []).then((_) => setState(() {})), child: Padding(padding: const EdgeInsets.all(12), child: Text('Clear', style: t.h3.copyWith(color: t.muted))))]),
+            child: Row(children: [Expanded(child: Semantics(header: true, child: Text('Last looked for', style: t.h3))), Press(label: 'Clear what was last looked for', onTap: forget, child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15), child: Text('Clear', style: t.h3.copyWith(color: t.muted))))]),
           )),
           one(SizedBox(
-            height: 64 + 8 + 32 * MediaQuery.textScalerOf(context).scale(100) / 100,
+            height: 64 + 8 + 32 * MediaQuery.textScalerOf(context).scale(14) / 14,
             child: ListView.separated(
               scrollDirection: Axis.horizontal,
               padding: const EdgeInsets.symmetric(horizontal: 16),
@@ -188,7 +224,8 @@ class _SearchState extends State<SearchScreen> {
                 return Press(
                   onTap: () => track != null ? App.it.play([track]) : Navigator.of(context).push(page(Place.remote('${s['id']}', '${s['title']}', round: s['kind'] == 'Artist'))),
                   child: SizedBox(
-                    width: 70,
+                    // As wide as its letters are large, so that no name breaks within a word.
+                    width: (MediaQuery.textScalerOf(context).scale(14) / 14 * 70).clamp(70, 112),
                     child: Column(spacing: 7, children: [
                       Cover('${s['art']}', size: 62, radius: 18, round: s['kind'] == 'Artist', icon: s['kind'] == 'Artist' ? 'artist' : 'note'),
                       Text('${s['title']}', maxLines: 2, overflow: TextOverflow.ellipsis, textAlign: TextAlign.center, style: t.t2.copyWith(fontSize: 12, height: 1.25)),
@@ -199,7 +236,7 @@ class _SearchState extends State<SearchScreen> {
             ),
           )),
         ],
-        one(Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 10), child: Text('Look around', style: t.h3))),
+        one(Padding(padding: const EdgeInsets.fromLTRB(16, 16, 16, 10), child: Semantics(header: true, child: Text('Look around', style: t.h3)))),
         one(Padding(
           padding: const EdgeInsets.symmetric(horizontal: 16),
           child: LayoutBuilder(builder: (_, box) {
@@ -222,23 +259,23 @@ class _SearchState extends State<SearchScreen> {
       onTap: () => track != null ? playHere([track], 0) : openCardHere(card!),
       onHold: track == null ? null : () => songMenu(context, track),
       child: Container(
-        height: 176,
         margin: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(color: t.box, borderRadius: t.r(30)),
         clipBehavior: Clip.antiAlias,
         child: Stack(children: [
-          Positioned(right: 0, top: -12, child: Cover(card != null ? large(art) : art, size: 200, radius: 0, icon: card != null ? 'artist' : 'note')),
-          Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [t.box, t.box, t.box.withValues(alpha: 0)], stops: const [0, .46, .92])))),
-          Positioned(
-            left: 20,
-            top: 16,
-            bottom: 18,
-            right: 130,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+          Positioned(right: 0, top: -24, child: Cover(card != null ? large(art) : art, size: 224, radius: 0, icon: card != null ? 'artist' : 'note')),
+          // Only over the picture, so that it comes out of the card softly on every width.
+          Positioned(top: 0, bottom: 0, right: 0, width: 225, child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(colors: [t.box, t.box, t.box.withValues(alpha: 0)], stops: const [0, .24, .9])))),
+          // The words settle the height: large ones need more of it.
+          Container(
+            constraints: const BoxConstraints(minHeight: 176),
+            padding: const EdgeInsets.fromLTRB(20, 16, 130, 18),
+            child: Column(mainAxisSize: MainAxisSize.min, mainAxisAlignment: MainAxisAlignment.spaceBetween, crossAxisAlignment: CrossAxisAlignment.start, spacing: 10, children: [
+              Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Best match', style: t.h3.copyWith(color: t.onBox.withValues(alpha: .86))),
               Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.big(title.length > 12 || title.split(' ').any((w) => w.length > 8) ? 25 : 37).copyWith(color: t.onBox)),
               Text(card != null ? '${card['kind']}' : track!.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(color: t.onBox.withValues(alpha: .86))),
-              const Spacer(),
+              ]),
               Row(spacing: 8, children: [
                 Go(track != null ? 'play-solid' : 'forward', track != null ? 'Play' : 'Open', play, box: 46, size: 21, shadow: false),
                 if (track != null) Choice('Radio', onTap: () => startRadio(track), height: 46),
@@ -254,16 +291,18 @@ class _SearchState extends State<SearchScreen> {
     final f = found!;
     final songs = tracksOf(f['tracks']), mine = tracksOf(f['mine']), cloud = tracksOf(f['cloud']), lists = mapsOf(f['lists']), albums = mapsOf(f['albums']), artists = mapsOf(f['artists']), playlists = mapsOf(f['playlists']);
     final all = filter == 'All', some = all ? songs.take(5).toList() : songs;
+    // One filter shows artists, records and playlists in plain rows: built once, not per row drawn.
+    final cards = all || filter == 'TIDAL' ? const <Map>[] : [...artists, ...albums, ...playlists];
     Widget head(String text, [String? to]) => Padding(
           padding: const EdgeInsets.fromLTRB(16, 14, 6, 0),
           child: ConstrainedBox(
             constraints: const BoxConstraints(minHeight: 44),
             child: Row(children: [
-              Expanded(child: Text(text, style: t.h2)),
+              Expanded(child: Semantics(header: true, child: Text(text, style: t.h2))),
               if (to != null) Press(onTap: () => setState(() {
                     filter = to;
                     run();
-                  }), child: Padding(padding: const EdgeInsets.all(12), child: Text('Show all', style: t.t2.copyWith(fontWeight: FontWeight.w600)))),
+                  }), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15), child: Text('Show all', style: t.t2.copyWith(fontWeight: FontWeight.w600)))),
             ]),
           ),
         );
@@ -287,6 +326,7 @@ class _SearchState extends State<SearchScreen> {
         })))];
     }
     return [
+      if (f['tidal'] == true) one(const TidalAbout()),
       if (all && f['best'] != null) one(Arrive(0, child: Padding(padding: const EdgeInsets.only(top: 6), child: _best(t, f['best'] as Map)))),
       if (mine.isNotEmpty) ...[one(head('On this phone')), SliverList.list(children: [for (final (i, s) in mine.indexed) SongRow(s, onTap: () => playHere(mine, i))])],
       if (lists.isNotEmpty) ...[
@@ -319,7 +359,7 @@ class _SearchState extends State<SearchScreen> {
                 run();
               }), [for (final c in playlists) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 146, radius: 20, icon: 'playlists'), () => openCardHere(c))]))),
       ] else
-        SliverList.builder(itemCount: artists.length + albums.length + playlists.length, itemBuilder: (_, i) => line([...artists, ...albums, ...playlists][i])),
+        SliverList.builder(itemCount: cards.length, itemBuilder: (_, i) => line(cards[i])),
     ];
   }
 
@@ -339,9 +379,7 @@ class _SearchState extends State<SearchScreen> {
             child: Row(children: [
               Tap('arrow-back', 'Back', leave),
               Expanded(
-                child: Focus(
-                  focusNode: null,
-                  child: Container(
+                child: Container(
                     height: 52,
                     padding: const EdgeInsets.only(left: 18, right: 2),
                     decoration: BoxDecoration(color: t.light ? t.panel : t.panel, borderRadius: BorderRadius.circular(26), border: Border.all(color: t.accent, width: 1.5)),
@@ -366,7 +404,6 @@ class _SearchState extends State<SearchScreen> {
                       _mark(t, 42),
                       const SizedBox(width: 3),
                     ]),
-                  ),
                 ),
               ),
             ]),
@@ -423,7 +460,7 @@ class Around extends StatelessWidget {
 const _services = [
   ('YouTube Music', 'play-circle', 'Every song there is', 'Songs'),
   ('SoundCloud', 'cloud', 'What artists put up themselves', 'SoundCloud'),
-  ('TIDAL', 'tidal', 'Your TIDAL, with your plan', 'TIDAL'),
+  ('TIDAL', 'tidal', 'What there is on TIDAL, and yours', 'TIDAL'),
 ];
 
 /// The search filter a service stands for, and back.
@@ -448,6 +485,20 @@ class _PlayFrom extends StatefulWidget {
 class _PlayFromState extends State<_PlayFrom> {
   late String chosen = '${App.it.phone['source'] ?? ''}';
 
+  /// Whether TIDAL gives Rillune's app only 30-second previews for now, as it has said.
+  bool previews = false;
+  static const _previews = 'Rillune plays TIDAL\'s 30-second previews, whatever your plan. Whole songs need TIDAL\'s authorization, which Rillune does not have: open them in TIDAL. A preview is never kept.';
+
+  @override
+  void initState() {
+    super.initState();
+    if (widget.tidal) {
+      App.it.ask('accounts').then((a) {
+        if (mounted && a is Map && (a['tidal'] as Map?)?['previews'] == true) setState(() => previews = true);
+      }, onError: (_) {});
+    }
+  }
+
   void pick(String name) {
     final next = chosen == name ? '' : name;
     setState(() => chosen = next);
@@ -470,21 +521,23 @@ class _PlayFromState extends State<_PlayFrom> {
     // SoundCloud has two steps: everything above Low is its best.
     int at(String key) => list.indexWhere((s) => s.$1 == key);
     final on = list.isEmpty ? -1 : chosen == 'SoundCloud' ? (quality == 'Low' ? 0 : 1) : at(quality).clamp(0, list.length - 1);
+    Widget name(String s) => Text(s, maxLines: 2, textScaler: TextScaler.noScaling, style: t.t1.copyWith(fontSize: MediaQuery.sizeOf(context).width < 400 ? 12 : 14, height: 1.2));
     final services = [for (final s in _services) if (s.$1 != 'TIDAL' || widget.tidal) s];
     return SingleChildScrollView(
       padding: const EdgeInsets.fromLTRB(16, 0, 16, 14),
       child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, mainAxisSize: MainAxisSize.min, children: [
-        Row(spacing: 8, children: [
+        // As high as the one with the most to say.
+        IntrinsicHeight(child: Row(crossAxisAlignment: CrossAxisAlignment.stretch, spacing: 8, children: [
           for (final s in services)
             Expanded(
               child: Semantics(
                 selected: chosen == s.$1,
                 child: Press(
-                  label: s.$1,
+                  label: '${s.$1}. ${s.$3}',
                   onTap: () => pick(s.$1),
                   child: AnimatedContainer(
                     duration: t.moves ? const Duration(milliseconds: 180) : Duration.zero,
-                    height: 128,
+                    constraints: const BoxConstraints(minHeight: 128),
                     padding: const EdgeInsets.all(12),
                     decoration: BoxDecoration(
                       color: chosen == s.$1 ? t.accent.withValues(alpha: .16) : t.tile,
@@ -497,16 +550,17 @@ class _PlayFromState extends State<_PlayFrom> {
                         height: 44,
                         decoration: BoxDecoration(color: chosen == s.$1 ? t.accent : t.high, borderRadius: t.r(14)),
                         // TIDAL's mark is black or white only, as its design guidelines ask.
-                        child: Center(child: Glyph(s.$2, size: 24, color: s.$1 == 'TIDAL' ? t.on : chosen == s.$1 ? t.onAccent : t.text)),
+                        child: Center(child: Glyph(s.$2, size: 24, color: s.$1 == 'TIDAL' ? tidalInk(t) : chosen == s.$1 ? t.onAccent : t.text)),
                       ),
-                      Text(s.$1, maxLines: 2, textScaler: TextScaler.noScaling, style: t.t1.copyWith(fontSize: 14, height: 1.2)),
-                      Text(s.$3, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.t2.copyWith(fontSize: 11)),
+                      // Two words may stand on two lines; one is drawn smaller and never broken.
+                      if (s.$1.contains(' ')) name(s.$1) else FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: name(s.$1)),
+                      Text(s.$3, maxLines: 3, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.t2.copyWith(fontSize: 11, height: 1.3)),
                     ]),
                   ),
                 ),
               ),
             ),
-        ]),
+        ])),
         Padding(
           padding: const EdgeInsets.fromLTRB(4, 10, 4, 0),
           child: Text(chosen.isEmpty ? 'Search looks everywhere. Choose one to look only there.' : 'Search looks in $chosen. Press it again to look everywhere.', style: t.t2.copyWith(fontSize: 12.5)),
@@ -553,8 +607,8 @@ class _PlayFromState extends State<_PlayFrom> {
             Padding(
               padding: const EdgeInsets.fromLTRB(4, 12, 4, 0),
               child: Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 9, children: [
-                Padding(padding: const EdgeInsets.only(top: 1), child: Glyph('tidal', size: 15, color: t.on)),
-                Expanded(child: Text('${App.it.phone['tidal_about'] ?? ''}', style: t.t2.copyWith(fontSize: 11.5, height: 1.4))),
+                Padding(padding: const EdgeInsets.only(top: 1), child: Glyph('tidal', size: 15, color: tidalInk(t))),
+                Expanded(child: Text(previews ? _previews : '${App.it.phone['tidal_about'] ?? ''}', style: t.t2.copyWith(fontSize: 11.5, height: 1.4))),
               ]),
             ),
         ],

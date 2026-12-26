@@ -398,6 +398,13 @@ fn session(fresh: bool) -> Result<Session> {
     Ok(s)
 }
 
+/// Lets the visitor token go: the next song is asked for with a new one.
+pub fn forget() {
+    if let Ok(mut slot) = SESSION.lock() {
+        *slot = None;
+    }
+}
+
 /// Fetches the visitor token in the background, so the first song a listener
 /// presses does not wait for it.
 pub fn warm() {

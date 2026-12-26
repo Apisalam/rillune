@@ -59,6 +59,9 @@ use std::{
 };
 
 type TracksResult = Result<Vec<Track>, String>;
+/// How many of the library's songs a search shows when the service found nothing, as
+/// performance mode does.
+const LIBRARY_HITS: usize = 10;
 #[derive(Clone)]
 enum Fetch {
     Search(String, String),
@@ -705,13 +708,11 @@ impl PlayerApp {
                     let Some(seed) = listening.seeds().into_iter().next() else {
                         return Ok(Vec::new());
                     };
-                    let query = if seed.artist.is_empty() {
-                        seed.title.clone()
-                    } else {
-                        format!("{} music mix", seed.artist)
-                    };
+                    // The artist's own songs: a search for a "mix" brings anybody's.
+                    let query = if seed.artist.is_empty() { seed.title.clone() } else { seed.artist.clone() };
+                    let artist = crate::source::norm(&seed.artist);
                     provider::search(&tools, &query, &source, ticket)
-                        .map(|list| list.into_iter().filter(|t| t.id != seed.id).collect())
+                        .map(|list| list.into_iter().filter(|t| t.id != seed.id && crate::source::norm(&t.artist).contains(&artist)).collect())
                         .map_err(|e| e.to_string())
                 }
                 _ => Ok(Vec::new()),
@@ -863,8 +864,11 @@ impl PlayerApp {
                         let source = this.source.clone();
                         this.seek.warm(&source);
                     }
-                    // The listener's own songs are found with every letter.
-                    this.results = if q.is_empty() { Vec::new() } else { this.store.page(&q, "", "Title", 0, 80).unwrap_or_default() };
+                    // What the service finds comes first, as in every window: the songs
+                    // found before stay until its answer replaces them.
+                    if q.is_empty() {
+                        this.results.clear();
+                    }
                     this.searching = !q.is_empty();
                     // The classic and column skins have no suggestion list under the
                     // field: their results go straight to the search page.
@@ -1829,7 +1833,7 @@ impl PlayerApp {
         let Some(request) =
             download::request_for(&track, &self.download_format, &self.download_quality)
         else {
-            self.status = "Only streamed tracks can be downloaded.".into();
+            self.status = if rillune_core::source::tidal::is_tidal(&track) { rillune_core::source::tidal::NOT_KEPT } else { "Only streamed tracks can be downloaded." }.into();
             cx.notify();
             return;
         };
@@ -1920,7 +1924,7 @@ impl PlayerApp {
             .save_state("settings", &self.settings)
             .and_then(|_| self.store.save_state("queue", self.state.queue.as_ref()))
         {
-            eprintln!("Rillune persistence: {e}");
+            rillune_core::secret::log(format_args!("Rillune persistence: {e}"));
         }
     }
     fn apply_audio(&mut self, cx: &mut Context<Self>) {
@@ -2096,10 +2100,9 @@ impl PlayerApp {
                 self.cards.clear();
                 self.searching = false;
             } else {
-                self.results = self
-                    .store
-                    .page(&query, "", "Title", 0, 80)
-                    .unwrap_or_default();
+                if self.settings.offline || self.source == "Local" {
+                    self.results = self.library_hits(&query);
+                }
                 if !self.settings.offline && self.source != "Local" {
                     self.cards.clear();
                     if self.source == provider::MUSIC {
@@ -2177,21 +2180,24 @@ impl PlayerApp {
         }
         while let Some(found) = self.seek.next() {
             self.searching = false;
-            match found.tracks {
+            // The service's songs, and only where it found nothing (or failed) a few of
+            // the library's, so that a search still finds something to play.
+            self.results = match found.tracks {
                 Ok(tracks) => {
-                    let mut ids: HashSet<_> = self.results.iter().map(|t| t.id.clone()).collect();
+                    let mut ids = HashSet::new();
                     let fresh: Vec<Track> = tracks.into_iter().filter(|t| ids.insert(t.id.clone())).collect();
-                    for saved in self.store.ingest_all(&fresh).unwrap_or_default() {
-                        if !saved.blocked {
-                            self.results.push(saved)
-                        }
-                    }
-                    self.request_art(self.results.iter().take(12).cloned().collect());
-                    if self.page == Page::Search {
-                        self.rows = self.results.clone();
-                    }
+                    let mut saved = self.store.ingest_all(&fresh).unwrap_or_default();
+                    saved.retain(|t| !t.blocked);
+                    if saved.is_empty() && !found.more { self.library_hits(&found.query) } else { saved }
                 }
-                Err(e) => self.status = e,
+                Err(e) => {
+                    self.status = provider::explain(&e);
+                    self.library_hits(&found.query)
+                }
+            };
+            self.request_art(self.results.iter().take(12).cloned().collect());
+            if self.page == Page::Search {
+                self.rows = self.results.clone();
             }
             changed = true;
         }
@@ -2704,6 +2710,15 @@ impl PlayerApp {
                 )
                 .unwrap_or_default(),
         };
+        // Columns has no pages: its Liked and playlist tabs are the whole of them, not
+        // the first five hundred.
+        if crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns {
+            match self.page {
+                Page::Liked => self.rows = self.all_songs("Liked"),
+                Page::Playlist(id) => self.rows = self.store.playlist(id).unwrap_or_default(),
+                _ => {}
+            }
+        }
         // Artists and records are grouped by the database over the whole collection.
         // Grouping the page of songs that happens to be in memory would hide every
         // artist whose songs come later, and would only ever let the songs on screen be
@@ -2756,6 +2771,12 @@ impl PlayerApp {
         if page != self.page {
             self.back.push(self.page.clone());
             self.forward.clear();
+        }
+        // Columns keeps one facet for the whole window, so a search opened while the
+        // collection was narrowed to an artist would show nothing until All was picked.
+        // Reaching the service's results starts afresh; a facet chosen there stays.
+        if page == Page::Search && self.page != Page::Search {
+            self.columns.facet = Default::default();
         }
         self.page = page;
         self.visit += 1;
@@ -2966,6 +2987,7 @@ impl PlayerApp {
         if let Err(e) = self.store.upsert(&track) {
             self.status = e.to_string()
         }
+        self.columns_touch(&track);
         // The queue holds its own copy of the song, and the hearts in the play bar and
         // the panel are drawn from it.
         let held = self.state.queue.tracks.iter().any(|t| t.id == track.id);
@@ -3293,6 +3315,12 @@ impl PlayerApp {
             .unwrap_or(usize::MAX);
         (line, word)
     }
+    /// The library's songs for a search: all it has when the library is the source, and
+    /// otherwise the few shown when the service found nothing.
+    fn library_hits(&self, query: &str) -> Vec<Track> {
+        let many = if self.source == "Local" { 80 } else { LIBRARY_HITS };
+        self.store.page(query.trim(), "", "Title", 0, many).unwrap_or_default()
+    }
     /// What the recommendation engine needs to know: history, likes, this session
     /// and the queue as it stands.
     fn listening(&self) -> crate::recommend::Listening {
@@ -3302,6 +3330,8 @@ impl PlayerApp {
     /// session's taste, which autoplay leans on hardest.
     pub(super) fn heard(&mut self, track: &Track, skipped: bool) {
         let _ = self.store.heard(track, skipped);
+        // Columns counts the plays again.
+        self.columns.plays_at.set(None);
         self.session.insert(0, (track.clone(), skipped));
         self.session.truncate(60);
     }

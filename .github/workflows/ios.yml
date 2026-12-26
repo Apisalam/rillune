@@ -3,6 +3,8 @@ name: iOS
 
 on:
   workflow_dispatch:
+  # Also a part of apple.yml.
+  workflow_call:
   push:
     branches: [ios]
 
@@ -31,6 +33,8 @@ jobs:
           git clone -q --depth 1 -b 3.50.1 https://github.com/flutter/flutter.git "$HOME/flutter"
           echo "$HOME/flutter/bin" >> "$GITHUB_PATH"
       - run: flutter --version && xcodebuild -version && xcrun simctl list runtimes
+      - name: What the app says of itself
+        run: plutil -lint mobile/ios/Runner/Info.plist mobile/ios/Runner/PrivacyInfo.xcprivacy mobile/ios/Runner/CarPlay.entitlements mobile/ios/Runner.xcodeproj/project.pbxproj
       - name: Build
         run: |
           if [ "${{ matrix.kind }}" = simulator ]; then
@@ -46,6 +50,26 @@ jobs:
         if: matrix.kind == 'simulator'
         timeout-minutes: 25
         run: bash .github/look/look-ios.sh mobile/build/ios/iphonesimulator/Runner.app "$PWD/look"
+      # After the pictures: the tests start the app as well, in the same simulator.
+      - name: Test the Swift side
+        if: ${{ !cancelled() && matrix.kind == 'simulator' }}
+        timeout-minutes: 20
+        run: |
+          set -o pipefail
+          device=$(sed -nE 's/.*\(([0-9A-F-]{36})\).*/\1/p' look/device.txt | head -1)
+          cd mobile/ios
+          xcodebuild test -workspace Runner.xcworkspace -scheme Runner -configuration Debug \
+            -destination "id=$device" -only-testing:RunnerTests CODE_SIGNING_ALLOWED=NO 2>&1 | tee ../../look/swift-tests.txt | tail -60
+      - name: What Shortcuts and Siri were given
+        if: ${{ !cancelled() && matrix.kind == 'phone' }}
+        run: |
+          app=mobile/build/ios/iphoneos/Runner.app
+          test -f "$app/PrivacyInfo.xcprivacy"
+          test -d "$app/Metadata.appintents"
+          mkdir -p look && cp -R "$app/Metadata.appintents" look/
+          otool -l "$app/Runner" | grep -B2 -A3 AppIntents | tee look/appintents-link.txt
+          # Weak, or an iPhone with iOS 15 would not start the app.
+          grep -q LC_LOAD_WEAK_DYLIB look/appintents-link.txt
       - uses: actions/upload-artifact@v4
         if: always()
         with:

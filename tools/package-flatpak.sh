@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 binary=${BINARY:-target/dist/rillune}
 ffmpeg=${FFMPEG:-dist/ffmpeg/ffmpeg}
 id=io.github.apisalam.Rillune
-version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | head -1)
+version=$(sed -n 's/^version = "\([^"]*\)"/\1/p' Cargo.toml | tr -d '\r' | head -1)
 runtime=org.freedesktop.Platform branch=25.08
 flatpak remote-add --user --if-not-exists flathub https://dl.flathub.org/repo/flathub.flatpakrepo
 flatpak install --user -y --noninteractive flathub "$runtime//$branch"
@@ -16,7 +16,7 @@ to=$stage/app/files
 install -Dm755 "$binary" "$to/bin/rillune"
 [ -x "$ffmpeg" ] && install -Dm755 "$ffmpeg" "$to/lib/rillune/ffmpeg"
 mkdir -p "$to/share/applications" "$to/share/metainfo"
-sed -e "s|@EXEC@|rillune|" -e "s|@ICON@|$id|" packaging/rillune.desktop > "$to/share/applications/$id.desktop"
+sed -e 's/\r$//' -e "s|@EXEC@|rillune|" -e "s|@ICON@|$id|" packaging/rillune.desktop > "$to/share/applications/$id.desktop"
 (cd assets && find hicolor -type f) | while read -r file; do
   end=${file##*.}
   install -Dm644 "assets/$file" "$to/share/icons/$(dirname "$file")/$id.$end"

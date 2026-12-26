@@ -12,7 +12,10 @@
 //! - Every download is shared. A preload and a play request for the same song read
 //!   one download, and a download nobody is listening to any more stops.
 
-use crate::source::{Stream, http};
+use crate::{
+    patience::{self, Fault, Patience},
+    source::{Stream, http},
+};
 use anyhow::Result;
 use rodio::Source;
 use std::{
@@ -23,10 +26,13 @@ use std::{
     sync::{
         Arc, Condvar, Mutex, OnceLock,
         atomic::{AtomicBool, AtomicU64, Ordering},
+        mpsc,
     },
     time::{Duration, Instant},
 };
 
+/// Said when a service refuses the address it gave for a song.
+pub const EXPIRED: &str = "The address of this recording expired. Play it again.";
 /// How much has to be on disk before playback may start.
 pub const START_BYTES: u64 = 256 * 1024;
 /// The first range is small so the first sound comes quickly; later ranges are
@@ -45,6 +51,10 @@ struct Inner {
     total: Option<u64>,
     done: bool,
     error: Option<String>,
+    /// The download has seen that nobody needs it, and is on its way out.
+    stopping: bool,
+    /// Nothing is asked of the service before this moment, by any part of the download.
+    resting: Option<Instant>,
 }
 
 /// How far a download has got. Readers wait on it; the download thread moves it.
@@ -117,7 +127,37 @@ impl Progress {
     /// Tells the download nobody needs it any more.
     pub fn abandon(&self) {
         self.abandoned.store(true, Ordering::Release);
+        self.wake();
+    }
+    /// Has everybody who waits look again. Holding the lock for a moment means nobody is
+    /// between looking and waiting, and misses it.
+    fn wake(&self) {
+        drop(self.lock());
         self.moved.notify_all();
+    }
+    /// The whole download leaves the service alone for this long.
+    fn rest(&self, wait: Duration) {
+        let until = Instant::now() + wait;
+        self.update(|i| i.resting = Some(i.resting.map_or(until, |r| r.max(until))));
+    }
+    /// Asked by the download itself: whether to stop. Once it is told so there is no way back.
+    fn given_up(&self) -> bool {
+        let mut inner = self.lock();
+        inner.stopping |= self.abandoned.load(Ordering::Acquire);
+        inner.stopping
+    }
+    /// Whether somebody who wants the song again can have this download. One that is stopping
+    /// is waited for, a moment, until it has let go of its file: the next one writes the same.
+    fn taken_up(&self) -> bool {
+        let mut inner = self.lock();
+        while inner.stopping && !inner.done && inner.error.is_none() {
+            inner = self.moved.wait(inner).unwrap_or_else(|p| p.into_inner());
+        }
+        if inner.error.is_some() {
+            return false;
+        }
+        self.abandoned.store(false, Ordering::Release);
+        true
     }
 }
 
@@ -130,67 +170,43 @@ pub(crate) fn kept() -> usize {
     active().lock().unwrap_or_else(|p| p.into_inner()).len()
 }
 
+/// How to ask, once, for a new address when the one in use is refused partway: the same way
+/// the first one was asked for. It is told how to see that nobody waits for it any more.
+pub type Renew<T> = Box<dyn FnOnce(&dyn Fn() -> bool) -> Result<T> + Send>;
+
 /// The download of `stream` into `path`, started if it is not already running.
-pub fn fetch(stream: &Stream, path: &Path) -> Arc<Progress> {
-    let mut map = active().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(p) = map.get(path)
-        && p.error().is_none()
-    {
-        p.abandoned.store(false, Ordering::Release);
-        return p.clone();
-    }
-    let progress = Arc::new(Progress {
-        inner: Mutex::new(Inner {
-            total: (stream.length > 0).then_some(stream.length),
-            ..Inner::default()
-        }),
-        moved: Condvar::new(),
-        part: path.with_extension("part"),
-        done_path: path.to_owned(),
-        abandoned: AtomicBool::new(false),
-        memory: None,
-    });
-    map.insert(path.to_owned(), progress.clone());
-    drop(map);
-    let job = progress.clone();
+pub fn fetch(stream: &Stream, path: &Path, renew: Option<Renew<Stream>>) -> Arc<Progress> {
     let stream = stream.clone();
-    let spawned = std::thread::Builder::new()
-        .name("rillune-stream".into())
-        .spawn(move || {
-            let result = download(&stream, &job);
-            if let Err(e) = result {
-                let _ = std::fs::remove_file(&job.part);
-                job.update(|i| i.error = Some(e.to_string()));
-            }
-            active()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&job.done_path);
-        });
-    if let Err(e) = spawned {
-        progress.update(|i| i.error = Some(format!("Could not start the download: {e}")));
-    }
-    progress
+    shared(path, (stream.length > 0).then_some(stream.length), "rillune-stream", move |job| download(stream, renew, job))
 }
 
 /// The download of a segmented stream into `path`: the initialisation segment and
 /// then each media segment, joined in order into one file.
-pub fn fetch_segments(urls: &[String], path: &Path) -> Arc<Progress> {
-    fetch_segments_with(urls, path, None, None)
+pub fn fetch_segments(urls: &[String], path: &Path, renew: Option<Renew<Vec<String>>>) -> Arc<Progress> {
+    let urls = urls.to_vec();
+    shared(path, None, "rillune-segments", move |job| download_segments(urls, renew, job))
 }
 
-/// The same, with each piece turned into what is kept as it arrives (`unwrap`), and TIDAL's
-/// playback session sent with every piece (`session`), as for a TIDAL song that is kept.
-pub fn fetch_segments_with(urls: &[String], path: &Path, unwrap: Option<Unwrap>, session: Option<String>) -> Arc<Progress> {
-    let mut map = active().lock().unwrap_or_else(|p| p.into_inner());
-    if let Some(p) = map.get(path)
-        && p.error().is_none()
-    {
-        p.abandoned.store(false, Ordering::Release);
-        return p.clone();
+const BROKE: &str = "The download broke off. Try again.";
+
+/// The one download into `path`: the one that runs already, or this one on a thread of its own.
+fn shared(path: &Path, total: Option<u64>, name: &str, work: impl FnOnce(&Arc<Progress>) -> Result<()> + Send + 'static) -> Arc<Progress> {
+    let running = || active().lock().unwrap_or_else(|p| p.into_inner());
+    let mut map = running();
+    while let Some(p) = map.get(path).cloned() {
+        // One that is stopping is waited for, and meanwhile every other song goes its way.
+        drop(map);
+        if p.taken_up() {
+            return p;
+        }
+        map = running();
+        // Unless somebody else began it anew in between, this one's place is free.
+        if map.get(path).is_none_or(|now| Arc::ptr_eq(now, &p)) {
+            break;
+        }
     }
     let progress = Arc::new(Progress {
-        inner: Mutex::new(Inner::default()),
+        inner: Mutex::new(Inner { total, ..Inner::default() }),
         moved: Condvar::new(),
         part: path.with_extension("part"),
         done_path: path.to_owned(),
@@ -200,19 +216,18 @@ pub fn fetch_segments_with(urls: &[String], path: &Path, unwrap: Option<Unwrap>,
     map.insert(path.to_owned(), progress.clone());
     drop(map);
     let job = progress.clone();
-    let urls = urls.to_vec();
-    let spawned = std::thread::Builder::new()
-        .name("rillune-segments".into())
-        .spawn(move || {
-            if let Err(e) = download_segments(&urls, &job, unwrap, session.as_deref()) {
-                let _ = std::fs::remove_file(&job.part);
-                job.update(|i| i.error = Some(e.to_string()));
-            }
-            active()
-                .lock()
-                .unwrap_or_else(|p| p.into_inner())
-                .remove(&job.done_path);
-        });
+    let spawned = std::thread::Builder::new().name(name.into()).spawn(move || {
+        // Whatever happens in there, those who wait are told, and the song can be asked for again.
+        if let Err(e) = crate::outside::guarded(BROKE, || work(&job)) {
+            let _ = std::fs::remove_file(&job.part);
+            job.update(|i| i.error = Some(crate::outside::said(&e)));
+        }
+        let mut map = active().lock().unwrap_or_else(|p| p.into_inner());
+        // Another download may have taken its place by now.
+        if map.get(&job.done_path).is_some_and(|p| Arc::ptr_eq(p, &job)) {
+            map.remove(&job.done_path);
+        }
+    });
     if let Err(e) = spawned {
         progress.update(|i| i.error = Some(format!("Could not start the download: {e}")));
     }
@@ -225,8 +240,7 @@ pub fn fetch_segments_with(urls: &[String], path: &Path, unwrap: Option<Unwrap>,
 /// its bytes.
 pub type Unwrap = fn(usize, Vec<u8>) -> Result<Vec<u8>>;
 
-/// `session`: TIDAL's playback session, sent with every piece as its own Player does.
-pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>, session: Option<String>) -> Arc<Progress> {
+pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>) -> Arc<Progress> {
     let progress = Arc::new(Progress {
         inner: Mutex::new(Inner::default()),
         moved: Condvar::new(),
@@ -238,49 +252,31 @@ pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>, session
     let job = Arc::downgrade(&progress);
     let urls = urls.to_vec();
     let spawned = std::thread::Builder::new().name("rillune-memory".into()).spawn(move || {
-        let result = (|| -> Result<u64> {
-            let mut offset = 0u64;
-            let count = urls.len();
-            for (first, some) in urls.chunks(AT_ONCE).enumerate() {
-                // Nobody holds the song any more: stop fetching it.
-                let Some(progress) = job.upgrade() else { anyhow::bail!("Canceled") };
-                let pieces: Vec<Result<Option<Vec<u8>>>> = std::thread::scope(|scope| {
-                    let jobs: Vec<_> = some
-                        .iter()
-                        .enumerate()
-                        .map(|(i, url)| {
-                            let index = first * AT_ONCE + i;
-                            let progress = &progress;
-                            let session = session.as_deref();
-                            scope.spawn(move || piece(url, index > 1 && index + 1 == count, progress, session))
-                        })
-                        .collect();
-                    jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The stream broke off.")))).collect()
-                });
-                for (i, bytes) in pieces.into_iter().enumerate() {
-                    let Some(bytes) = bytes? else { break };
-                    let bytes = match unwrap {
-                        Some(unwrap) => unwrap(first * AT_ONCE + i, bytes)?,
-                        None => bytes,
-                    };
-                    offset += bytes.len() as u64;
-                    anyhow::ensure!(offset <= MAX_BYTES, "This recording is larger than Rillune will hold.");
-                    if let Some(m) = &progress.memory {
-                        m.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(&bytes);
-                    }
-                    progress.update(|i| i.written = offset);
-                }
+        let mut offset = 0u64;
+        let result = crate::outside::guarded(BROKE, || segments(urls, None, &|| job.upgrade(), &mut |progress, index, bytes| {
+            let bytes = match unwrap {
+                Some(unwrap) => unwrap(index, bytes)?,
+                None => bytes,
+            };
+            offset += bytes.len() as u64;
+            anyhow::ensure!(offset <= MAX_BYTES, "This recording is larger than Rillune will hold.");
+            if let Some(m) = &progress.memory {
+                m.lock().unwrap_or_else(|p| p.into_inner()).extend_from_slice(&bytes);
             }
+            progress.update(|i| i.written = offset);
+            Ok(())
+        }))
+        .and_then(|()| {
             anyhow::ensure!(offset > 0, "No audio was returned");
             Ok(offset)
-        })();
+        });
         if let Some(progress) = job.upgrade() {
             match result {
                 Ok(total) => progress.update(|i| {
                     i.done = true;
                     i.total = Some(total);
                 }),
-                Err(e) => progress.update(|i| i.error = Some(e.to_string())),
+                Err(e) => progress.update(|i| i.error = Some(crate::outside::said(&e))),
             }
         }
     });
@@ -293,171 +289,141 @@ pub fn fetch_segments_in_memory(urls: &[String], unwrap: Option<Unwrap>, session
 /// How many segments are asked for at a time.
 const AT_ONCE: usize = 4;
 
-/// One segment, or nothing if it may be missing and is.
-fn piece(url: &str, may_miss: bool, progress: &Progress, session: Option<&str>) -> Result<Option<Vec<u8>>> {
-    let mut attempt = 0;
+/// Waits until the service may be asked again. No, if nobody wants the song any more or the
+/// part of the download this is for has `failed`.
+fn ready(progress: &Arc<Progress>, failed: &AtomicBool) -> bool {
     loop {
-        anyhow::ensure!(!progress.abandoned.load(Ordering::Acquire), "Canceled");
-        let mut ask = http::media().get(url);
-        if let Some(s) = session {
-            ask = ask.header("x-playback-session-id", s);
+        // Held in memory, it is nobody's once only the download itself holds it.
+        if progress.given_up() || failed.load(Ordering::Acquire) || progress.in_memory() && Arc::strong_count(progress) == 1 {
+            return false;
         }
-        match ask.send() {
-            Ok(r) if r.status().is_success() => match http::body(r, MAX_BYTES as usize) {
-                Ok(bytes) => return Ok(Some(bytes)),
-                Err(e) if attempt >= 3 => return Err(e),
-                Err(_) => {}
-            },
-            Ok(r) if r.status().as_u16() == 404 && may_miss => return Ok(None),
-            Ok(r) if matches!(r.status().as_u16(), 401 | 403 | 410) => {
-                anyhow::bail!("The address of this recording expired. Play it again.")
-            }
-            Ok(r) if attempt >= 3 => anyhow::bail!("The music service stopped answering ({}).", r.status().as_u16()),
-            Err(e) if attempt >= 3 => anyhow::bail!(http::explain(&e)),
-            _ => {}
+        let inner = progress.lock();
+        let left = inner.resting.map_or(Duration::ZERO, |r| r.saturating_duration_since(Instant::now()));
+        if left.is_zero() {
+            return true;
         }
-        attempt += 1;
-        std::thread::sleep(Duration::from_millis(300 * attempt));
+        // Looked at again now and then: a song in memory is let go of without a word.
+        if !progress.abandoned.load(Ordering::Acquire) && !failed.load(Ordering::Acquire) {
+            drop(progress.moved.wait_timeout(inner, left.min(Duration::from_secs(1))));
+        }
     }
 }
 
-fn download_segments(urls: &[String], progress: &Progress, unwrap: Option<Unwrap>, session: Option<&str>) -> Result<()> {
-    anyhow::ensure!(!urls.is_empty(), "No audio was offered");
-    if let Some(dir) = progress.part.parent() {
-        std::fs::create_dir_all(dir)?;
-    }
-    let mut file = File::create(&progress.part)?;
-    let mut offset = 0u64;
-    for (first, some) in urls.chunks(AT_ONCE).enumerate() {
-        let pieces: Vec<Result<Option<Vec<u8>>>> = std::thread::scope(|scope| {
-            let jobs: Vec<_> = some
-                .iter()
-                .enumerate()
-                .map(|(i, url)| {
-                    let index = first * AT_ONCE + i;
-                    // A timeline that counts one segment more than the server holds is
-                    // common; the last missing segment ends the song rather than failing it.
-                    scope.spawn(move || piece(url, index > 1 && index + 1 == urls.len(), progress, session))
-                })
-                .collect();
-            jobs.into_iter().map(|j| j.join().unwrap_or_else(|_| Err(anyhow::anyhow!("The download broke off.")))).collect()
+/// One segment, or nothing if it may be missing and is.
+fn piece(url: &str, may_miss: bool, progress: &Arc<Progress>, failed: &AtomicBool) -> Result<Option<Vec<u8>>, Fault> {
+    let mut patience = Patience::default();
+    while ready(progress, failed) {
+        let sent = http::media().get(url).send();
+        if may_miss && sent.as_ref().is_ok_and(|r| r.status().as_u16() == 404) {
+            return Ok(None);
+        }
+        let got = patience::answered(sent).and_then(|r| {
+            if r.content_length().is_some_and(|l| l > MAX_BYTES) {
+                return Err(Fault::Refused("This recording is larger than Rillune will keep.".into()));
+            }
+            http::body(r, MAX_BYTES as usize).map_err(|e| Fault::Passing(e.to_string(), None))
         });
-        for (i, bytes) in pieces.into_iter().enumerate() {
-            let Some(bytes) = bytes? else { break };
-            let bytes = match unwrap {
-                Some(unwrap) => unwrap(first * AT_ONCE + i, bytes)?,
-                None => bytes,
-            };
-            file.write_all(&bytes)?;
-            offset += bytes.len() as u64;
-            anyhow::ensure!(offset <= MAX_ON_DISK, "This recording is larger than Rillune will keep.");
-            progress.update(|i| i.written = offset);
+        match got {
+            Ok(bytes) => return Ok(Some(bytes)),
+            Err(Fault::Passing(said, asked)) => match patience.again(asked) {
+                // The others wait as well: they would hear the same.
+                Some(wait) => progress.rest(wait),
+                None => return Err(Fault::Refused(said)),
+            },
+            Err(fault) => return Err(fault),
         }
     }
-    file.flush()?;
-    drop(file);
-    anyhow::ensure!(offset > 0, "No audio was returned");
-    if std::fs::rename(&progress.part, &progress.done_path).is_err() {
-        std::fs::copy(&progress.part, &progress.done_path)?;
-        let _ = std::fs::remove_file(&progress.part);
-    }
-    progress.update(|i| {
-        i.done = true;
-        i.total = Some(offset);
-        i.written = offset;
+    Err(Fault::Refused("Canceled".into()))
+}
+
+/// Up to `AT_ONCE` segments from `at` on, those that came before the first that did not, and
+/// what was the matter with that one.
+fn some_pieces(urls: &[String], at: usize, progress: &Arc<Progress>) -> (Vec<Option<Vec<u8>>>, Option<Fault>) {
+    let failed = AtomicBool::new(false);
+    let why = Mutex::new(None);
+    let mut came = Vec::new();
+    std::thread::scope(|scope| {
+        let jobs: Vec<_> = urls[at..]
+            .iter()
+            .take(AT_ONCE)
+            .enumerate()
+            .map(|(i, url)| {
+                let (failed, why) = (&failed, &why);
+                // A timeline that counts one segment more than the server holds is
+                // common; the last missing segment ends the song rather than failing it.
+                let may_miss = at + i > 1 && at + i + 1 == urls.len();
+                scope.spawn(move || {
+                    piece(url, may_miss, progress, failed)
+                        .map_err(|fault| {
+                            // The first says what was the matter; the others stop asking.
+                            why.lock().unwrap_or_else(|p| p.into_inner()).get_or_insert(fault);
+                            failed.store(true, Ordering::Release);
+                            progress.wake();
+                        })
+                        .ok()
+                })
+            })
+            .collect();
+        let all: Vec<_> = jobs.into_iter().map(|j| j.join().ok().flatten()).collect();
+        came.extend(all.into_iter().map_while(|p| p));
     });
+    let short = came.len() < AT_ONCE.min(urls.len() - at);
+    let why = why.into_inner().unwrap_or_else(|p| p.into_inner());
+    (came, short.then(|| why.unwrap_or_else(|| Fault::Refused("The download broke off.".into()))))
+}
+
+/// Every segment in order, each given to `keep` with its place. `hold` has the download, for
+/// as long as anybody wants it.
+fn segments(
+    mut urls: Vec<String>,
+    mut renew: Option<Renew<Vec<String>>>,
+    hold: &dyn Fn() -> Option<Arc<Progress>>,
+    keep: &mut dyn FnMut(&Progress, usize, Vec<u8>) -> Result<()>,
+) -> Result<()> {
+    anyhow::ensure!(!urls.is_empty(), "No audio was offered");
+    let mut at = 0;
+    while at < urls.len() {
+        // Nobody holds the song any more: stop fetching it.
+        let Some(progress) = hold() else { anyhow::bail!("Canceled") };
+        let (came, fault) = some_pieces(&urls, at, &progress);
+        for bytes in came {
+            let Some(bytes) = bytes else { return Ok(()) };
+            keep(&progress, at, bytes)?;
+            at += 1;
+        }
+        match fault {
+            None => {}
+            Some(Fault::Expired) => {
+                let Some(renew) = renew.take() else { anyhow::bail!(EXPIRED) };
+                let new = renew(&|| progress.given_up())?;
+                // Another cut of the song does not go on where this one stopped.
+                anyhow::ensure!(new.len() == urls.len() && new != urls, EXPIRED);
+                urls = new;
+            }
+            Some(Fault::Refused(said) | Fault::Passing(said, _)) => anyhow::bail!(said),
+        }
+    }
     Ok(())
 }
 
-fn download(stream: &Stream, progress: &Progress) -> Result<()> {
+fn download_segments(urls: Vec<String>, renew: Option<Renew<Vec<String>>>, progress: &Arc<Progress>) -> Result<()> {
     if let Some(dir) = progress.part.parent() {
         std::fs::create_dir_all(dir)?;
     }
     let mut file = File::create(&progress.part)?;
     let mut offset = 0u64;
-    let mut total = progress.total();
-    let mut buffer = vec![0u8; 64 * 1024];
-    loop {
-        if let Some(t) = total
-            && offset >= t
-        {
-            break;
-        }
-        if progress.abandoned.load(Ordering::Acquire) {
-            anyhow::bail!("Canceled");
-        }
-        let size = if offset == 0 { FIRST_RANGE } else { RANGE };
-        let end = total.map_or(offset + size - 1, |t| (offset + size).min(t) - 1);
-        let mut attempt = 0;
-        let response = loop {
-            let r = http::media()
-                .get(&stream.url)
-                .header("User-Agent", &stream.agent)
-                .header("Range", format!("bytes={offset}-{end}"))
-                .send();
-            match r {
-                Ok(r) if r.status().is_success() => break r,
-                Ok(r) if matches!(r.status().as_u16(), 403 | 410) => {
-                    anyhow::bail!("The address of this recording expired. Play it again.")
-                }
-                Ok(r) if attempt >= 3 => {
-                    anyhow::bail!("The music service stopped answering ({}).", r.status().as_u16())
-                }
-                Err(e) if attempt >= 3 => anyhow::bail!(http::explain(&e)),
-                _ => {
-                    attempt += 1;
-                    std::thread::sleep(Duration::from_millis(300 * attempt));
-                }
-            }
-        };
-        if total.is_none() {
-            total = response
-                .headers()
-                .get("content-range")
-                .and_then(|v| v.to_str().ok())
-                .and_then(|v| v.rsplit('/').next())
-                .and_then(|v| v.parse().ok())
-                .or_else(|| (response.status().as_u16() == 200).then(|| response.content_length()).flatten());
-            progress.update(|i| i.total = total);
-        }
-        anyhow::ensure!(
-            total.is_none_or(|t| t <= MAX_BYTES),
-            "This recording is larger than Rillune will keep."
-        );
-        let whole = response.status().as_u16() == 200;
-        let mut body = response;
-        let before = offset;
-        loop {
-            if progress.abandoned.load(Ordering::Acquire) {
-                anyhow::bail!("Canceled");
-            }
-            let n = match body.read(&mut buffer) {
-                Ok(0) => break,
-                Ok(n) => n,
-                Err(e) => {
-                    // A connection dropped mid-range: ask again from where it stopped.
-                    if offset > before {
-                        break;
-                    }
-                    return Err(e.into());
-                }
-            };
-            file.write_all(&buffer[..n])?;
-            offset += n as u64;
-            anyhow::ensure!(offset <= MAX_BYTES, "This recording is larger than Rillune will keep.");
-            progress.update(|i| i.written = offset);
-        }
-        // A server that ignores ranges sends everything once; cut short, what came is
-        // not the song and must not be kept as one.
-        anyhow::ensure!(!whole || total.is_none_or(|t| offset >= t), "The connection closed before the song had arrived.");
-        if whole || (total.is_none() && offset == before) {
-            // The server sent the whole file, or the end of a file of unknown size.
-            break;
-        }
-        if total.is_none() && offset - before < size {
-            break;
-        }
-    }
+    segments(urls, renew, &|| Some(progress.clone()), &mut |progress, _, bytes| {
+        file.write_all(&bytes)?;
+        offset += bytes.len() as u64;
+        anyhow::ensure!(offset <= MAX_ON_DISK, "This recording is larger than Rillune will keep.");
+        progress.update(|i| i.written = offset);
+        Ok(())
+    })?;
+    finish(file, offset, progress)
+}
+
+/// The whole song is here: it gets its name, and everybody who waits is told.
+fn finish(mut file: File, offset: u64, progress: &Progress) -> Result<()> {
     file.flush()?;
     drop(file);
     anyhow::ensure!(offset > 0, "No audio was returned");
@@ -475,12 +441,143 @@ fn download(stream: &Stream, progress: &Progress) -> Result<()> {
     Ok(())
 }
 
+/// What a range that was answered brought.
+enum Came {
+    /// All of it. There may be more after it.
+    Range,
+    /// The end of the song.
+    End,
+}
+
+/// A song that arrives in ranges, and how far it is.
+struct Ranges<'a> {
+    file: File,
+    offset: u64,
+    total: Option<u64>,
+    buffer: Vec<u8>,
+    progress: &'a Arc<Progress>,
+}
+impl Ranges<'_> {
+    /// Asks for the next range and writes what comes of it. What came stays written when it
+    /// breaks off: the next one is asked for from there.
+    fn next(&mut self, stream: &Stream) -> Result<Came, Fault> {
+        let refused = |why: &str| Fault::Refused(why.into());
+        let size = if self.offset == 0 { FIRST_RANGE } else { RANGE };
+        let end = self.total.map_or(self.offset + size, |t| (self.offset + size).min(t)) - 1;
+        let sent = http::media()
+            .get(&stream.url)
+            .header("User-Agent", &stream.agent)
+            .header("Range", format!("bytes={}-{end}", self.offset))
+            .send();
+        // Asked for what is behind the end of a song that never said how long it is.
+        if self.total.is_none() && self.offset > 0 && sent.as_ref().is_ok_and(|r| r.status().as_u16() == 416) {
+            return Ok(Came::End);
+        }
+        let mut body = patience::answered(sent)?;
+        let whole = body.status().as_u16() == 200;
+        let range = body.headers().get("content-range").and_then(|v| v.to_str().ok()).and_then(|v| v.strip_prefix("bytes ")).and_then(|v| v.split_once('/'));
+        let total = range.and_then(|(_, t)| t.parse().ok()).or_else(|| whole.then(|| body.content_length()).flatten());
+        let from = range.and_then(|(r, _)| r.split('-').next()?.parse::<u64>().ok());
+        // Joined to what is here already, anything else would be noise.
+        if !whole && from.is_some_and(|f| f != self.offset) || self.offset > 0 && self.total.zip(total).is_some_and(|(a, b)| a != b) {
+            return Err(refused("The music service sent another part of the song than it was asked for."));
+        }
+        if self.total.is_none() || self.offset == 0 && total.is_some() {
+            self.total = total;
+            self.progress.update(|i| i.total = total);
+        }
+        if self.total.is_some_and(|t| t > MAX_BYTES) {
+            return Err(refused("This recording is larger than Rillune will keep."));
+        }
+        // A server that ignores ranges begins at the beginning, which is here already.
+        let mut skip = if whole { self.offset } else { 0 };
+        let before = self.offset;
+        loop {
+            if self.progress.given_up() {
+                return Err(refused("Canceled"));
+            }
+            let n = match body.read(&mut self.buffer) {
+                Ok(0) => break,
+                Ok(n) => n,
+                Err(_) => return Err(Fault::Passing("The connection closed before the song had arrived.".into(), None)),
+            };
+            let old = skip.min(n as u64);
+            skip -= old;
+            let new = &self.buffer[old as usize..n];
+            if new.is_empty() {
+                continue;
+            }
+            self.file.write_all(new).map_err(|e| Fault::Refused(format!("The song could not be written: {e}")))?;
+            self.offset += new.len() as u64;
+            if self.offset > MAX_BYTES {
+                return Err(refused("This recording is larger than Rillune will keep."));
+            }
+            let offset = self.offset;
+            self.progress.update(|i| i.written = offset);
+        }
+        match self.total {
+            Some(t) if self.offset >= t => Ok(Came::End),
+            // Cut short, what came is not the song and must not be kept as one.
+            Some(_) if whole || self.offset == before => Err(Fault::Passing("The connection closed before the song had arrived.".into(), None)),
+            Some(_) => Ok(Came::Range),
+            None if whole || self.offset - before < size => Ok(Came::End),
+            None => Ok(Came::Range),
+        }
+    }
+}
+
+fn download(mut stream: Stream, mut renew: Option<Renew<Stream>>, progress: &Arc<Progress>) -> Result<()> {
+    if let Some(dir) = progress.part.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    let mut song = Ranges { file: File::create(&progress.part)?, offset: 0, total: progress.total(), buffer: vec![0u8; 64 * 1024], progress };
+    let mut patience = Patience::default();
+    let never = AtomicBool::new(false);
+    loop {
+        anyhow::ensure!(ready(progress, &never), "Canceled");
+        let before = song.offset;
+        let came = song.next(&stream);
+        // A little further is a new place, which has all the patience again. A line that
+        // brings next to nothing each time runs out of it.
+        if song.offset - before >= 64 * 1024 {
+            patience = Patience::default();
+        }
+        match came {
+            Ok(Came::End) => break,
+            Ok(Came::Range) => {}
+            Err(Fault::Passing(said, asked)) => match patience.again(asked) {
+                Some(wait) => progress.rest(wait),
+                None => anyhow::bail!(said),
+            },
+            // What is here goes on playing while a new address is asked for.
+            Err(Fault::Expired) => {
+                let Some(renew) = renew.take() else { anyhow::bail!(EXPIRED) };
+                let new = renew(&|| progress.given_up())?;
+                anyhow::ensure!(new.url != stream.url && goes_on(&stream, &new, &song), EXPIRED);
+                stream = new;
+                patience = Patience::default();
+            }
+            Err(Fault::Refused(said)) => anyhow::bail!(said),
+        }
+    }
+    let Ranges { file, offset, .. } = song;
+    finish(file, offset, progress)
+}
+
+/// Whether a new address has the very same file behind it, so that the song can go on from
+/// where it is: the same kind of sound, and as long to the byte.
+fn goes_on(old: &Stream, new: &Stream, song: &Ranges) -> bool {
+    new.mime == old.mime && (new.length == 0 || song.total.is_none_or(|t| t == new.length)) && (song.offset == 0 || song.total.is_some() && new.bitrate == old.bitrate)
+}
+
 /// A file that is still being written, read as if it were whole: a read past what
 /// has arrived waits for it.
 pub struct Growing {
     /// No file when the song is held in memory.
     file: Option<File>,
     pos: u64,
+    /// Where the file itself stands, which is only moved when that is another place.
+    stands: u64,
     progress: Arc<Progress>,
 }
 impl Growing {
@@ -489,6 +586,7 @@ impl Growing {
         Ok(Self {
             file,
             pos: 0,
+            stands: 0,
             progress,
         })
     }
@@ -506,8 +604,12 @@ impl Read for Growing {
                 drop(inner);
                 let got = match (&mut self.file, &self.progress.memory) {
                     (Some(file), _) => {
-                        file.seek(SeekFrom::Start(self.pos))?;
-                        file.read(&mut buf[..n])?
+                        if self.stands != self.pos {
+                            self.stands = file.seek(SeekFrom::Start(self.pos))?;
+                        }
+                        let got = file.read(&mut buf[..n])?;
+                        self.stands += got as u64;
+                        got
                     }
                     (None, Some(memory)) => {
                         let held = memory.lock().unwrap_or_else(|p| p.into_inner());
@@ -527,7 +629,8 @@ impl Read for Growing {
             if let Some(e) = &inner.error {
                 return Err(io::Error::other(e.clone()));
             }
-            if start.elapsed() > Duration::from_secs(30) {
+            // A wait the service asked for is not a download that stalled.
+            if inner.resting.map_or(start, |r| r.max(start)).elapsed() > Duration::from_secs(30) {
                 return Err(io::Error::new(io::ErrorKind::TimedOut, "The download stalled"));
             }
             inner = self
@@ -566,15 +669,23 @@ impl Seek for Growing {
 struct Control {
     generation: AtomicU64,
     seek: Mutex<Option<Duration>>,
+    /// Told of a jump and of the end, for a decoder that has nothing left to do.
+    moved: Condvar,
     canceled: AtomicBool,
     error: Arc<Mutex<String>>,
 }
+
+/// How many batches are decoded ahead of what is heard.
+const AHEAD: usize = 16;
 
 /// A decoder run on its own thread, so the device thread that pulls samples never
 /// waits for a disk or a network. An empty batch marks the end of the song.
 pub struct Buffered {
     control: Arc<Control>,
-    receiver: flume::Receiver<(u64, Vec<f32>)>,
+    receiver: mpsc::Receiver<(u64, Vec<f32>)>,
+    /// Batches that were heard go back to be filled again, so that the thread of the device
+    /// neither asks for memory nor lets go of any.
+    heard: mpsc::SyncSender<Vec<f32>>,
     buffer: Vec<f32>,
     offset: usize,
     channels: rodio::ChannelCount,
@@ -598,35 +709,51 @@ impl Buffered {
         let rate = decoder.sample_rate();
         let duration = decoder.total_duration().or_else(|| {
             (fallback_duration > 0. && fallback_duration.is_finite())
-                .then(|| Duration::from_secs_f64(fallback_duration))
+                .then(|| crate::outside::duration(fallback_duration))
+                .filter(|d| !d.is_zero())
         });
         let control = Arc::new(Control {
             generation: AtomicU64::new(0),
             seek: Mutex::new(None),
+            moved: Condvar::new(),
             canceled: AtomicBool::new(false),
             error: Arc::new(Mutex::new(String::new())),
         });
         // About three quarters of a second ahead at 48 kHz stereo: enough to ride out
         // a hiccup, little enough that a seek is heard at once.
-        let (sender, receiver) = flume::bounded(16);
+        let (sender, receiver) = mpsc::sync_channel(AHEAD);
+        // Room for every batch there is: those in the queue, the one that is heard, and the one
+        // that waits to get in.
+        let (heard, empty) = mpsc::sync_channel::<Vec<f32>>(AHEAD + 2);
         let shared = control.clone();
         let frame = channels.get() as usize;
         std::thread::Builder::new()
             .name("rillune-decode".into())
             .spawn(move || {
                 let batch = frame * 1024;
-                'run: loop {
+                let failed = shared.error.clone();
+                // Held until what went wrong is written down: whoever hears the song end asks why.
+                let open = sender.clone();
+                // A decoder that trips over a broken file ends the song, and says why.
+                let done = crate::outside::guarded("This recording is damaged and cannot be played any further.", move || loop {
                     if shared.canceled.load(Ordering::Acquire) {
-                        return;
+                        return Ok(());
                     }
-                    let generation = shared.generation.load(Ordering::Acquire);
-                    if let Some(pos) = shared.seek.lock().unwrap_or_else(|p| p.into_inner()).take()
+                    // Both at once: a jump that came in between would be taken for the one before,
+                    // and what is decoded behind it thrown away.
+                    let (generation, to) = {
+                        let mut seek = shared.seek.lock().unwrap_or_else(|p| p.into_inner());
+                        (shared.generation.load(Ordering::Acquire), seek.take())
+                    };
+                    if let Some(pos) = to
                         && let Err(e) = decoder.try_seek(pos)
                     {
                         *shared.error.lock().unwrap_or_else(|p| p.into_inner()) =
                             format!("This recording cannot jump there yet: {e}");
                     }
-                    let mut samples = Vec::with_capacity(batch);
+                    let mut samples = empty.try_recv().unwrap_or_else(|_| Vec::with_capacity(batch));
+                    samples.clear();
+                    samples.reserve(batch);
                     let mut end = false;
                     while samples.len() < batch {
                         match decoder.next() {
@@ -639,41 +766,32 @@ impl Buffered {
                     }
                     // Keep whole frames, so silence inserted later cannot swap channels.
                     samples.truncate(samples.len() - samples.len() % frame);
-                    let mut packets = vec![(generation, samples)];
-                    if end {
-                        packets.push((generation, Vec::new()));
-                    }
-                    for mut packet in packets {
-                        loop {
-                            match sender.send_timeout(packet, Duration::from_millis(100)) {
-                                Ok(()) => break,
-                                Err(flume::SendTimeoutError::Timeout(p)) => {
-                                    if shared.canceled.load(Ordering::Acquire) {
-                                        return;
-                                    }
-                                    if shared.generation.load(Ordering::Acquire) != generation {
-                                        continue 'run;
-                                    }
-                                    packet = p;
-                                }
-                                Err(flume::SendTimeoutError::Disconnected(_)) => return,
-                            }
-                        }
+                    // Asleep while the queue is full, for as long as the song is paused. A jump
+                    // empties the queue, and the end of the song closes it: both wake this up.
+                    // (An empty batch would be the end of the song.)
+                    if !samples.is_empty() && sender.send((generation, samples)).is_err() || end && sender.send((generation, Vec::new())).is_err() {
+                        return Ok(());
                     }
                     if end {
                         // Wait for a seek back into the song, or for the end.
+                        let mut seek = shared.seek.lock().unwrap_or_else(|p| p.into_inner());
                         while shared.generation.load(Ordering::Acquire) == generation {
-                            if shared.canceled.load(Ordering::Acquire) || sender.is_disconnected() {
-                                return;
+                            if shared.canceled.load(Ordering::Acquire) {
+                                return Ok(());
                             }
-                            std::thread::sleep(Duration::from_millis(30));
+                            seek = shared.moved.wait(seek).unwrap_or_else(|p| p.into_inner());
                         }
                     }
+                });
+                if let Err(e) = done {
+                    *failed.lock().unwrap_or_else(|p| p.into_inner()) = e.to_string();
                 }
+                drop(open);
             })?;
         Ok(Self {
             control,
             receiver,
+            heard,
             buffer: Vec::new(),
             offset: 0,
             channels,
@@ -710,18 +828,23 @@ impl Iterator for Buffered {
                         self.ended = true;
                         return None;
                     }
-                    self.buffer = batch;
+                    let old = std::mem::replace(&mut self.buffer, batch);
+                    if old.capacity() > 0 {
+                        let _ = self.heard.try_send(old);
+                    }
                     self.offset = 1;
                     return Some(self.buffer[0]);
                 }
-                Ok(_) => continue,
-                Err(flume::TryRecvError::Empty) => {
+                Ok((_, old)) => {
+                    let _ = self.heard.try_send(old);
+                }
+                Err(mpsc::TryRecvError::Empty) => {
                     // The decoder fell behind: a frame of silence, not a stall.
                     self.clock.silent_frame();
                     self.silence = self.channels.get() as usize - 1;
                     return Some(0.);
                 }
-                Err(flume::TryRecvError::Disconnected) => return None,
+                Err(mpsc::TryRecvError::Disconnected) => return None,
             }
         }
     }
@@ -740,25 +863,162 @@ impl Source for Buffered {
         self.duration
     }
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
-        *self.control.seek.lock().unwrap_or_else(|p| p.into_inner()) = Some(pos);
-        self.control.generation.fetch_add(1, Ordering::AcqRel);
+        {
+            let mut seek = self.control.seek.lock().unwrap_or_else(|p| p.into_inner());
+            *seek = Some(pos);
+            self.control.generation.fetch_add(1, Ordering::AcqRel);
+        }
+        self.control.moved.notify_all();
         self.buffer.clear();
         self.offset = 0;
         self.silence = 0;
         self.ended = false;
-        while self.receiver.try_recv().is_ok() {}
+        let now = self.control.generation.load(Ordering::Acquire);
+        while let Ok((g, batch)) = self.receiver.try_recv() {
+            // The decoder can be there already.
+            if g == now {
+                self.ended = batch.is_empty();
+                self.buffer = batch;
+                break;
+            }
+            let _ = self.heard.try_send(batch);
+        }
         Ok(())
     }
 }
 impl Drop for Buffered {
     fn drop(&mut self) {
         self.control.canceled.store(true, Ordering::Release);
+        // Not between looking and waiting, where it would be missed.
+        drop(self.control.seek.lock());
+        self.control.moved.notify_all();
     }
 }
 
 #[cfg(test)]
+mod trouble;
+#[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A song let go of and wanted again at once arrives: it does not get the end of the
+    /// download that was just stopped.
+    #[test]
+    fn a_song_wanted_again_as_it_is_let_go_of_still_arrives() {
+        use std::io::Write as _;
+        const LENGTH: usize = 96 * 1024;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let here = server.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut c in server.incoming().flatten() {
+                std::thread::spawn(move || {
+                    let _ = c.read(&mut [0u8; 4096]);
+                    let _ = c.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{LENGTH}\r\nContent-Length: {LENGTH}\r\nConnection: close\r\n\r\n", LENGTH - 1).as_bytes());
+                    for some in [7u8; LENGTH].chunks(4096) {
+                        if c.write_all(some).is_err() {
+                            return;
+                        }
+                        std::thread::sleep(Duration::from_micros(300));
+                    }
+                });
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("rillune-again-{}", std::process::id()));
+        let stream = Stream { url: format!("http://{here}/"), mime: "audio/mp4".into(), length: LENGTH as u64, ..Stream::default() };
+        for n in 0..150u64 {
+            let file = dir.join(format!("{n}.audio"));
+            let first = fetch(&stream, &file, None);
+            std::thread::sleep(Duration::from_micros(n * 97 % 6000));
+            first.abandon();
+            std::thread::sleep(Duration::from_micros(n * 31 % 700));
+            let again = fetch(&stream, &file, None);
+            let came = again.wait_for(LENGTH as u64, Duration::from_secs(10), || false);
+            assert!(came.is_ok(), "time {n}: {}", came.err().unwrap());
+            assert_eq!(std::fs::read(&file).unwrap(), [7u8; LENGTH], "time {n}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
+    fn a_download_that_falls_over_is_said_and_can_be_had_again() {
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let path = std::env::temp_dir().join(format!("rillune-fell-{}.audio", std::process::id()));
+        let first = shared(&path, None, "t", |_| panic!("inside a library"));
+        let said = first.wait_for(1, Duration::from_secs(5), || false).unwrap_err().to_string();
+        std::panic::set_hook(quiet);
+        assert_eq!(said, BROKE);
+        let again = shared(&path, None, "t", |job| {
+            job.update(|i| (i.done, i.written) = (true, 1));
+            Ok(())
+        });
+        assert_eq!(again.wait_for(1, Duration::from_secs(5), || false).unwrap(), 1);
+        let full = anyhow::Error::from(io::Error::from_raw_os_error(if cfg!(windows) { 112 } else { 28 }));
+        assert_eq!(crate::outside::said(&full), "The disk is full.");
+    }
+
+    #[test]
+    fn one_that_is_stopping_holds_up_no_other_song() {
+        let at = |n: &str| std::env::temp_dir().join(format!("rillune-stopping-{}-{n}.audio", std::process::id()));
+        let (go, wait) = mpsc::channel::<()>();
+        let first = shared(&at("a"), None, "t", move |job| {
+            while !job.given_up() {
+                std::thread::sleep(Duration::from_millis(2));
+            }
+            // A server that takes its time to let go.
+            let _ = wait.recv_timeout(Duration::from_secs(10));
+            anyhow::bail!("Canceled")
+        });
+        first.abandon();
+        while !first.lock().stopping {
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let path = at("a");
+        let same = std::thread::spawn(move || shared(&path, None, "t", |job| Ok(job.update(|i| i.done = true))));
+        std::thread::sleep(Duration::from_millis(50));
+        let start = Instant::now();
+        let other = shared(&at("b"), None, "t", |job| Ok(job.update(|i| i.done = true)));
+        other.wait_for(1, Duration::from_secs(5), || false).unwrap();
+        assert!(start.elapsed() < Duration::from_secs(2), "{:?}", start.elapsed());
+        go.send(()).unwrap();
+        same.join().unwrap().wait_for(1, Duration::from_secs(5), || false).unwrap();
+    }
+
+    #[test]
+    fn a_decoder_that_trips_ends_the_song_and_says_so() {
+        struct Trips(u32);
+        impl Iterator for Trips {
+            type Item = f32;
+            fn next(&mut self) -> Option<f32> {
+                self.0 += 1;
+                assert!(self.0 < 5000, "broken frame");
+                Some(0.1)
+            }
+        }
+        impl Source for Trips {
+            fn current_span_len(&self) -> Option<usize> {
+                None
+            }
+            fn channels(&self) -> rodio::ChannelCount {
+                rodio::ChannelCount::new(2).unwrap()
+            }
+            fn sample_rate(&self) -> rodio::SampleRate {
+                rodio::SampleRate::new(48_000).unwrap()
+            }
+            fn total_duration(&self) -> Option<Duration> {
+                None
+            }
+        }
+        let quiet = std::panic::take_hook();
+        std::panic::set_hook(Box::new(|_| {}));
+        let song = Buffered::new(Trips(0), 1e300).unwrap();
+        assert_eq!(song.total_duration(), None, "a length nobody can mean");
+        let error = song.error();
+        let start = Instant::now();
+        let heard = song.take_while(|_| start.elapsed() < Duration::from_secs(5)).filter(|x| *x > 0.).count();
+        std::panic::set_hook(quiet);
+        assert_eq!(heard, 4096, "what came before it is heard");
+        assert!(error.lock().unwrap().contains("damaged"));
+    }
 
     #[test]
     fn a_growing_file_reads_what_has_arrived_and_waits_for_the_rest() {
@@ -881,6 +1141,85 @@ mod tests {
         }
         fn try_seek(&mut self, _: Duration) -> Result<(), rodio::source::SeekError> {
             Ok(())
+        }
+    }
+
+    /// Two minutes of sound that knows where it is: each frame is its own number, from 1 on.
+    struct Counted(u32, Arc<AtomicBool>);
+    impl Iterator for Counted {
+        type Item = f32;
+        fn next(&mut self) -> Option<f32> {
+            self.0 += 1;
+            (self.0 <= 2 * 48_000 * 120).then(|| (self.0.div_ceil(2)) as f32)
+        }
+    }
+    impl Source for Counted {
+        fn current_span_len(&self) -> Option<usize> {
+            None
+        }
+        fn channels(&self) -> rodio::ChannelCount {
+            rodio::ChannelCount::new(2).unwrap()
+        }
+        fn sample_rate(&self) -> rodio::SampleRate {
+            rodio::SampleRate::new(48000).unwrap()
+        }
+        fn total_duration(&self) -> Option<Duration> {
+            None
+        }
+        fn try_seek(&mut self, to: Duration) -> Result<(), rodio::source::SeekError> {
+            self.0 = (to.as_secs_f64() * 48_000.).round() as u32 * 2;
+            Ok(())
+        }
+    }
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.1.store(true, Ordering::SeqCst);
+        }
+    }
+
+    /// Paused for as long as one likes, jumped about in, and heard to its end and back again:
+    /// the decoder sleeps in between, and every frame that is heard is the one that is due.
+    #[test]
+    fn a_decoder_that_sleeps_wakes_for_every_jump() {
+        let gone = Arc::new(AtomicBool::new(false));
+        let mut song = Buffered::new(Counted(0, gone.clone()), 120.).unwrap();
+        // The first sound after a jump, past the silence until it is there.
+        fn heard(song: &mut Buffered) -> Option<f32> {
+            let start = Instant::now();
+            loop {
+                match song.next() {
+                    Some(0.) => {}
+                    v => return v,
+                }
+                assert!(start.elapsed() < Duration::from_secs(5), "it never woke");
+                std::thread::yield_now();
+            }
+        }
+        let mut rng = fastrand::Rng::with_seed(2);
+        for n in 0..300 {
+            if n % 60 == 0 {
+                // Long enough for the queue to be full and the decoder asleep.
+                std::thread::sleep(Duration::from_millis(60));
+            }
+            let to = rng.u32(1..119);
+            song.try_seek(Duration::from_secs(u64::from(to))).unwrap();
+            let first = (to * 48_000 + 1) as f32;
+            assert_eq!(heard(&mut song), Some(first), "jump {n} to {to} s");
+            assert_eq!([song.next(), heard(&mut song)], [Some(first), Some(first + 1.)]);
+        }
+        // To its end, and back from there.
+        song.try_seek(Duration::from_millis(119_990)).unwrap();
+        while heard(&mut song).is_some() {}
+        std::thread::sleep(Duration::from_millis(60));
+        song.try_seek(Duration::from_secs(7)).unwrap();
+        assert_eq!(heard(&mut song), Some(7. * 48_000. + 1.));
+        // Let go of while its decoder sleeps: the decoder goes too.
+        std::thread::sleep(Duration::from_millis(60));
+        drop(song);
+        let start = Instant::now();
+        while !gone.load(Ordering::SeqCst) {
+            assert!(start.elapsed() < Duration::from_secs(3), "the decoder is still there");
+            std::thread::sleep(Duration::from_millis(5));
         }
     }
 

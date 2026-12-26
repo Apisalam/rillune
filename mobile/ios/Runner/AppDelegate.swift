@@ -17,6 +17,14 @@ import UIKit
     AppDelegate.engine.run()
     GeneratedPluginRegistrant.register(with: AppDelegate.engine)
     Phone.shared.attach(AppDelegate.engine.binaryMessenger)
+    Phone.leaveOutOfBackup()
+    // The system's own sound service fell over and is there again: it has forgotten what this
+    // app is, and every output from before is dead. Said anew, the next play is heard, and in
+    // the background too.
+    NotificationCenter.default.addObserver(forName: AVAudioSession.mediaServicesWereResetNotification, object: nil, queue: .main) { _ in
+      try? AVAudioSession.sharedInstance().setCategory(.playback, mode: .default)
+      Phone.shared.ask("route", "gone") { _ in }
+    }
     // Headphones taken off: the sound pauses there, as in every player on an iPhone, and the
     // output is opened anew on the speaker, so that the next play is heard. Before, the old
     // output stayed and the song stood still "loading" until the app was closed.
@@ -140,7 +148,7 @@ final class CarSceneDelegate: UIResponder, CPTemplateApplicationSceneDelegate, C
 }
 
 /// A line on the car's screen.
-private struct Entry {
+struct Entry {
   let id, title, note, art: String
   let plays: Bool
 
@@ -154,7 +162,12 @@ private struct Entry {
 
 /// Covers for the car, as small as it shows them.
 private enum Picture {
-  private static let kept = NSCache<NSString, UIImage>()
+  private static let kept: NSCache<NSString, UIImage> = {
+    let kept = NSCache<NSString, UIImage>()
+    // A few lists' worth. A long drive looks through more than that.
+    kept.countLimit = 160
+    return kept
+  }()
 
   static func load(_ from: String, _ done: @escaping (UIImage) -> Void) {
     if let image = kept.object(forKey: from as NSString) { return done(image) }
@@ -183,6 +196,25 @@ final class Phone {
 
   /// The folder the Files app shows as "On My iPhone, Rillune".
   static var documents: URL { FileManager.default.urls(for: .documentDirectory, in: .userDomainMask)[0] }
+
+  /// What can be fetched again does not go into the listener's backup. Covers stay in it: some
+  /// are the listener's own.
+  static func leaveOutOfBackup() {
+    DispatchQueue.global(qos: .utility).async {
+      let files = FileManager.default
+      guard let home = files.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else { return }
+      for name in ["audio-cache", "covers-square"] {
+        var folder = home.appendingPathComponent("rillune", isDirectory: true).appendingPathComponent(name, isDirectory: true)
+        try? files.createDirectory(at: folder, withIntermediateDirectories: true)
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try? folder.setResourceValues(values)
+      }
+    }
+  }
+
+  /// Whether the Dart side is there to be asked.
+  var ready: Bool { channel != nil && started }
 
   func attach(_ messenger: FlutterBinaryMessenger) {
     let first = channel == nil
@@ -250,7 +282,9 @@ final class Phone {
     case "share":
       result(share(with as? String ?? ""))
     case "share_file":
-      result(share(URL(fileURLWithPath: with as? String ?? "")))
+      // A file that has gone would open an empty sheet.
+      guard let path = with as? String, FileManager.default.fileExists(atPath: path) else { return result(false) }
+      result(share(URL(fileURLWithPath: path)))
     // Files are the app's own here, and so nobody has to be asked.
     case "music", "store", "scan":
       result(true)
@@ -264,7 +298,9 @@ final class Phone {
     case "speak":
       // The DJ's words, in the phone's own voice, over the music the player has turned down.
       let words = AVSpeechUtterance(string: with as? String ?? "")
-      words.voice = AVSpeechSynthesisVoice(language: AVSpeechSynthesisVoice.currentLanguageCode())
+      // They are English, and a voice of another language reads them letter by letter.
+      let here = AVSpeechSynthesisVoice.currentLanguageCode()
+      words.voice = AVSpeechSynthesisVoice(language: here.hasPrefix("en") ? here : "en-US")
       voice.speak(words)
       result(true)
     case "volume", "multicast", "outside", "mix":
@@ -286,7 +322,7 @@ final class Phone {
       return ["name": port?.portName ?? "", "note": "Bluetooth", "icon": "headphones", "volume": volume]
     case .some(.airPlay):
       return ["name": port?.portName ?? "", "note": "AirPlay", "icon": "headphones", "volume": volume]
-    case .some(.headphones), .some(.usbAudio):
+    case .some(.headphones), .some(.usbAudio), .some(.lineOut), .some(.HDMI), .some(.displayPort), .some(.thunderbolt):
       return ["name": port?.portName ?? "", "note": "By cable", "icon": "headphones", "volume": volume]
     case .some(.carAudio):
       return ["name": port?.portName ?? "", "note": "In the car", "icon": "headphones", "volume": volume]

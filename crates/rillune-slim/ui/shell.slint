@@ -2,9 +2,10 @@
 // canvas: the Your Library sidebar (or its rail of covers), the top bar, the now
 // playing panel and the play bar.
 
-import { Theme, Type, Metrics } from "theme.slint";
+import { Theme, Type, Metrics, Turn, Reach, RowKeys, Lit } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Page, Song, Tile, Line, Player, Nav, Lists, Prefs, Tip, Menu, Sound, Sleep, Saving, Devices, Sources } from "state.slint";
+import { NextCard } from "mixing.slint";
+import { Page, Song, Tile, Line, Player, Nav, Lists, Prefs, Tip, Menu, Sound, Sleep, Saving, Devices, Sources, Fills, Mixing } from "state.slint";
 import { SourceMark } from "popups.slint";
 import { IconButton, Bar, Field, Cover, Chip, SearchField, Button } from "widgets.slint";
 
@@ -12,11 +13,12 @@ import { IconButton, Bar, Field, Cover, Chip, SearchField, Button } from "widget
 // it is. The one playing sits on accent-container with its name in the accent.
 component LibraryRow inherits Rectangle {
     in property <Tile> tile;
+    in property <bool> lit;
     callback clicked;
     height: 64px;
     border-radius: Theme.r-sm;
     accessible-role: button;
-    accessible-label: tile.title;
+    accessible-label: tile.title + ", " + tile.subtitle;
     accessible-action-default => { clicked(); }
     // Songs held over it are let go into it.
     property <bool> over: Lists.dragging && root.tile.kind == "playlist" && Lists.drag-x > root.absolute-position.x && Lists.drag-x < root.absolute-position.x + root.width && Lists.drag-y > root.absolute-position.y && Lists.drag-y < root.absolute-position.y + root.height;
@@ -30,7 +32,7 @@ component LibraryRow inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
         pointer-event(e) => {
-            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
                 Menu.x = self.absolute-position.x + self.mouse-x;
                 Menu.y = self.absolute-position.y + self.mouse-y;
                 Menu.tile(root.tile.kind, root.tile.key);
@@ -50,7 +52,7 @@ component LibraryRow inherits Rectangle {
                 border-radius: root.tile.kind == "artist" ? 22px : 6px * Theme.corner;
                 source: root.tile.cover;
                 has-cover: root.tile.has-cover;
-                fallback: root.tile.kind == "artist" ? Icons.headphones : root.tile.kind == "album" ? Icons.albums : root.tile.kind == "playlist" ? Icons.playlists : Icons.note;
+                fallback: root.tile.kind == "artist" ? Icons.headphones : root.tile.kind == "album" ? Icons.albums : root.tile.kind == "playlist" ? Icons.playlists : root.tile.kind == "smart" ? Icons.filter : Icons.note;
             }
         }
         VerticalLayout {
@@ -71,6 +73,7 @@ component LibraryRow inherits Rectangle {
             }
         }
     }
+    if root.lit: Lit { border-radius: root.border-radius; }
 }
 
 // The pinned Liked Songs square: the accent with a white heart.
@@ -86,6 +89,11 @@ component LikedSquare inherits Rectangle {
 component SmallButton inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    in property <bool> on;
+    // The keys that do the same, said with it in its tip.
+    in property <string> keys;
+    property <string> tip: Tip.with(root.label, root.keys);
+    changed tip => { if (ta.has-hover) { Tip.text = root.tip; } }
     callback clicked;
     width: 36px;
     height: 36px;
@@ -99,12 +107,17 @@ component SmallButton inherits Rectangle {
         source: root.icon;
         width: 18px;
         height: 18px;
-        colorize: ta.has-hover ? Theme.foreground : Theme.muted;
+        colorize: root.on ? Theme.lit : ta.has-hover ? Theme.foreground : Theme.muted;
     }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.tip); }
+            else { Tip.gone(root.tip); }
+        }
     }
+    Reach { radius: 18px; away: -1px; says: root.tip; used => { root.clicked(); } }
 }
 
 export component Sidebar inherits Rectangle {
@@ -127,11 +140,15 @@ export component Sidebar inherits Rectangle {
                 horizontal-stretch: 1;
                 height: 32px;
                 accessible-role: button;
-                accessible-label: "Collapse Your Library";
+                accessible-label: "Fold Your Library";
                 accessible-action-default => { Nav.toggle-sidebar(); }
                 ht := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { Nav.toggle-sidebar(); }
+                    clicked => { Nav.toggle-sidebar(); Tip.gone(parent.tip); }
+                    changed has-hover => {
+                        if (self.has-hover) { Tip.over(self.absolute-position.x + 74px, self.absolute-position.y, self.height, parent.tip); }
+                        else { Tip.gone(parent.tip); }
+                    }
                 }
                 HorizontalLayout {
                     spacing: 10px;
@@ -151,10 +168,13 @@ export component Sidebar inherits Rectangle {
                         vertical-alignment: center;
                     }
                 }
+                property <string> tip: Tip.with("Fold Your Library", Tip.ctrl("B"));
+                Reach { radius: 8px * Theme.corner; away: 2px; says: parent.tip; used => { Nav.toggle-sidebar(); } }
             }
             SmallButton {
                 icon: Icons.search;
-                label: "Find in your library";
+                label: "Find in Your Library";
+                on: Nav.library-finding;
                 clicked => {
                     Nav.library-finding = !Nav.library-finding;
                     if (!Nav.library-finding) { Nav.library-find = ""; Nav.find-library(""); }
@@ -162,13 +182,17 @@ export component Sidebar inherits Rectangle {
             }
             SmallButton {
                 icon: Icons.sort;
-                label: "Sorted by: " + Nav.library-sort;
+                label: "Sorted by " + (Nav.library-sort == "Name" ? "name" : "what is recent");
                 clicked => { Nav.sort-library(); }
             }
             SmallButton {
                 icon: Icons.add;
-                label: "Create playlist";
-                clicked => { Nav.new-playlist(); }
+                label: "New";
+                clicked => {
+                    Menu.x = self.absolute-position.x;
+                    Menu.y = self.absolute-position.y + 40px;
+                    Fills.new-menu();
+                }
             }
         }
         // What the list below shows.
@@ -193,7 +217,7 @@ export component Sidebar inherits Rectangle {
             Field {
                 height: 38px;
                 width: root.width - 24px;
-                placeholder: "Find in your library";
+                placeholder: "Find in Your Library";
                 init => { self.take(); }
                 text <=> Nav.library-find;
                 edited(t) => { Nav.find-library(t); }
@@ -220,6 +244,10 @@ export component Sidebar inherits Rectangle {
                     font-size: 13px;
                     font-weight: 600;
                     color: hlt.has-hover ? Theme.foreground : Theme.muted;
+                    accessible-role: button;
+                    accessible-label: "History";
+                    accessible-action-default => { Nav.navigate(Page.recent); }
+                    Reach { radius: 6px * Theme.corner; away: 4px; used => { Nav.navigate(Page.recent); } }
                     hlt := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { Nav.navigate(Page.recent); }
@@ -230,15 +258,32 @@ export component Sidebar inherits Rectangle {
                 padding-left: 8px;
                 padding-right: 8px;
                 padding-bottom: 8px;
-                spacing: 2px;
+                heard := RowKeys {
+                    count: Nav.recent.length;
+                    height: self.count * 62px - 2px;
+                    play(i) => { Lists.play("jump-back", i); }
+                    more(i) => { Menu.y = self.absolute-position.y + i * 62px + 30px; Lists.menu("jump-back", i); }
                 for t[i] in Nav.recent: Rectangle {
+                    y: i * 62px;
                     height: 60px;
                     border-radius: Theme.r-sm;
-                    background: rt.has-hover ? Theme.hover : transparent;
+                    background: t.current ? Theme.accent.transparentize(0.86) : rt.pressed ? Theme.pressed : rt.has-hover ? Theme.hover : transparent;
+                    animate background { duration: Theme.t-hover; }
+                    accessible-role: list-item;
+                    accessible-label: t.title + ", " + t.subtitle;
+                    accessible-action-default => { Lists.play("jump-back", i); }
                     rt := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { Lists.play("jump-back", i); }
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                                Menu.x = self.absolute-position.x + self.mouse-x;
+                                Menu.y = self.absolute-position.y + self.mouse-y;
+                                Lists.menu("jump-back", i);
+                            }
+                        }
                     }
+                    if heard.lit == i: Lit { border-radius: parent.border-radius; }
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
@@ -269,6 +314,7 @@ export component Sidebar inherits Rectangle {
                         }
                     }
                 }
+                }
             }
             HorizontalLayout {
                 padding-left: 16px;
@@ -278,9 +324,22 @@ export component Sidebar inherits Rectangle {
             }
         }
         // Liked Songs, pinned, then whatever the chips chose.
-        Flickable {
+        kept := RowKeys {
             vertical-stretch: 1;
             min-height: 60px;
+            count: Nav.items.length + 1;
+            play(i) => { if (i == 0) { Nav.open("liked", "liked"); } else { Nav.open(Nav.items[i - 1].kind, Nav.items[i - 1].key); } }
+            more(i) => {
+                Menu.y = self.absolute-position.y + view.content-y + i * 66px + 32px;
+                if (i == 0) { Menu.tile("liked", "liked"); } else { Menu.tile(Nav.items[i - 1].kind, Nav.items[i - 1].key); }
+            }
+            show(i) => {
+                if (i * 66px < -view.content-y) { view.content-y = -i * 66px; }
+                else if (i * 66px + 64px > view.height - view.content-y) { view.content-y = view.height - i * 66px - 64px; }
+            }
+        view := Flickable {
+            width: parent.width;
+            height: parent.height;
             VerticalLayout {
                 padding-left: 8px;
                 padding-right: 8px;
@@ -302,7 +361,15 @@ export component Sidebar inherits Rectangle {
                     lt := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { Nav.open("liked", "liked"); }
+                        pointer-event(e) => {
+                            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                                Menu.x = self.absolute-position.x + self.mouse-x;
+                                Menu.y = self.absolute-position.y + self.mouse-y;
+                                Menu.tile("liked", "liked");
+                            }
+                        }
                     }
+                    if kept.lit == 0: Lit { border-radius: parent.border-radius; }
                     HorizontalLayout {
                         padding-left: 8px;
                         padding-right: 8px;
@@ -327,22 +394,47 @@ export component Sidebar inherits Rectangle {
                 }
                 if Nav.items.length == 0: VerticalLayout {
                     padding: 14px;
-                    Text { text: Nav.library-find != "" ? "Nothing here is called that." : Nav.library-filter == "local" ? "No files of this computer yet. Import brings them in." : "Nothing here yet."; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+                    Text { text: Nav.library-find != "" ? "Nothing here is called that." : Nav.library-filter == "local" ? "No songs from this computer yet. Import brings them in." : "Nothing here yet."; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
                 }
-                for tile in Nav.items: LibraryRow {
+                for tile[i] in Nav.items: LibraryRow {
                     tile: tile;
+                    lit: kept.lit == i + 1;
                     clicked => { Nav.open(tile.kind, tile.key); }
                 }
             }
         }
-        // Import, and Settings with its shortcut.
+        }
+        // The decks, what is saved, Import, and Settings with its shortcut.
         VerticalLayout {
             padding: 8px;
             spacing: 2px;
             Rectangle {
                 height: 46px;
                 border-radius: 10px;
-                background: Nav.page == Page.downloads ? Theme.accent.transparentize(0.86) : dl.has-hover ? Theme.hover : transparent;
+                background: dk.pressed ? Theme.pressed : dk.has-hover ? Theme.hover : transparent;
+                animate background { duration: Theme.t-hover; }
+                accessible-role: button;
+                accessible-label: "Decks";
+                accessible-description: "Mix two songs by hand";
+                accessible-action-default => { Nav.navigate(Page.decks); }
+                dk := TouchArea {
+                    mouse-cursor: pointer;
+                    clicked => { Nav.navigate(Page.decks); }
+                }
+                Reach { radius: 10px; away: -1px; used => { Nav.navigate(Page.decks); } }
+                HorizontalLayout {
+                    padding-left: 10px;
+                    padding-right: 10px;
+                    spacing: 10px;
+                    Image { y: (parent.height - self.height) / 2; source: Icons.decks; width: 20px; height: 20px; colorize: dk.has-hover ? Theme.foreground : Theme.muted; }
+                    Text { text: "Decks"; font-size: 15px; font-weight: 600; color: dk.has-hover ? Theme.foreground : Theme.muted; vertical-alignment: center; horizontal-stretch: 1; }
+                    Text { text: "D"; font-size: 11px; font-weight: 500; color: Theme.outline; vertical-alignment: center; }
+                }
+            }
+            Rectangle {
+                height: 46px;
+                border-radius: 10px;
+                background: Nav.page == Page.downloads ? Theme.accent.transparentize(0.86) : dl.pressed ? Theme.pressed : dl.has-hover ? Theme.hover : transparent;
                 animate background { duration: Theme.t-hover; }
                 accessible-role: button;
                 accessible-label: "Downloads";
@@ -351,6 +443,7 @@ export component Sidebar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { Nav.navigate(Page.downloads); }
                 }
+                Reach { radius: 10px; away: -1px; used => { Nav.navigate(Page.downloads); } }
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
@@ -367,7 +460,7 @@ export component Sidebar inherits Rectangle {
             Rectangle {
                 height: 46px;
                 border-radius: 10px;
-                background: im.has-hover ? Theme.hover : transparent;
+                background: im.pressed ? Theme.pressed : im.has-hover ? Theme.hover : transparent;
                 animate background { duration: Theme.t-hover; }
                 accessible-role: button;
                 accessible-label: "Import";
@@ -376,6 +469,7 @@ export component Sidebar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { Nav.import(); }
                 }
+                Reach { radius: 10px; away: -1px; used => { Nav.import(); } }
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
@@ -387,7 +481,7 @@ export component Sidebar inherits Rectangle {
             Rectangle {
                 height: 46px;
                 border-radius: 10px;
-                background: Nav.settings-shown ? Theme.accent-container : st.has-hover ? Theme.hover : transparent;
+                background: Nav.settings-shown ? Theme.accent-container : st.pressed ? Theme.pressed : st.has-hover ? Theme.hover : transparent;
                 animate background { duration: Theme.t-hover; }
                 accessible-role: button;
                 accessible-label: "Settings";
@@ -396,6 +490,7 @@ export component Sidebar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { Nav.show-settings(true); }
                 }
+                Reach { radius: 10px; away: -1px; used => { Nav.show-settings(true); } }
                 HorizontalLayout {
                     padding-left: 10px;
                     padding-right: 10px;
@@ -405,18 +500,18 @@ export component Sidebar inherits Rectangle {
                         source: Icons.settings;
                         width: 20px;
                         height: 20px;
-                        colorize: Nav.settings-shown ? Theme.on-accent-container : Theme.muted;
+                        colorize: Nav.settings-shown ? Theme.on-accent-container : st.has-hover ? Theme.foreground : Theme.muted;
                     }
                     Text {
                         text: "Settings";
                         font-size: 15px;
                         font-weight: 600;
-                        color: Nav.settings-shown ? Theme.on-accent-container : Theme.muted;
+                        color: Nav.settings-shown ? Theme.on-accent-container : st.has-hover ? Theme.foreground : Theme.muted;
                         vertical-alignment: center;
                         horizontal-stretch: 1;
                     }
                     Text {
-                        text: Nav.apple ? "\u{2318} ," : "Ctrl ,";
+                        text: Tip.ctrl(",");
                         font-size: 11px;
                         font-weight: 500;
                         color: Theme.outline;
@@ -439,7 +534,8 @@ export component Sidebar inherits Rectangle {
                 size: 44px;
                 glyph: 22px;
                 tint: Theme.muted;
-                label: "Expand Your Library";
+                label: "Open Your Library";
+                keys: Tip.ctrl("B");
                 clicked => { Nav.toggle-sidebar(); }
             }
         }
@@ -462,23 +558,56 @@ export component Sidebar inherits Rectangle {
                 width: 44px;
                 height: 44px;
                 border-radius: 22px;
-                background: ct.has-hover ? Theme.raised : Theme.panel;
+                background: ct.pressed ? Theme.highest : ct.has-hover ? Theme.raised : Theme.panel;
+                animate background { duration: Theme.t-hover; }
                 accessible-role: button;
-                accessible-label: "Create playlist";
-                accessible-action-default => { Nav.new-playlist(); }
+                accessible-label: "New";
+                accessible-action-default => { self.press(); }
+                function press() {
+                    Menu.x = self.absolute-position.x + 52px;
+                    Menu.y = self.absolute-position.y;
+                    Fills.new-menu();
+                }
                 ct := TouchArea {
                     mouse-cursor: pointer;
-                    clicked => { Nav.new-playlist(); }
+                    clicked => { parent.press(); }
+                    changed has-hover => {
+                        if (self.has-hover) { Tip.over(self.absolute-position.x + 22px, self.absolute-position.y, 44px, "New"); }
+                        else { Tip.gone("New"); }
+                    }
                 }
                 Image { source: Icons.add; width: 18px; height: 18px; colorize: Theme.foreground; }
+                Reach { radius: 22px; says: "New"; used => { parent.press(); } }
             }
         }
         HorizontalLayout {
             alignment: center;
             Rectangle { width: 32px; height: 1px; background: Theme.border; }
         }
-        Flickable {
+        // Only covers: what one is called stands beside it, under the pointer and for the keyboard.
+        slim := RowKeys {
             vertical-stretch: 1;
+            min-height: 0px;
+            count: Nav.items.length + 1;
+            property <string> said;
+            function say(i: int) {
+                self.said = i == 0 ? "Liked Songs" : Nav.items[i - 1].title;
+                Tip.over(self.absolute-position.x + self.width / 2, self.absolute-position.y + covers.content-y + i * 60px, 56px, self.said);
+            }
+            changed lit => { if (self.lit < 0) { Tip.gone(self.said); } else { self.say(self.lit); } }
+            play(i) => { if (i == 0) { Nav.open("liked", "liked"); } else { Nav.open(Nav.items[i - 1].kind, Nav.items[i - 1].key); } }
+            more(i) => {
+                Tip.gone(self.said);
+                Menu.y = self.absolute-position.y + covers.content-y + i * 60px + 28px;
+                if (i == 0) { Menu.tile("liked", "liked"); } else { Menu.tile(Nav.items[i - 1].kind, Nav.items[i - 1].key); }
+            }
+            show(i) => {
+                if (i * 60px < -covers.content-y) { covers.content-y = -i * 60px; }
+                else if (i * 60px + 56px > covers.height - covers.content-y) { covers.content-y = covers.height - i * 60px - 56px; }
+            }
+        covers := Flickable {
+            width: parent.width;
+            height: parent.height;
             VerticalLayout {
                 spacing: 4px;
                 alignment: start;
@@ -489,14 +618,26 @@ export component Sidebar inherits Rectangle {
                         height: 56px;
                         border-radius: 12px;
                         background: Nav.page == Page.liked ? Theme.accent-container : rl.has-hover ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: "Liked Songs";
+                        accessible-action-default => { Nav.open("liked", "liked"); }
                         rl := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { Nav.open("liked", "liked"); }
+                            changed has-hover => { if (self.has-hover) { slim.say(0); } else { Tip.gone("Liked Songs"); } }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                                    Menu.x = self.absolute-position.x + self.mouse-x;
+                                    Menu.y = self.absolute-position.y + self.mouse-y;
+                                    Menu.tile("liked", "liked");
+                                }
+                            }
                         }
                         LikedSquare { size: 44px; }
+                        if slim.lit == 0: Lit { border-radius: 12px; }
                     }
                 }
-                for tile in Nav.items: HorizontalLayout {
+                for tile[i] in Nav.items: HorizontalLayout {
                     alignment: center;
                     Rectangle {
                         width: 56px;
@@ -504,12 +645,14 @@ export component Sidebar inherits Rectangle {
                         border-radius: 12px;
                         accessible-role: button;
                         accessible-label: tile.title;
+                        accessible-action-default => { Nav.open(tile.kind, tile.key); }
                         background: tile.current ? Theme.accent-container : it.has-hover ? Theme.hover : transparent;
                         it := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { Nav.open(tile.kind, tile.key); }
+                            changed has-hover => { if (self.has-hover) { slim.say(i + 1); } else { Tip.gone(tile.title); } }
                             pointer-event(e) => {
-                                if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) {
+                                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
                                     Menu.x = self.absolute-position.x + self.mouse-x;
                                     Menu.y = self.absolute-position.y + self.mouse-y;
                                     Menu.tile(tile.kind, tile.key);
@@ -523,10 +666,23 @@ export component Sidebar inherits Rectangle {
                             border-radius: tile.kind == "artist" ? 22px : 8px * Theme.corner;
                             source: tile.cover;
                             has-cover: tile.has-cover;
-                            fallback: tile.kind == "artist" ? Icons.headphones : tile.kind == "album" ? Icons.albums : Icons.playlists;
+                            fallback: tile.kind == "artist" ? Icons.headphones : tile.kind == "album" ? Icons.albums : tile.kind == "smart" ? Icons.filter : Icons.playlists;
                         }
+                        if slim.lit == i + 1: Lit { border-radius: 12px; }
                     }
                 }
+            }
+        }
+        }
+        HorizontalLayout {
+            alignment: center;
+            IconButton {
+                icon: Icons.decks;
+                size: 44px;
+                tint: Theme.muted;
+                label: "Decks";
+                keys: "D";
+                clicked => { Nav.navigate(Page.decks); }
             }
         }
         HorizontalLayout {
@@ -540,7 +696,7 @@ export component Sidebar inherits Rectangle {
                     size: 44px;
                     active: Nav.page == Page.downloads || Saving.count > 0;
                     tint: Theme.muted;
-                    label: Saving.count > 0 ? "Downloads, " + Saving.count + " under way" : "Downloads";
+                    label: Saving.count > 0 ? "Downloads, " + Saving.count + " on the way" : "Downloads";
                     clicked => { Nav.navigate(Page.downloads); }
                 }
                 if Saving.count > 0: Rectangle {
@@ -572,6 +728,7 @@ export component Sidebar inherits Rectangle {
                 active: Nav.settings-shown;
                 tint: Theme.muted;
                 label: "Settings";
+                keys: Tip.ctrl(",");
                 clicked => { Nav.show-settings(true); }
             }
         }
@@ -583,33 +740,43 @@ component Arrow inherits Rectangle {
     in property <image> icon;
     in property <bool> on;
     in property <string> label;
+    // The keys that do the same, said with it in its tip.
+    in property <string> keys;
+    property <string> tip: Tip.with(root.label, root.keys);
+    changed tip => { if (at.has-hover) { Tip.text = root.tip; } }
     callback clicked;
     width: 36px;
     height: 36px;
     border-radius: 18px;
     accessible-role: button;
     accessible-label: label;
-    accessible-action-default => { clicked(); }
-    background: at.has-hover && on ? Theme.raised : Theme.panel;
+    accessible-enabled: root.on;
+    accessible-action-default => { if (root.on) { clicked(); } }
+    background: at.pressed ? Theme.highest : at.has-hover && on ? Theme.raised : Theme.panel;
     animate background { duration: Theme.t-hover; }
     at := TouchArea {
         enabled: root.on;
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.tip); }
+            else { Tip.gone(root.tip); }
+        }
     }
     Image {
         source: root.icon;
         width: 18px;
         height: 18px;
-        colorize: root.on ? Theme.foreground : Theme.outline;
+        colorize: root.on ? Theme.foreground : Theme.outline.transparentize(0.4);
     }
+    Reach { radius: 18px; enabled: root.on; says: root.tip; used => { root.clicked(); } }
 }
 
 // A round button beside the search field: a page of the app.
 // Where songs come from and how good they sound, beside the search: the service's mark
 // and the quality in one word. Pressing it opens the picker under it.
 component SourcePill inherits Rectangle {
-    property <string> label: "Playing from " + Lists.source + (Sources.badge != "" ? ", " + Sources.badge : "") + ". Press to change.";
+    property <string> label: "Playing from " + Lists.source + (Sources.badge != "" ? ", " + Sources.badge : "") + ". Press to change";
     height: 48px;
     width: row.preferred-width;
     border-radius: 24px;
@@ -666,11 +833,16 @@ component SourcePill inherits Rectangle {
             }
         }
     }
+    Reach { radius: 24px; used => { ta.clicked(); } }
 }
 
 component Round inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    // The keys that do the same, said with it in its tip.
+    in property <string> keys;
+    property <string> tip: Tip.with(root.label, root.keys);
+    changed tip => { if (ta.has-hover) { Tip.text = root.tip; } }
     in property <bool> on;
     callback clicked;
     width: 48px;
@@ -680,22 +852,14 @@ component Round inherits Rectangle {
     accessible-label: root.label;
     accessible-checked: root.on;
     accessible-action-default => { root.clicked(); }
-    // Pressing it can change what it says; the tip under the pointer says it too.
-    changed label => { if (ta.has-hover) { Tip.text = root.label; } }
     background: ta.pressed ? Theme.highest : ta.has-hover ? Theme.raised : Theme.panel;
     animate background { duration: Theme.t-hover; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
         changed has-hover => {
-            if (self.has-hover) {
-                Tip.x = root.absolute-position.x + root.width / 2;
-                Tip.y = root.absolute-position.y;
-                Tip.tall = root.height;
-                Tip.text = root.label;
-            } else if (Tip.text == root.label) {
-                Tip.text = "";
-            }
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.tip); }
+            else { Tip.gone(root.tip); }
         }
     }
     Image {
@@ -704,6 +868,7 @@ component Round inherits Rectangle {
         height: 22px;
         colorize: root.on ? Theme.lit : ta.has-hover ? Theme.foreground : Theme.muted;
     }
+    Reach { radius: 24px; away: 3px; says: root.tip; used => { root.clicked(); } }
 }
 
 // The bar above the panes: the brand over the sidebar's width, the history arrows, then
@@ -758,6 +923,7 @@ export component TopBar inherits Rectangle {
             icon: Icons.back;
             on: Nav.can-back;
             label: "Back";
+            keys: Nav.apple ? "\u{2325}\u{2190}" : "Alt+\u{2190}";
             clicked => { Nav.back(); }
         }
         Arrow {
@@ -765,6 +931,7 @@ export component TopBar inherits Rectangle {
             icon: Icons.forward;
             on: Nav.can-forward;
             label: "Forward";
+            keys: Nav.apple ? "\u{2325}\u{2192}" : "Alt+\u{2192}";
             clicked => { Nav.forward(); }
         }
         Rectangle { horizontal-stretch: 1; }
@@ -795,10 +962,17 @@ export component TopBar inherits Rectangle {
         }
         SearchField {
             y: (parent.height - self.height) / 2;
-            width: clamp(root.width * 0.33, 180px, clamp(root.room - 3 * 56px, 180px, 480px));
+            // Leaves room for Stats, Home, their spacing (120px) and the source pill, whose width
+            // changes with what is playing from. Reserving a flat width for all of them let the
+            // search grow wide enough, on a narrow window with the sidebar out, to push the pill
+            // over the window's own minimise button.
+            // In the smallest window it is short, and says only what it is.
+            property <length> left: root.room - 120px - pill.width;
+            property <bool> short: self.left < 200px;
+            width: clamp(root.width * 0.33, 112px, max(112px, self.left));
             height: 48px;
-            hint: Nav.apple ? "\u{2318} K" : "Ctrl K";
-            placeholder: Lists.source == Lists.primary ? "What do you want to play?" : "Search " + Lists.source;
+            hint: self.short ? "" : Tip.ctrl("K");
+            placeholder: self.short ? "Search" : Lists.source == Lists.primary ? "What do you want to play?" : "Search " + Lists.source;
             focus-request: Lists.focus-search;
             text <=> Lists.query;
             edited(t) => {
@@ -810,7 +984,7 @@ export component TopBar inherits Rectangle {
                 if (Lists.query != "" && Nav.page != Page.search) { Nav.navigate(Page.search); }
             }
         }
-        SourcePill {
+        pill := SourcePill {
             y: (parent.height - self.height) / 2;
         }
     }
@@ -1045,6 +1219,10 @@ export component PlainLyrics inherits Flickable {
 component Tool inherits Rectangle {
     in property <image> icon;
     in property <string> label;
+    // The keys that do the same, said with it in its tip.
+    in property <string> keys;
+    property <string> tip: Tip.with(root.label, root.keys);
+    changed tip => { if (ta.has-hover) { Tip.text = root.tip; } }
     in property <string> word;
     in property <bool> on;
     in property <bool> busy;
@@ -1062,14 +1240,8 @@ component Tool inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
         changed has-hover => {
-            if (self.has-hover) {
-                Tip.x = root.absolute-position.x + root.width / 2;
-                Tip.y = root.absolute-position.y;
-                Tip.tall = root.height;
-                Tip.text = root.label;
-            } else if (Tip.text == root.label) {
-                Tip.text = "";
-            }
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.tip); }
+            else { Tip.gone(root.tip); }
         }
     }
     Image {
@@ -1087,11 +1259,13 @@ component Tool inherits Rectangle {
         font-weight: 600;
         color: root.on ? (Theme.rich ? Theme.lit : Theme.on-accent-container) : Theme.muted;
     }
+    Reach { radius: 17px; away: -1px; says: root.tip; used => { root.clicked(); } }
 }
 
 component Step inherits Rectangle {
     in property <string> text;
     in property <string> label;
+    property <string> tip: root.label;
     callback clicked;
     width: 34px;
     height: 30px;
@@ -1099,11 +1273,17 @@ component Step inherits Rectangle {
     background: ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
     accessible-role: button;
     accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
+        changed has-hover => {
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.tip); }
+            else { Tip.gone(root.tip); }
+        }
     }
     Text { text: root.text; font-size: 16px; font-weight: 600; color: Theme.foreground; }
+    Reach { radius: 15px; away: -1px; says: root.tip; used => { root.clicked(); } }
 }
 
 // The right-hand panel: where the song comes from, its cover and names, and its words.
@@ -1252,6 +1432,7 @@ export component NowPlayingPanel inherits Rectangle {
                 clicked => { Player.like-current(); }
             }
         }
+        if Mixing.comes: NextCard { tall: root.tall >= 840px; }
         // Earlier and later, in one piece, only while it is asked for.
         if Player.sync-open && Player.timed && Player.lines.length > 0: HorizontalLayout {
             height: 36px;
@@ -1279,6 +1460,8 @@ export component NowPlayingPanel inherits Rectangle {
             vertical-stretch: 1;
             min-height: 0px;
             clip: true;
+            // A line and a half of the words is no use to anybody.
+            visible: !Mixing.comes || self.height > 110px;
             if Player.lines.length > 0 && Player.timed: LyricLines {
                 x: 0;
                 y: 0;
@@ -1319,6 +1502,10 @@ component BarButton inherits Rectangle {
     in property <image> icon;
     in property <bool> active;
     in property <string> label;
+    // The keys that do the same, said with it in its tip.
+    in property <string> keys;
+    property <string> tip: Tip.with(root.label, root.keys);
+    changed tip => { if (ta.has-hover) { Tip.text = root.tip; } }
     callback clicked;
     width: 32px;
     height: 32px;
@@ -1338,14 +1525,8 @@ component BarButton inherits Rectangle {
     ta := TouchArea {
         mouse-cursor: pointer;
         changed has-hover => {
-            if (self.has-hover) {
-                Tip.x = root.absolute-position.x + root.width / 2;
-                Tip.y = root.absolute-position.y;
-                Tip.tall = root.height;
-                Tip.text = root.label;
-            } else if (Tip.text == root.label) {
-                Tip.text = "";
-            }
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.tip); }
+            else { Tip.gone(root.tip); }
         }
         clicked => { root.clicked(); }
     }
@@ -1357,6 +1538,7 @@ component BarButton inherits Rectangle {
         border-radius: 2px;
         background: Theme.accent;
     }
+    Reach { radius: root.border-radius; away: 1px; says: root.tip; used => { root.clicked(); } }
 }
 
 // The play bar, flat on the window's ground: the song on the left, transport and
@@ -1396,9 +1578,17 @@ export component PlayBar inherits Rectangle {
                     source: Player.cover;
                     has-cover: Player.has-cover;
                 }
+                accessible-role: button;
+                accessible-label: "Full-screen lyrics";
+                accessible-action-default => { Nav.navigate(Page.lyrics); }
+                property <string> tip: Tip.with("Full-screen lyrics", "F");
                 TouchArea {
                     mouse-cursor: pointer;
                     clicked => { Nav.navigate(Page.lyrics); }
+                    changed has-hover => {
+                        if (self.has-hover) { Tip.over(self.absolute-position.x + 26px, self.absolute-position.y + (parent.height - 52px) / 2, 52px, parent.tip); }
+                        else { Tip.gone(parent.tip); }
+                    }
                 }
             }
             VerticalLayout {
@@ -1476,6 +1666,7 @@ export component PlayBar inherits Rectangle {
                         dot: true;
                         tint: Theme.muted;
                         label: Player.shuffle == 2 ? "Smart Shuffle is on" : Player.shuffle > 0 ? "Shuffle is on" : "Shuffle is off";
+                        keys: "H";
                         clicked => { Player.cycle-shuffle(); }
                     }
                 }
@@ -1487,6 +1678,7 @@ export component PlayBar inherits Rectangle {
                         glyph: 20px;
                         tint: Theme.foreground;
                         label: "Previous";
+                        keys: Tip.ctrl("\u{2190}");
                         clicked => { Player.previous(); }
                     }
                 }
@@ -1497,6 +1689,7 @@ export component PlayBar inherits Rectangle {
                     filled: true;
                     busy: Player.loading;
                     label: Player.playing ? "Pause" : "Play";
+                    keys: "Space";
                     clicked => { Player.toggle(); }
                 }
                 Rectangle {
@@ -1507,6 +1700,7 @@ export component PlayBar inherits Rectangle {
                         glyph: 20px;
                         tint: Theme.foreground;
                         label: "Next";
+                        keys: Tip.ctrl("\u{2192}");
                         clicked => { Player.next(); }
                     }
                 }
@@ -1520,6 +1714,7 @@ export component PlayBar inherits Rectangle {
                         dot: true;
                         tint: Theme.muted;
                         label: Player.repeat == 2 ? "Repeating this song" : Player.repeat == 1 ? "Repeating the queue" : "Repeat is off";
+                        keys: "R";
                         clicked => { Player.cycle-repeat(); }
                     }
                     if Player.repeat == 2: Rectangle {
@@ -1553,7 +1748,21 @@ export component PlayBar inherits Rectangle {
                         fill: Theme.rich ? Theme.lit : Theme.foreground;
                         track: Theme.rich ? Theme.foreground.transparentize(0.86) : Theme.highest;
                         always-knob: Theme.rich && Player.has-track;
+                        accessible-label: "Place in the song";
+                        accessible-value: Player.elapsed;
+                        accessible-action-increment => { Player.nudge(5); }
+                        accessible-action-decrement => { Player.nudge(-5); }
+                        Turn { radius: 8px; by(n) => { Player.nudge(n * 5); } end(top) => { if (!top) { Player.seek(0); } } }
                         released(v) => { Player.seek(v); }
+                        // Where the next song comes in.
+                        if Mixing.comes && Mixing.to > Mixing.from: Rectangle {
+                            x: parent.width * Mixing.from;
+                            y: (parent.height - self.height) / 2;
+                            width: max(4px, parent.width * (Mixing.to - Mixing.from));
+                            height: 10px;
+                            border-radius: 3px;
+                            background: Theme.accent.with-alpha(0.45);
+                        }
                     }
                     Text {
                         text: Player.total;
@@ -1566,9 +1775,16 @@ export component PlayBar inherits Rectangle {
         }
         // Right: queue, the panel, sound, sleep, volume, full screen.
         HorizontalLayout {
-            width: (root.compact ? 344px : 436px) + (Devices.name != "" && !root.compact ? 96px : 0px);
+            width: (root.compact ? 344px : 436px) + (Mixing.on ? 36px : 0px) + (Devices.name != "" && !root.compact ? 96px : 0px);
             alignment: end;
             spacing: 4px;
+            if Mixing.on: BarButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.mix;
+                active: true;
+                label: "Automix is on";
+                clicked => { Mixing.turn(); }
+            }
             BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.queue;
@@ -1581,6 +1797,7 @@ export component PlayBar inherits Rectangle {
                 icon: Icons.lyrics;
                 active: Nav.panel-visible;
                 label: Nav.panel-visible ? "Hide the side panel" : "Show the side panel";
+                keys: "L";
                 clicked => { Nav.turn-panel(); }
             }
             BarButton {
@@ -1618,7 +1835,7 @@ export component PlayBar inherits Rectangle {
                 width: 132px;
                 height: 36px;
                 border-radius: 18px;
-                background: Devices.away ? Theme.danger.transparentize(0.85) : pt.has-hover ? Theme.accent-container.mix(Theme.accent, 82%) : Theme.accent-container;
+                background: Devices.away ? Theme.danger.transparentize(0.85) : pt.pressed ? Theme.accent-container.mix(Theme.accent, 70%) : pt.has-hover ? Theme.accent-container.mix(Theme.accent, 82%) : Theme.accent-container;
                 animate background { duration: Theme.t-hover; }
                 accessible-role: button;
                 accessible-label: Devices.away ? Devices.name + " is away" : "Plays on " + Devices.name;
@@ -1627,6 +1844,7 @@ export component PlayBar inherits Rectangle {
                     mouse-cursor: pointer;
                     clicked => { Devices.open(); }
                 }
+                Reach { radius: 18px; away: 1px; used => { Devices.open(); } }
                 HorizontalLayout {
                     padding-left: 12px;
                     padding-right: 12px;
@@ -1640,6 +1858,7 @@ export component PlayBar inherits Rectangle {
                 y: (parent.height - self.height) / 2;
                 icon: Player.volume <= 0.001 ? Icons.volume-off : Player.volume < 0.34 ? Icons.volume-low : Icons.volume;
                 label: Player.volume <= 0.001 ? "Sound on" : "Mute";
+                keys: "M";
                 clicked => { Player.mute(); }
             }
             Bar {
@@ -1648,19 +1867,25 @@ export component PlayBar inherits Rectangle {
                 value: Player.volume;
                 fill: Theme.rich ? Theme.lit : Theme.foreground;
                 track: Theme.rich ? Theme.foreground.transparentize(0.86) : Theme.highest;
+                accessible-label: "Volume";
+                accessible-action-increment => { Player.set-volume(min(1, Player.volume + 0.05)); }
+                accessible-action-decrement => { Player.set-volume(max(0, Player.volume - 0.05)); }
+                Turn { radius: 8px; by(n) => { Player.set-volume(clamp(Player.volume + n * 0.05, 0, 1)); } end(top) => { Player.set-volume(top ? 1 : 0); } }
                 moved(v) => { Player.set-volume(v); }
                 released(v) => { Player.set-volume(v); }
             }
             if !root.compact: BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.mini-player;
-                label: "Mini player (P)";
+                label: "Mini player";
+                keys: "P";
                 clicked => { Nav.mini-player(); }
             }
             BarButton {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.maximize;
-                label: "Full screen (Ctrl+L)";
+                label: "Full-screen lyrics";
+                keys: "F";
                 clicked => { Nav.navigate(Page.lyrics); }
             }
         }

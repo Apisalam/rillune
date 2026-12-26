@@ -11,14 +11,17 @@ use crate::{
     source::http,
     store::Store,
 };
-use anyhow::{Context, Result};
+use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::{
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, AtomicU64, Ordering},
-    time::Duration,
+    sync::{
+        Mutex,
+        atomic::{AtomicBool, AtomicU64, Ordering},
+    },
+    time::{Duration, Instant},
 };
 
 /// How many songs have been filled in since the start.
@@ -30,9 +33,28 @@ const AGAIN: i64 = 30 * 86_400;
 /// How far apart two lengths of the same recording are at most, in seconds.
 const NEAR: f64 = 4.;
 
+/// Who asks: Rillune and where it is found, nothing of the listener.
+pub(crate) const AGENT: &str = concat!("Rillune/", env!("CARGO_PKG_VERSION"), " ( https://github.com/", "Apisalam/rillune", " )");
+
 /// A window or an app says once that questions may be asked. A test never does.
 pub fn allow() {
     MAY.store(true, Ordering::Relaxed);
+}
+/// Whether a window or an app said so.
+pub(crate) fn may() -> bool {
+    MAY.load(Ordering::Relaxed)
+}
+/// Waits until a second has gone by since the last question, whoever asked it: the files
+/// being looked up and an artist's page take turns, one a second, as MusicBrainz asks.
+pub(crate) fn turn() {
+    static LAST: Mutex<Option<Instant>> = Mutex::new(None);
+    let mut last = LAST.lock().unwrap_or_else(std::sync::PoisonError::into_inner);
+    if let Some(at) = *last
+        && at.elapsed() < PAUSE
+    {
+        std::thread::sleep(PAUSE - at.elapsed().min(PAUSE));
+    }
+    *last = Some(Instant::now());
 }
 /// Changes whenever a song was filled in.
 pub fn filled() -> u64 {
@@ -75,10 +97,8 @@ fn tidy(text: &str) -> String {
     }
     for mark in ["official", "lyric", "audio", "video", "visuali", "remaster", "hd", "hq", "320", "explicit", "clean"] {
         for (a, b) in [('(', ')'), ('[', ']')] {
-            let lower = s.to_lowercase();
-            if lower.len() != s.len() {
-                break;
-            }
+            // The marks are plain letters, and every other letter keeps its place this way.
+            let lower = s.to_ascii_lowercase();
             if let Some(from) = lower.rfind(a)
                 && let Some(to) = lower[from..].find(b)
                 && lower[from..from + to].contains(mark)
@@ -109,8 +129,9 @@ fn guess(t: &Track) -> Guess {
         g.artist = tidy(who);
         g.title = tidy(what.rsplit(" - ").next().unwrap_or(what));
     }
-    // "Artist/Album/01 Song", or "Artist - Album/01 Song".
-    let folder = |n: usize| path.ancestors().nth(n).and_then(Path::file_name).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
+    // "Artist/Album/01 Song", or "Artist - Album/01 Song". What the listener is called on this
+    // computer is no artist, and nobody else's business.
+    let folder = |n: usize| path.ancestors().nth(n).filter(|p| !somebody(p)).and_then(Path::file_name).map(|f| f.to_string_lossy().into_owned()).unwrap_or_default();
     if g.artist.is_empty() {
         if let Some((who, record)) = folder(1).split_once(" - ") {
             g.artist = who.trim().to_owned();
@@ -121,6 +142,15 @@ fn guess(t: &Track) -> Guess {
         }
     }
     g
+}
+
+/// Whether a folder is a person's own on this computer, or on another: `C:\Users\Jane`,
+/// `/home/jane`, `/media/jane`.
+fn somebody(folder: &Path) -> bool {
+    let named = |p: Option<&Path>| p.and_then(Path::file_name).map(|n| n.to_string_lossy().to_lowercase()).unwrap_or_default();
+    let above = folder.parent();
+    let own = ["USERPROFILE", "HOME"].iter().filter_map(std::env::var_os).any(|home| Path::new(&home).file_name().is_some_and(|n| folder.file_name() == Some(n)));
+    own || matches!(named(above).as_str(), "users" | "home") || named(above) == "media" && matches!(named(above.and_then(Path::parent)).as_str(), "" | "run") && above.is_some_and(|a| a.starts_with("/"))
 }
 
 /// Folders that say nothing about what is in them.
@@ -232,8 +262,8 @@ fn ask(g: &Guess) -> Result<Value> {
     let url = url::Url::parse_with_params("https://musicbrainz.org/ws/2/recording", &[("query", question(g).as_str()), ("fmt", "json"), ("limit", "25")])?;
     for wait in [0, 2, 4, 8, 15] {
         std::thread::sleep(Duration::from_secs(wait));
-        let agent = concat!("Rillune/", env!("CARGO_PKG_VERSION"));
-        let answer = http::client().get(url.clone()).header("User-Agent", agent).header("Accept", "application/json").send()?;
+        turn();
+        let answer = http::client().get(url.clone()).header("User-Agent", AGENT).header("Accept", "application/json").send()?;
         // It is busy, or we are too quick.
         if matches!(answer.status().as_u16(), 429 | 502 | 503 | 504) {
             continue;
@@ -252,8 +282,9 @@ fn table(database: &Path) -> Result<Connection> {
 
 /// The songs that leave something open and were not asked about lately.
 fn pending(c: &Connection, now: i64) -> Result<Vec<Track>> {
-    let mut st = c.prepare("SELECT t.data FROM tracks t LEFT JOIN looked_up l ON l.id = t.id WHERE t.local = 1 AND (t.artist = '' OR t.album = '' OR lower(t.artist) = 'unknown artist') AND (l.id IS NULL OR l.at < ?1 OR l.data <> '') LIMIT 5000")?;
-    let rows = st.query_map([now - AGAIN], |r| r.get::<_, String>(0))?;
+    let mut st = c.prepare("SELECT t.data FROM tracks t LEFT JOIN looked_up l ON l.id = t.id WHERE t.local = 1 AND (t.artist = '' OR t.album = '' OR lower(t.artist) = 'unknown artist') AND (l.id IS NULL OR l.at < ?1 OR l.at > ?2 OR l.data <> '') LIMIT 5000")?;
+    // Noted while the clock was ahead, it would else not be asked about for years.
+    let rows = st.query_map([now - AGAIN, now + 86_400], |r| r.get::<_, String>(0))?;
     Ok(rows.flatten().filter_map(|d| serde_json::from_str::<Track>(&d).ok()).filter(open).collect())
 }
 
@@ -269,7 +300,7 @@ pub fn start(database: PathBuf) {
         return;
     }
     let spawned = std::thread::Builder::new().name("rillune-musicbrainz".into()).spawn(move || {
-        let _ = work(&database);
+        let _ = crate::outside::guarded("The look-up stopped.", || work(&database));
         RUNS.store(false, Ordering::Release);
     });
     if spawned.is_err() {
@@ -294,7 +325,6 @@ fn work(database: &Path) -> Result<()> {
                 if g.title.chars().filter(|c| c.is_alphanumeric()).count() < 2 {
                     None
                 } else {
-                    std::thread::sleep(PAUSE);
                     match ask(&g) {
                         Ok(v) => {
                             failed = 0;
@@ -315,7 +345,7 @@ fn work(database: &Path) -> Result<()> {
         c.execute("INSERT INTO looked_up VALUES(?1,?2,?3) ON CONFLICT(id) DO UPDATE SET at=excluded.at, data=excluded.data", params![t.id, crate::integrations::unix_now(), data])?;
         let Some(answer) = answer else { continue };
         // As it is now: it may have been liked or played meanwhile.
-        let mut now = store.get(&t.id)?.context("gone")?;
+        let Some(mut now) = store.get(&t.id)? else { continue };
         let before = now.clone();
         fill(&mut now, &answer);
         if now != before {
@@ -349,6 +379,31 @@ mod tests {
         assert_eq!(of("/m/Music/Downloads/1979.mp3"), s("", "1979", ""));
         assert_eq!(of("/m/Music/Downloads/99 Problems.mp3").1, "Problems", "a number in front is taken for a track's");
         assert_eq!(of("/m/Music/Downloads/7 Rings.mp3").1, "7 Rings");
+    }
+    #[test]
+    fn what_the_listener_is_called_here_is_told_to_nobody() {
+        for path in ["C:/Users/Jane Doe/Stuff/03 - Song.mp3", "C:/Users/Jane Doe/03 - Song.mp3", "/home/jane/stuff/Song.mp3", "/media/jane/stick/Song.mp3", "/run/media/jane/stick/Song.mp3"] {
+            let g = guess(&file(path, 200.));
+            assert!(!question(&g).to_lowercase().contains("jane"), "{path}: {}", question(&g));
+        }
+        assert_eq!(of("C:/Users/Jane/Music/Ida Fenn/Small Hours/01 Song.mp3").0, "Ida Fenn");
+        assert_eq!(of("D:/Media/Ida Fenn/Small Hours/01 Song.mp3").0, "Ida Fenn");
+    }
+    #[test]
+    fn a_broken_name_or_answer_is_no_more_than_that() {
+        // As long in lower case as before, with every letter at another place.
+        assert_eq!(tidy("İẞİẞ (Official Video)"), "İẞİẞ");
+        let g = Guess { title: "Paper Boats".into(), artist: "Ida Fenn".into(), album: "Small Hours".into() };
+        let good = json!({"recordings": [one("Paper Boats", "Ida Fenn", 201_000, 95), one("Paper Boats", "Someone Else", 200_000, 100)]}).to_string();
+        let name = "/m/İda Fenn - Small Hours/03 - Paper_ẞoats [HD] (Official Audio) - x.mp3";
+        crate::outside::broken::all("musicbrainz", 6000, &[good.as_bytes(), name.as_bytes()], |b| {
+            let text = crate::outside::text(b);
+            tidy(&text);
+            question(&guess(&file(&format!("/m/{text}/x"), 200.)));
+            if let Ok(v) = serde_json::from_slice(b) {
+                let _ = choose(&g, 200., &v);
+            }
+        });
     }
     fn one(title: &str, artist: &str, ms: u64, score: u64) -> Value {
         json!({"score": score, "title": title, "length": ms, "artist-credit": [{"name": artist}], "isrcs": ["XX0000000001"], "releases": [

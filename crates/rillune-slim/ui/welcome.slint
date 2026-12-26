@@ -1,6 +1,6 @@
 // The first launch, after its boards, and the card after an update.
 
-import { Theme } from "theme.slint";
+import { Theme, Reach, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Welcome, Prefs, Importing, Tile, Nav, Pair } from "state.slint";
 import { Button, Cover, Field, IconButton, Segment, Sheet, Scrim, Shadow } from "widgets.slint";
@@ -34,23 +34,25 @@ component Look inherits VerticalLayout {
     Rectangle {
         width: 196px;
         height: 122px;
-        border-radius: 16px;
-        border-width: root.on ? 3px : 1px;
-        border-color: root.on ? Theme.accent : Theme.border;
+        border-radius: 16px * Theme.corner;
+        border-width: root.on ? 3px : la.has-hover ? 2px : 1px;
+        border-color: root.on ? Theme.lit : la.has-hover ? Theme.outline : Theme.border;
+        animate border-color { duration: Theme.t-hover; }
         background: root.kind == 0 ? Colors.white.darker(7%) : Colors.white.mix(Colors.black, 10%);
         accessible-role: radio-button;
         accessible-label: root.name;
         accessible-checked: root.on;
         accessible-action-default => { root.clicked(); }
-        if root.kind == 2: Rectangle { x: parent.width / 2; y: 3px; width: parent.width / 2 - 3px; height: parent.height - 6px; background: Colors.white.darker(7%); border-top-right-radius: 13px; border-bottom-right-radius: 13px; }
-        Rectangle { x: 12px; y: 12px; width: 22px; height: 72px; border-radius: 6px; background: root.kind == 0 ? Colors.white : Colors.white.transparentize(0.9); }
-        Rectangle { x: 40px; y: 12px; width: 94px; height: 72px; border-radius: 6px; background: Theme.accent.transparentize(0.55); }
-        Rectangle { x: 140px; y: 12px; width: 44px; height: 72px; border-radius: 6px; background: Theme.accent.transparentize(0.7); }
-        Rectangle { x: 12px; y: 92px; width: 172px; height: 18px; border-radius: 7px; background: Theme.accent.transparentize(0.78); }
-        TouchArea {
+        if root.kind == 2: Rectangle { x: parent.width / 2; y: 3px; width: parent.width / 2 - 3px; height: parent.height - 6px; background: Colors.white.darker(7%); border-top-right-radius: 13px * Theme.corner; border-bottom-right-radius: 13px * Theme.corner; }
+        Rectangle { x: 12px; y: 12px; width: 22px; height: 72px; border-radius: 6px * Theme.corner; background: root.kind == 0 ? Colors.white : Colors.white.transparentize(0.9); }
+        Rectangle { x: 40px; y: 12px; width: 94px; height: 72px; border-radius: 6px * Theme.corner; background: Theme.accent.transparentize(0.55); }
+        Rectangle { x: 140px; y: 12px; width: 44px; height: 72px; border-radius: 6px * Theme.corner; background: Theme.accent.transparentize(0.7); }
+        Rectangle { x: 12px; y: 92px; width: 172px; height: 18px; border-radius: 7px * Theme.corner; background: Theme.accent.transparentize(0.78); }
+        la := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.clicked(); }
         }
+        Reach { radius: parent.border-radius; away: 4px; used => { root.clicked(); } }
     }
     Text { text: root.name; font-size: 14px; font-weight: 600; color: root.on ? Theme.lit : Theme.foreground; horizontal-alignment: center; }
 }
@@ -66,8 +68,9 @@ component Feel inherits Rectangle {
     height: 292px;
     border-radius: 26px * Theme.corner;
     background: Theme.panel;
-    border-width: on ? 3px : 1px;
-    border-color: on ? Theme.accent : Theme.border.transparentize(0.4);
+    border-width: on ? 3px : fa.has-hover ? 2px : 1px;
+    border-color: on ? Theme.lit : fa.has-hover ? Theme.outline : Theme.border.transparentize(0.4);
+    animate border-color { duration: Theme.t-hover; }
     accessible-role: radio-button;
     accessible-label: name;
     accessible-checked: on;
@@ -85,7 +88,7 @@ component Feel inherits Rectangle {
             width: k == 1 ? 104px : 92px;
             height: self.width;
             if root.rich && Theme.rich: Shadow { reach: 18px; lift: 10px; }
-            Rectangle { border-radius: 14px; background: k == 1 ? Theme.accent : Theme.accent.mix(root.rich ? Theme.accent-container : Theme.raised, 55%); }
+            Rectangle { border-radius: 14px * Theme.corner; background: k == 1 ? Theme.accent : Theme.accent.mix(root.rich ? Theme.accent-container : Theme.raised, 55%); }
         }
     }
     Text { x: 22px; y: 212px; text: root.name; font-size: 18px; font-weight: 700; color: Theme.foreground; }
@@ -99,10 +102,11 @@ component Feel inherits Rectangle {
         c := Text { text: root.cost; font-size: 12.5px; font-weight: 600; color: Theme.on-accent-container; }
     }
     Text { x: 22px; y: 244px; width: parent.width - 44px; text: root.note; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
-    TouchArea {
+    fa := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Reach { radius: root.border-radius; away: 4px; used => { root.clicked(); } }
 }
 
 component Where inherits Rectangle {
@@ -158,9 +162,8 @@ component Person inherits Rectangle {
         width: 134px;
         height: 134px;
         border-radius: 67px;
-        border-width: root.tile.current ? 3px : 0px;
-        border-color: Theme.accent;
-        background: ta.has-hover ? Theme.hover : transparent;
+        border-width: root.tile.current ? 3px : ta.has-hover ? 2px : 0px;
+        border-color: root.tile.current ? Theme.lit : Theme.outline;
     }
     Cover { x: 4px; y: 3px; width: 128px; height: 128px; round: true; border-radius: 64px; source: root.tile.cover; has-cover: root.tile.has-cover; fallback: Icons.headphones; }
     if root.tile.current: Rectangle {
@@ -177,6 +180,7 @@ component Person inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
+    Reach { x: 1px; width: 134px; height: 134px; radius: 67px; away: 2px; used => { root.clicked(); } }
 }
 
 export component WelcomeLayer inherits Rectangle {
@@ -191,6 +195,7 @@ export component WelcomeLayer inherits Rectangle {
         triggered => { root.here = 1; }
     }
     TouchArea { }
+    first := KeysIn { }
     if Theme.rich: Rectangle {
         background: @radial-gradient(circle, Theme.accent.transparentize(0.72) 0%, Theme.accent.transparentize(1) 68%);
         x: -root.width * 0.2;
@@ -252,16 +257,18 @@ export component WelcomeLayer inherits Rectangle {
                         width: 44px;
                         height: 44px;
                         border-radius: 22px;
-                        border-width: Prefs.accent == s.value ? 3px : 0px;
-                        border-color: s.swatch;
+                        border-width: Prefs.accent == s.value ? 3px : aa.has-hover ? 2px : 0px;
+                        border-color: Prefs.accent == s.value ? s.swatch : Theme.outline;
                         accessible-role: radio-button;
                         accessible-label: s.label;
                         accessible-checked: Prefs.accent == s.value;
+                        accessible-action-default => { Prefs.set("accent", s.value); }
                         Rectangle { width: 34px; height: 34px; border-radius: 17px; background: s.swatch; }
-                        TouchArea {
+                        aa := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { Prefs.set("accent", s.value); }
                         }
+                        Reach { radius: 22px; away: 2px; used => { Prefs.set("accent", s.value); } }
                     }
                 }
                 HorizontalLayout {
@@ -303,7 +310,7 @@ export component WelcomeLayer inherits Rectangle {
                 spacing: 24px;
                 HorizontalLayout {
                     alignment: center;
-                    Field { width: min(720px, root.width - 80px); height: 48px; border-radius: 24px; placeholder: "Find an artist"; text <=> Welcome.query; edited(t) => { Welcome.search(t); } }
+                    Field { width: min(720px, root.width - 80px); height: 48px; border-radius: 24px * min(1, Theme.corner); placeholder: "Find an artist"; text <=> Welcome.query; edited(t) => { Welcome.search(t); } }
                 }
                 HorizontalLayout {
                     alignment: center;
@@ -335,18 +342,30 @@ export component WelcomeLayer inherits Rectangle {
         for i in 5: Rectangle {
             width: i == root.step ? 24px : 8px;
             animate width { duration: Theme.t-normal; }
-            Rectangle { height: 8px; border-radius: 4px; background: i == root.step ? Theme.accent : Theme.highest; }
+            Rectangle { height: 8px; border-radius: 4px; background: i == root.step ? Theme.lit : Theme.highest; }
         }
         Rectangle { horizontal-stretch: 1; }
         if root.step > 0: Button { y: (parent.height - self.height) / 2; height: 46px; ghost: true; text: "Back"; clicked => { Welcome.go(root.step - 1); } }
         Button { y: (parent.height - self.height) / 2; height: 46px; width: 170px; primary: true; text: root.step == 0 ? "Set it up" : root.step == 4 ? "Start listening" : "Next"; clicked => { Welcome.go(root.step + 1); } }
     }
+    KeysRound { round => { first.focus(); } }
 }
 
 export component PairLayer inherits Rectangle {
-    Scrim { }
-    TouchArea { }
+    in property <bool> leaving;
+    changed leaving => { if (!root.leaving) { first.focus(); } }
+    Scrim { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; }
+    first := FocusScope {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.height;
+        focus-on-click: false;
+        init => { self.focus(); }
+        key-pressed(e) => { if (e.text == Key.Escape) { Pair.shown = false; return accept; } reject }
     Sheet {
+        leaving: root.leaving;
         width: min(460px, root.width - 48px);
         height: min(body.preferred-height, root.height - 32px);
         radius: 24px * Theme.corner;
@@ -389,12 +408,17 @@ export component PairLayer inherits Rectangle {
             }
         }
     }
+    KeysRound { round => { first.focus(); } }
+    }
 }
 
 export component NewsLayer inherits Rectangle {
-    Scrim { }
-    TouchArea { clicked => { Welcome.news = false; } }
+    in property <bool> leaving;
+    Scrim { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Welcome.news = false; } }
+    first := KeysIn { leaving: root.leaving; }
     Sheet {
+        leaving: root.leaving;
         width: min(600px, root.width - 48px);
         height: min(body.preferred-height, root.height - 32px);
         radius: 28px * Theme.corner;
@@ -421,18 +445,12 @@ export component NewsLayer inherits Rectangle {
                 padding: 32px;
                 padding-top: 18px;
                 spacing: 18px;
-                for n in Welcome.tidal ? [
-                    { icon: Icons.tidal, name: "TIDAL, with your subscription", note: "Its artists, albums and playlists in your search, and the whole song in TIDAL's app." },
-                    { icon: Icons.artist, name: "Follow the artists you love", note: "Their new songs first on Home, and more of them in your mixes." },
-                    { icon: Icons.devices, name: "Your phone as a remote", note: "Pair it once in Settings, then steer this computer from the phone." },
-                    { icon: Icons.lyrics, name: "Lyrics from edge to edge", note: "Full-screen lyrics fill the whole screen, with no frame around them." },
-                    { icon: Icons.equalizer, name: "What you hear, said plainly", note: "Every song shows where it comes from and its quality." },
-                ] : [
-                    { icon: Icons.artist, name: "Follow the artists you love", note: "Their new songs first on Home, and more of them in your mixes." },
-                    { icon: Icons.devices, name: "Your phone as a remote", note: "Pair it once in Settings, then steer this computer from the phone." },
-                    { icon: Icons.lyrics, name: "Lyrics from edge to edge", note: "Full-screen lyrics fill the whole screen, with no frame around them." },
-                    { icon: Icons.equalizer, name: "What you hear, said plainly", note: "Every song shows where it comes from and its quality." },
-                    { icon: Icons.sun, name: "Light mode in soft peach", note: "For everyone who has not chosen an accent of their own." },
+                for n in [
+                    { icon: Icons.mix, name: "Automix", note: "One song runs into the next in time, where the two fit. Turn it on under Sound." },
+                    { icon: Icons.decks, name: "Two decks", note: "Mix two songs by hand, or have it done for you. In the sidebar." },
+                    { icon: Icons.playlists, name: "Playlists that fill themselves", note: "By rules you set. Press + beside Your Library." },
+                    { icon: Icons.keyboard, name: "Everything by keyboard", note: "Settings, Shortcuts has every key." },
+                    { icon: Icons.speed, name: "Quicker with large libraries", note: "It opens sooner, and typing in the search no longer waits." },
                 ]: HorizontalLayout {
                     spacing: 16px;
                     Rectangle {
@@ -461,4 +479,5 @@ export component NewsLayer inherits Rectangle {
             }
         }
     }
+    KeysRound { round => { first.focus(); } }
 }

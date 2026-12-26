@@ -25,9 +25,9 @@ param(
 )
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
-# Never published: test logs and screenshots of a real library, and Riff's own
-# source kept for reference.
-$Private = @('crates/rillune-plugins/providers/*.rs', 'evidence', 'reference/riff-src', 'home_ref.png')
+# Never published: test logs and screenshots of a real library, Riff's own source kept
+# for reference, and the papers written for TIDAL's reviewers.
+$Private = @('crates/rillune-plugins/providers/*.rs', 'evidence', 'docs/tidal', 'reference/riff-src', 'home_ref.png')
 
 function Invoke-Git {
     # Git writes progress to stderr; only its exit code says whether it worked.

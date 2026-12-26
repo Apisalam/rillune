@@ -32,7 +32,8 @@ pub fn action(id: &str) -> Option<Action> {
 }
 
 /// The app's own mark at `size` pixels, as RGBA, from the pictures in the
-/// executable's icon.
+/// executable's icon. A Mac has no tray here: the Dock is where Rillune waits.
+#[cfg(any(windows, target_os = "linux", test))]
 fn picture(size: u32) -> Option<(Vec<u8>, u32)> {
     let pictures = crate::pack::icon_pictures();
     let (_, payload) = pictures
@@ -64,7 +65,7 @@ mod native {
             match Self::build() {
                 Ok(tray) => Some(tray),
                 Err(error) => {
-                    eprintln!("Rillune: no tray icon: {error}");
+                    crate::secret::log(format_args!("Rillune: no tray icon: {error}"));
                     None
                 }
             }

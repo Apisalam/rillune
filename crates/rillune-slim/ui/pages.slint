@@ -1,9 +1,10 @@
 // Every page the main panel can show.
 
 import { ListView, ScrollView } from "std-widgets.slint";
-import { Theme, Type, Metrics } from "theme.slint";
+import { Theme, Type, Metrics, Reach, Turn, More, RowKeys, CardKeys, Lit } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Page, Song, Tile, Player, Nav, Lists, Prefs, Menu, Stats } from "state.slint";
+import { JoinLine, EnergyLine } from "mixing.slint";
+import { Page, Song, Tile, Player, Nav, Lists, Prefs, Menu, Stats, About, AboutWork, Scrolled, Fills, Mixing, Decks } from "state.slint";
 import { Ghost, GhostRows, Shadow, IconButton, Button, Chip, Cover, Field, IdeaRow, SongRow, TrackRow, QuickTile, BackTile, Card, ShelfHeader, Empty, Bar } from "widgets.slint";
 import { LyricLines, PlainLyrics } from "shell.slint";
 
@@ -25,11 +26,14 @@ component ShelfArrow inherits Rectangle {
     in property <bool> shown;
     out property <bool> hovered: ta.has-hover;
     callback clicked;
-    visible: shown;
+    // It comes and goes gently, and is not drawn at all once it has gone.
+    opacity: shown ? 1 : 0;
+    animate opacity { duration: Theme.t-hover; }
+    visible: self.opacity > 0;
     width: 40px;
     height: 40px;
     border-radius: 20px;
-    background: ta.pressed ? Theme.pressed.mix(Theme.highest, 40%) : Theme.highest;
+    background: ta.pressed ? Theme.highest.mix(Theme.foreground, 80%) : ta.has-hover ? Theme.highest.mix(Theme.foreground, 92%) : Theme.highest;
     accessible-role: button;
     accessible-label: label;
     accessible-action-default => { clicked(); }
@@ -53,7 +57,24 @@ component Shelf inherits Rectangle {
     property <bool> hot: over.has-hover || over-cards > 0 || left.hovered || right.hovered;
     height: cover + 76px;
     function by(cards: int) { root.at = clamp(root.at + cards * root.step, 0px, root.most); }
+    // The keyboard is on a card: its row brings it into sight, and tells the page.
+    callback came(length, length);
+    function show(i: int) {
+        if (i * root.step < root.at) { root.at = i * root.step; }
+        else if ((i + 1) * root.step - 22px > root.at + root.width) { root.at = min(root.most, (i + 1) * root.step - 22px - root.width); }
+        root.came(root.absolute-position.y, root.height);
+    }
     changed most => { root.at = min(root.at, root.most); }
+    cards := CardKeys {
+        count: root.tiles.length;
+        show(i) => { root.show(i); }
+        open(i) => { Nav.open(root.tiles[i].kind, root.tiles[i].key); }
+        more(i) => {
+            Menu.x = root.absolute-position.x + i * root.step - root.at + 40px;
+            Menu.y = root.absolute-position.y + 60px;
+            Menu.tile(root.tiles[i].kind, root.tiles[i].key);
+        }
+    }
     over := TouchArea {
         scroll-event(e) => {
             // Sideways scrolling, or the wheel with Shift, moves the shelf; a plain wheel
@@ -89,6 +110,7 @@ component Shelf inherits Rectangle {
                     changed hovered => { root.over-cards += self.hovered ? 1 : -1; }
                     open => { Nav.open(tile.kind, tile.key); }
                     play => { Nav.open("play-" + tile.kind, tile.key); }
+                    if cards.lit == i: Lit { border-radius: parent.border-radius; }
                 }
             }
         }
@@ -128,19 +150,183 @@ component Section inherits HorizontalLayout {
         text: root.action;
         font-size: 13px;
         font-weight: 600;
-        color: sa.has-hover ? Theme.foreground : Theme.muted;
+        color: sa.pressed ? Theme.lit : sa.has-hover ? Theme.foreground : Theme.muted;
         vertical-alignment: center;
+        accessible-role: button;
+        accessible-label: root.action + ", " + root.title;
+        accessible-action-default => { root.activated(); }
         sa := TouchArea {
             mouse-cursor: pointer;
             clicked => { root.activated(); }
+        }
+        Reach { radius: 6px * Theme.corner; away: 4px; used => { root.activated(); } }
+    }
+}
+
+// A small muted link that opens an address in the browser.
+component Link inherits Text {
+    in property <string> url;
+    font-size: 12px;
+    font-weight: 600;
+    color: ta.has-hover ? Theme.lit : Theme.muted;
+    vertical-alignment: center;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { About.link(root.url); }
+    ta := TouchArea {
+        mouse-cursor: pointer;
+        clicked => { About.link(root.url); }
+    }
+    Reach { radius: 4px * Theme.corner; used => { About.link(root.url); } }
+}
+
+// One release on the line of time: the year over it when it begins a year, its title and
+// what it is under. An album stands out in the accent; an EP or single is lighter. Pressing
+// it opens the release the way the page's albums do. No service artwork, so a TIDAL page
+// keeps its rule: a mark beside text, never over a picture.
+component TimeWork inherits Rectangle {
+    in property <AboutWork> work;
+    width: 132px;
+    accessible-role: button;
+    accessible-label: root.work.title + ", " + root.work.form + (root.work.year != "" ? ", " + root.work.year : "");
+    accessible-action-default => { About.work(root.work.title); }
+    VerticalLayout {
+        spacing: 5px;
+        Text {
+            text: root.work.year-start ? root.work.year : "";
+            font-size: 12px;
+            font-weight: 700;
+            color: Theme.muted;
+            height: 16px;
+        }
+        Rectangle {
+            height: 62px;
+            border-radius: 10px * Theme.corner;
+            background: ta.pressed ? Theme.highest
+                : ta.has-hover ? (root.work.album ? Theme.accent-container.brighter(8%) : Theme.highest.mix(Theme.raised, 50%))
+                : (root.work.album ? Theme.accent-container : Theme.raised);
+            animate background { duration: Theme.t-hover; }
+            VerticalLayout {
+                padding: 10px;
+                spacing: 3px;
+                alignment: center;
+                Text {
+                    text: root.work.title;
+                    font-size: 13px;
+                    font-weight: 600;
+                    color: root.work.album ? Theme.on-accent-container : Theme.foreground;
+                    overflow: elide;
+                }
+                Text {
+                    text: root.work.form;
+                    font-size: 11px;
+                    color: root.work.album ? Theme.on-accent-container : Theme.muted;
+                }
+            }
+            ta := TouchArea {
+                mouse-cursor: pointer;
+                clicked => { About.work(root.work.title); }
+            }
+            Reach { radius: parent.border-radius; away: -1px; used => { About.work(root.work.title); } }
+        }
+    }
+}
+
+// The artist page's own section: a few calm sentences about the artist and their whole work
+// on one line by year. Filled in after the page is up; nothing is drawn when nothing was
+// found. In the page's own style, one accent, light or dark, still in performance mode.
+export component AboutArtist inherits VerticalLayout {
+    in property <length> wide: 760px;
+    spacing: 18px;
+    VerticalLayout {
+        spacing: 10px;
+        Section { title: "About"; }
+        if About.facts != "": Text {
+            text: About.facts;
+            font-size: 14px;
+            font-weight: 600;
+            color: Theme.foreground;
+            wrap: word-wrap;
+            width: root.wide;
+        }
+        if About.members != "": Text {
+            text: "With " + About.members;
+            font-size: 13px;
+            color: Theme.muted;
+            wrap: word-wrap;
+            width: root.wide;
+        }
+        if About.text != "": Text {
+            text: (About.more || About.brief == "") ? About.text : About.brief;
+            font-size: 14px;
+            color: Theme.muted;
+            wrap: word-wrap;
+            width: root.wide;
+        }
+        if About.text != "" && About.brief != "": HorizontalLayout {
+            alignment: start;
+            Text {
+                text: About.more ? "Less" : "More";
+                font-size: 13px;
+                font-weight: 700;
+                color: mt.has-hover ? Theme.lit : Theme.foreground;
+                vertical-alignment: center;
+                accessible-role: button;
+                accessible-label: About.more ? "Less about the artist" : "More about the artist";
+                accessible-action-default => { About.more = !About.more; }
+                mt := TouchArea { mouse-cursor: pointer; clicked => { About.more = !About.more; } }
+                Reach { radius: 4px * Theme.corner; used => { About.more = !About.more; } }
+            }
+        }
+        // Where the words and the facts come from, as their licences ask.
+        HorizontalLayout {
+            spacing: 7px;
+            alignment: start;
+            if About.tidal: Image {
+                y: (parent.height - self.height) / 2;
+                width: 12px;
+                height: 12px;
+                source: Icons.tidal;
+                colorize: Theme.tidal-ink;
+            }
+            if About.article != "": Link { text: "From Wikipedia"; url: About.article; }
+            if About.article != "" && About.licence != "": Text { text: "·"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+            if About.licence != "": Link { text: About.licence-name; url: About.licence; }
+            if (About.article != "" || About.licence != "") && About.source != "": Text { text: "·"; font-size: 12px; color: Theme.muted; vertical-alignment: center; }
+            if About.source != "": Link { text: "Facts from MusicBrainz"; url: About.source; }
+        }
+    }
+    if About.works.length > 0: VerticalLayout {
+        spacing: 12px;
+        Section { title: "Releases"; }
+        ScrollView {
+            height: 95px;
+            content-width: strip.preferred-width;
+            strip := HorizontalLayout {
+                spacing: 10px;
+                alignment: start;
+                for w in About.works: TimeWork { work: w; }
+            }
         }
     }
 }
 
 export component HomePage inherits ScrollView {
+    // Where it was left, when it is come back to (`Scrolled`).
+    property <int> turned: Scrolled.turns;
+    property <int> settled: Scrolled.settles;
+    init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+    changed turned => { self.content-y = Scrolled.to; }
+    changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+    changed content-y => { Scrolled.now = self.content-y; }
     in property <bool> narrow;
     property <int> columns: self.visible-width > 880px ? 4 : 2;
     property <length> tile-width: (self.visible-width - 56px - (columns - 1) * 10px) / columns;
+    // What the keyboard came to is brought into sight.
+    function show(y: length, tall: length) {
+        if (y < root.absolute-position.y + 12px) { root.content-y = min(0px, root.content-y + root.absolute-position.y + 60px - y); }
+        else if (y + tall > root.absolute-position.y + root.visible-height) { root.content-y -= y + tall + 12px - root.absolute-position.y - root.visible-height; }
+    }
     VerticalLayout {
         width: root.visible-width;
         padding-left: 28px;
@@ -165,8 +351,8 @@ export component HomePage inherits ScrollView {
         }
         Text {
             text: Lists.greeting;
-            font-size: 33px;
-            font-weight: 700;
+            font-size: Type.display;
+            font-weight: 800;
             color: Theme.foreground;
         }
         if Lists.offline: Rectangle {
@@ -197,6 +383,18 @@ export component HomePage inherits ScrollView {
                 tile: t;
                 open => { if (t.kind == "song") { Lists.resume(i); } else { Nav.open(t.kind, t.key); } }
                 resume => { Lists.resume(i); }
+                if back.lit == i: Lit { border-radius: parent.border-radius; }
+            }
+            back := CardKeys {
+                count: Lists.jump.length;
+                across: root.columns;
+                show(i) => { root.show(self.absolute-position.y + floor(i / root.columns) * 70px, 60px); }
+                open(i) => { if (Lists.jump[i].kind == "song") { Lists.resume(i); } else { Nav.open(Lists.jump[i].kind, Lists.jump[i].key); } }
+                more(i) => {
+                    Menu.x = self.absolute-position.x + mod(i, root.columns) * (root.tile-width + 10px) + 70px;
+                    Menu.y = self.absolute-position.y + floor(i / root.columns) * 70px + 40px;
+                    Menu.tile(Lists.jump[i].kind, Lists.jump[i].key);
+                }
             }
         }
         if Lists.home-making && Lists.shelves.length == 0: VerticalLayout {
@@ -228,7 +426,7 @@ export component HomePage inherits ScrollView {
                     }
                 }
             }
-            Shelf { tiles: s.tiles; }
+            Shelf { tiles: s.tiles; came(y, tall) => { root.show(y, tall); } }
         }
         if Lists.home-empty: Empty {
             icon: Icons.headphones;
@@ -243,6 +441,7 @@ export component HomePage inherits ScrollView {
 // A tile on the empty search page, leading somewhere in the library.
 component BrowseTile inherits Rectangle {
     in property <string> text;
+    in property <bool> lit;
     in property <image> icon;
     callback clicked;
     height: 96px;
@@ -275,9 +474,17 @@ component BrowseTile inherits Rectangle {
         color: Theme.foreground;
         overflow: elide;
     }
+    if root.lit: Lit { border-radius: root.border-radius; }
 }
 
 export component SearchPage inherits ScrollView {
+    // Where it was left, when it is come back to (`Scrolled`).
+    property <int> turned: Scrolled.turns;
+    property <int> settled: Scrolled.settles;
+    init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+    changed turned => { self.content-y = Scrolled.to; }
+    changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+    changed content-y => { Scrolled.now = self.content-y; }
     in property <bool> narrow;
     property <length> pad: narrow ? 16px : 28px;
     property <bool> wide: self.visible-width > 820px;
@@ -285,6 +492,14 @@ export component SearchPage inherits ScrollView {
     property <int> part;
     // How many songs stand over the artists and albums, once there are any.
     property <int> first: Lists.found-cards.length > 0 ? 6 : 1000;
+    function show(y: length, tall: length) {
+        if (y < root.absolute-position.y + 12px) { root.content-y = min(0px, root.content-y + root.absolute-position.y + 60px - y); }
+        else if (y + tall > root.absolute-position.y + root.visible-height) { root.content-y -= y + tall + 12px - root.absolute-position.y - root.visible-height; }
+    }
+    property <length> one-row: max(52px, 64px * (0.8 + 0.2 * Theme.density));
+    // It looked and there is nothing at all.
+    property <bool> nothing: !Lists.searching && Lists.search-note != "" && Lists.found-online.length == 0
+        && (root.part == 2 || (Lists.found-local.length == 0 && Lists.found-cloud.length == 0 && Lists.found-cards.length == 0));
     property <string> asked: Lists.query;
     changed asked => { if (root.asked == "") { root.part = 0; } }
     property <int> browse-columns: self.visible-width > 900px ? 4 : 2;
@@ -306,31 +521,39 @@ export component SearchPage inherits ScrollView {
             Rectangle {
                 height: 2 * 96px + 12px;
                 property <[{text: string, icon: image, page: Page}]> tiles: [
-                    { text: "Liked songs", icon: Icons.liked, page: Page.liked },
+                    { text: "Liked Songs", icon: Icons.liked, page: Page.liked },
                     { text: "Recently played", icon: Icons.history, page: Page.recent },
-                    { text: "Your library", icon: Icons.library, page: Page.library },
+                    { text: "Your Library", icon: Icons.library, page: Page.library },
                     { text: "Stats", icon: Icons.stats, page: Page.stats },
                     { text: "Lyrics", icon: Icons.lyrics, page: Page.lyrics },
                     { text: "Settings", icon: Icons.settings, page: Page.settings },
                     { text: "Albums", icon: Icons.albums, page: Page.library },
                     { text: "Artists", icon: Icons.headphones, page: Page.library },
                 ];
+                function go(t: {text: string, icon: image, page: Page}) {
+                    if (t.page == Page.settings) { Nav.show-settings(true); return; }
+                    if (t.text == "Albums") { Lists.set-library-tab(1); }
+                    if (t.text == "Artists") { Lists.set-library-tab(2); }
+                    Nav.navigate(t.page);
+                }
+                ways := CardKeys {
+                    count: root.browse-columns * 2;
+                    across: root.browse-columns;
+                    open(i) => { parent.go(parent.tiles[i]); }
+                }
                 for t[i] in self.tiles: BrowseTile {
+                    lit: ways.lit == i;
                     visible: i < root.browse-columns * 2;
                     x: mod(i, root.browse-columns) * (root.browse-width + 12px);
                     y: floor(i / root.browse-columns) * (96px + 12px);
                     width: root.browse-width;
                     text: t.text;
                     icon: t.icon;
-                    clicked => {
-                        if (t.text == "Albums") { Lists.set-library-tab(1); }
-                        if (t.text == "Artists") { Lists.set-library-tab(2); }
-                        Nav.navigate(t.page);
-                    }
+                    clicked => { parent.go(t); }
                 }
             }
             Text {
-                text: "Type in the search field to look through your library and " + Lists.source + ".";
+                text: "Type in the search field to find songs, artists, albums and playlists on " + Lists.source + ".";
                 font-size: Type.small;
                 color: Theme.muted;
                 wrap: word-wrap;
@@ -339,12 +562,14 @@ export component SearchPage inherits ScrollView {
         if Lists.query != "": HorizontalLayout {
             spacing: 8px;
             alignment: start;
-            for t[i] in ["All", "Your library", "Songs", "SoundCloud", "Artists", "Albums", "Playlists"]: Chip {
+            // The library is not searched apart: what the service finds is what a search is for.
+            // (Part 1 was the library's.)
+            for t in [{ text: "All", part: 0 }, { text: "Songs", part: 2 }, { text: "SoundCloud", part: 3 }, { text: "Artists", part: 4 }, { text: "Albums", part: 5 }, { text: "Playlists", part: 6 }]: Chip {
                 // On TIDAL no SoundCloud: TIDAL is never shown beside another service.
-                visible: (i < 4 && (i != 3 || Lists.source != "TIDAL")) || (i >= 4 && Lists.found-cards.length > 0);
-                text: t;
-                selected: root.part == i;
-                clicked => { root.part = i; }
+                visible: (t.part < 4 && (t.part != 3 || Lists.source != "TIDAL")) || (t.part >= 4 && Lists.found-cards.length > 0);
+                text: t.text;
+                selected: root.part == t.part;
+                clicked => { root.part = t.part; }
             }
         }
         if Lists.query != "" && root.part >= 4: VerticalLayout {
@@ -359,34 +584,36 @@ export component SearchPage inherits ScrollView {
                     tile: tile;
                     open => { Nav.open(tile.kind, tile.key); }
                     play => { Nav.open("play-" + tile.kind, tile.key); }
+                    if found.lit == i: Lit { border-radius: parent.border-radius; }
+                }
+                found := CardKeys {
+                    count: parent.on ? s.tiles.length : 0;
+                    across: parent.columns;
+                    show(i) => { root.show(self.absolute-position.y + floor(i / parent.columns) * 280px, 268px); }
+                    open(i) => { Nav.open(s.tiles[i].kind, s.tiles[i].key); }
+                    more(i) => {
+                        Menu.x = self.absolute-position.x + mod(i, parent.columns) * 216px + 40px;
+                        Menu.y = self.absolute-position.y + floor(i / parent.columns) * 280px + 60px;
+                        Menu.tile(s.tiles[i].kind, s.tiles[i].key);
+                    }
                 }
             }
         }
         if Lists.query != "" && root.part < 4: VerticalLayout {
             spacing: 24px;
-            if Lists.found-artists.length > 0 && root.part < 2: VerticalLayout {
-                spacing: 8px;
-                Text {
-                    text: "Artists";
-                    font-size: Type.section;
-                    font-weight: 700;
-                    color: Theme.foreground;
-                }
-                Shelf { tiles: Lists.found-artists; }
-            }
-            if root.part == 1 || (root.part == 0 && Lists.found-local.length > 0): VerticalLayout {
+            // Only when the service has nothing (offline, or it failed): the library's songs, so
+            // that a search still finds something to play.
+            if root.part == 0 && !Lists.searching && Lists.found-online.length == 0 && Lists.found-local.length > 0: VerticalLayout {
                 spacing: 0px;
                 Text {
-                    text: "In your library";
-                    font-size: Type.section;
-                    font-weight: 700;
-                    color: Theme.foreground;
+                    text: Lists.source + " found nothing; these are from your library.";
+                    font-size: Type.small;
+                    color: Theme.muted;
                     height: 40px;
                     vertical-alignment: center;
                 }
                 for song[i] in Lists.found-local: SongRow {
-                    visible: root.part == 1 || i < 4;
-                    height: self.visible ? max(52px, 64px * (0.8 + 0.2 * Theme.density)) : 0px;
+                    height: max(52px, 64px * (0.8 + 0.2 * Theme.density));
                     song: song;
                     index: i;
                     list: "found-local";
@@ -395,26 +622,27 @@ export component SearchPage inherits ScrollView {
                     like => { Lists.like("found-local", i); }
                     more => { Lists.menu("found-local", i); }
                 }
-                if Lists.found-local.length == 0: Text {
-                    text: "No songs in your library match.";
-                    font-size: Type.small;
-                    color: Theme.muted;
-                }
             }
             if root.part != 1 && root.part != 3: VerticalLayout {
                 spacing: 0px;
-                HorizontalLayout {
-                    spacing: 10px;
-                    alignment: start;
-                    Text {
-                        text: "From " + Lists.source;
-                        font-size: Type.section;
-                        font-weight: 700;
-                        color: Theme.foreground;
-                        vertical-alignment: center;
-                    }
+                if Lists.searching || Lists.found-online.length > 0: Text {
+                    text: "From " + Lists.source;
+                    font-size: Type.section;
+                    font-weight: 700;
+                    color: Theme.foreground;
+                    height: 40px;
+                    vertical-alignment: top;
                 }
-                if Lists.searching && Lists.found-online.length == 0: GhostRows { rows: 5; }
+                // Where the songs will stand: these rows have no number before the cover.
+                if Lists.searching && Lists.found-online.length == 0: Rectangle { height: 5 * 56px; clip: true; GhostRows { x: -50px; width: parent.width + 50px; rows: 5; } }
+                online := RowKeys {
+                    count: root.part == 2 ? Lists.found-online.length : min(root.first, Lists.found-online.length);
+                    height: self.count * root.one-row;
+                    play(i) => { Lists.play("found-online", i); }
+                    more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * root.one-row; Lists.menu("found-online", i); }
+                    show(i) => { root.show(self.absolute-position.y + i * root.one-row, root.one-row); }
+                VerticalLayout {
+                alignment: start;
                 for song[i] in Lists.found-online: SongRow {
                     visible: root.part == 2 || i < root.first;
                     height: self.visible ? max(52px, 64px * (0.8 + 0.2 * Theme.density)) : 0px;
@@ -425,12 +653,31 @@ export component SearchPage inherits ScrollView {
                     play => { Lists.play("found-online", i); }
                     like => { Lists.like("found-online", i); }
                     more => { Lists.menu("found-online", i); }
+                    if online.lit == i: Lit { border-radius: parent.border-radius; }
                 }
-                if Lists.search-note != "": Text {
+                }
+                }
+                if root.nothing: Empty {
+                    icon: Icons.search;
+                    title: Lists.search-note;
+                    note: "Check how it is written, or try fewer words.";
+                    action: "Search again";
+                    act => { Lists.focus-search += 1; }
+                }
+                if Lists.search-note != "" && !root.nothing: Text {
                     text: Lists.search-note;
                     font-size: Type.small;
                     color: Theme.muted;
                     wrap: word-wrap;
+                }
+            }
+            // The service's artists, albums and playlists, before another service's songs.
+            if root.part == 0: VerticalLayout {
+                spacing: 24px;
+                for s in Lists.found-cards: VerticalLayout {
+                    spacing: 14px;
+                    Section { title: s.title; }
+                    Shelf { tiles: s.tiles; came(y, tall) => { root.show(y, tall); } }
                 }
             }
             if root.part == 3 || (root.part == 0 && Lists.source != "SoundCloud" && Lists.found-cloud.length > 0): VerticalLayout {
@@ -443,7 +690,15 @@ export component SearchPage inherits ScrollView {
                     height: 40px;
                     vertical-alignment: center;
                 }
-                if root.part == 3 && Lists.searching && Lists.found-cloud.length == 0: GhostRows { rows: 5; }
+                if root.part == 3 && Lists.searching && Lists.found-cloud.length == 0: Rectangle { height: 5 * 56px; clip: true; GhostRows { x: -50px; width: parent.width + 50px; rows: 5; } }
+                cloud := RowKeys {
+                    count: root.part == 3 ? Lists.found-cloud.length : min(4, Lists.found-cloud.length);
+                    height: self.count * root.one-row;
+                    play(i) => { Lists.play("found-cloud", i); }
+                    more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * root.one-row; Lists.menu("found-cloud", i); }
+                    show(i) => { root.show(self.absolute-position.y + i * root.one-row, root.one-row); }
+                VerticalLayout {
+                alignment: start;
                 for song[i] in Lists.found-cloud: SongRow {
                     visible: root.part == 3 || i < 4;
                     height: self.visible ? max(52px, 64px * (0.8 + 0.2 * Theme.density)) : 0px;
@@ -454,20 +709,15 @@ export component SearchPage inherits ScrollView {
                     play => { Lists.play("found-cloud", i); }
                     like => { Lists.like("found-cloud", i); }
                     more => { Lists.menu("found-cloud", i); }
+                    if cloud.lit == i: Lit { border-radius: parent.border-radius; }
+                }
+                }
                 }
                 if root.part == 3 && Lists.found-cloud.length == 0 && Lists.cloud-note != "": Text {
                     text: Lists.cloud-note;
                     font-size: Type.small;
                     color: Theme.muted;
                     wrap: word-wrap;
-                }
-            }
-            if root.part == 0: VerticalLayout {
-                spacing: 24px;
-                for s in Lists.found-cards: VerticalLayout {
-                    spacing: 14px;
-                    Section { title: s.title; }
-                    Shelf { tiles: s.tiles; }
                 }
             }
         }
@@ -490,19 +740,39 @@ component Pager inherits HorizontalLayout {
 
 // The song list every list page shares, virtualised so a long library costs only
 // the rows on screen.
-component SongList inherits ListView {
+component SongList inherits RowKeys {
     in property <string> list;
     in property <bool> numbered;
     in property <bool> wide;
-    for song[i] in Lists.songs: SongRow {
-        song: song;
-        index: i;
-        list: root.list;
-        show-index: root.numbered;
-        wide: root.wide;
-        play => { Lists.play(root.list, i); }
-        like => { Lists.like(root.list, i); }
-        more => { Lists.menu(root.list, i); }
+    property <length> one-row: max(52px, 64px * (0.8 + 0.2 * Theme.density));
+    count: Lists.songs.length;
+    play(i) => { Lists.play(root.list, i); }
+    more(i) => { Menu.y = root.absolute-position.y + view.content-y + (i + 0.5) * root.one-row; Lists.menu(root.list, i); }
+    show(i) => {
+        if (i * root.one-row < -view.content-y) { view.content-y = -i * root.one-row; }
+        else if ((i + 1) * root.one-row > view.visible-height - view.content-y) { view.content-y = view.visible-height - (i + 1) * root.one-row; }
+    }
+    view := ListView {
+        // Where it was left, when it is come back to (`Scrolled`).
+        property <int> turned: Scrolled.turns;
+        property <int> settled: Scrolled.settles;
+        init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+        changed turned => { self.content-y = Scrolled.to; }
+        changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+        changed content-y => { Scrolled.now = self.content-y; }
+        width: root.width;
+        height: root.height;
+        for song[i] in Lists.songs: SongRow {
+            song: song;
+            index: i;
+            list: root.list;
+            show-index: root.numbered;
+            wide: root.wide;
+            play => { Lists.play(root.list, i); }
+            like => { Lists.like(root.list, i); }
+            more => { Lists.menu(root.list, i); }
+            if root.lit == i: Lit { border-radius: parent.border-radius; }
+        }
     }
 }
 
@@ -567,7 +837,18 @@ export component LibraryPage inherits Rectangle {
                 horizontal-stretch: 1;
             }
         }
-        if Lists.library-tab == 0: HorizontalLayout {
+        if Lists.library-tab == 0 && Lists.songs.length == 0: VerticalLayout {
+            vertical-stretch: 1;
+            alignment: start;
+            Empty {
+                icon: Icons.library;
+                title: "No songs here yet";
+                note: "Bring in a folder of your own, a playlist link or your music server.";
+                action: "Add music";
+                act => { Lists.mend("import"); }
+            }
+        }
+        if Lists.library-tab == 0 && Lists.songs.length > 0: HorizontalLayout {
             padding-left: root.pad - 12px;
             padding-right: root.pad - 12px;
             vertical-stretch: 1;
@@ -577,6 +858,13 @@ export component LibraryPage inherits Rectangle {
             }
         }
         if Lists.library-tab != 0: grid := ScrollView {
+            // Where it was left, when it is come back to (`Scrolled`).
+            property <int> turned: Scrolled.turns;
+            property <int> settled: Scrolled.settles;
+            init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+            changed turned => { self.content-y = Scrolled.to; }
+            changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+            changed content-y => { Scrolled.now = self.content-y; }
             vertical-stretch: 1;
             VerticalLayout {
                 width: grid.visible-width;
@@ -594,6 +882,22 @@ export component LibraryPage inherits Rectangle {
                         cover-size: root.card-cover;
                         open => { Nav.open(tile.kind, tile.key); }
                         play => { Nav.open("play-" + tile.kind, tile.key); }
+                        if cards.lit == i: Lit { border-radius: parent.border-radius; }
+                    }
+                    cards := CardKeys {
+                        property <length> tall: root.card-cover + 76px + 8px;
+                        count: Lists.grid.length;
+                        across: root.columns;
+                        show(i) => {
+                            if (floor(i / root.columns) * self.tall < -grid.content-y) { grid.content-y = -floor(i / root.columns) * self.tall; }
+                            else if ((floor(i / root.columns) + 1) * self.tall > grid.visible-height - grid.content-y) { grid.content-y = grid.visible-height - (floor(i / root.columns) + 1) * self.tall; }
+                        }
+                        open(i) => { Nav.open(Lists.grid[i].kind, Lists.grid[i].key); }
+                        more(i) => {
+                            Menu.x = self.absolute-position.x + mod(i, root.columns) * root.card-step + 40px;
+                            Menu.y = self.absolute-position.y + floor(i / root.columns) * self.tall + 60px;
+                            Menu.tile(Lists.grid[i].kind, Lists.grid[i].key);
+                        }
                     }
                 }
                 if Lists.grid.length == 0: Empty {
@@ -617,6 +921,10 @@ component ServicePage inherits ScrollView {
     in property <length> art;
     property <bool> all;
     property <int> songs: root.all ? Lists.songs.length : min(5, Lists.songs.length);
+    function show(y: length, tall: length) {
+        if (y < root.absolute-position.y + 12px) { root.content-y = min(0px, root.content-y + root.absolute-position.y + 60px - y); }
+        else if (y + tall > root.absolute-position.y + root.visible-height) { root.content-y -= y + tall + 12px - root.absolute-position.y - root.visible-height; }
+    }
     property <string> key: Lists.page-key;
     changed key => { root.all = false; root.content-y = 0; }
     VerticalLayout {
@@ -636,6 +944,7 @@ component ServicePage inherits ScrollView {
                     Rectangle {
                         width: root.art;
                         height: root.art;
+                        if Theme.rich && Lists.header-kind != "Artist": Shadow { reach: 26px; lift: 12px; }
                         Cover {
                             round: Lists.header-kind == "Artist";
                             border-radius: Lists.header-kind == "Artist" ? root.art / 2 : 12px * Theme.corner;
@@ -672,10 +981,9 @@ component ServicePage inherits ScrollView {
                             Menu.tile(Lists.page-kind, Lists.page-key);
                         }
                     }
-                    // TIDAL's songs are never copied into a playlist of Rillune's; a subscriber keeps
-                    // them, whole, once TIDAL gives whole songs.
+                    // TIDAL's songs are never copied into a playlist of Rillune's, and never downloaded.
                     if Lists.songs.length > 0 && !Lists.page-tidal: Button { y: (parent.height - self.height) / 2; text: "Save as a playlist"; clicked => { Lists.mix("save"); } }
-                    if Lists.songs.length > 0 && Lists.page-keeps: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Download"; clicked => { Lists.mix("download"); } }
+                    if Lists.songs.length > 0 && !Lists.page-tidal: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Download"; clicked => { Lists.mix("download"); } }
                 }
                 if Lists.page-tidal: HorizontalLayout {
                     spacing: 8px;
@@ -689,6 +997,14 @@ component ServicePage inherits ScrollView {
             padding-left: 24px;
             padding-right: 24px;
             alignment: start;
+            keys := RowKeys {
+                count: root.songs;
+                height: root.songs * 56px;
+                play(i) => { Lists.play("songs", i); }
+                more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * 56px; Lists.menu("songs", i); }
+                show(i) => { root.show(self.absolute-position.y + i * 56px, 56px); }
+            VerticalLayout {
+            alignment: start;
             for i in root.songs: TrackRow {
                 song: Lists.songs[i];
                 index: i;
@@ -698,6 +1014,9 @@ component ServicePage inherits ScrollView {
                 play => { Lists.play("songs", i); }
                 like => { Lists.like("songs", i); }
                 more => { Lists.menu("songs", i); }
+                if keys.lit == i: Lit { border-radius: parent.border-radius; }
+            }
+            }
             }
             if Lists.songs.length > 5: HorizontalLayout {
                 padding-top: 8px;
@@ -713,13 +1032,14 @@ component ServicePage inherits ScrollView {
             for s in Lists.page-shelves: VerticalLayout {
                 spacing: 14px;
                 Section { title: s.title; action: s.note; activated => { Nav.open("remote", s.key); } }
-                Shelf { tiles: s.tiles; }
+                Shelf { tiles: s.tiles; came(y, tall) => { root.show(y, tall); } }
             }
             if Lists.page-about != "": VerticalLayout {
                 spacing: 10px;
                 Section { title: "About"; }
                 Text { text: Lists.page-about; font-size: 14px; color: Theme.muted; wrap: word-wrap; width: min(760px, root.visible-width - 64px); }
             }
+            if About.shown: AboutArtist { wide: min(760px, root.visible-width - 64px); }
         }
     }
 }
@@ -739,16 +1059,25 @@ export component CollectionPage inherits Rectangle {
     in property <bool> gradient;
     // A playlist of the listener's own, which can be changed.
     property <bool> own: Nav.page == Page.collection && Lists.page-kind == "playlist";
-    property <length> art: root.height > 720px ? 232px : root.height > 560px ? 168px : 112px;
+    // Shown as one set: how fast each song is, and between two how they meet.
+    property <bool> mixed: Mixing.on && Mixing.offered;
+    // From one song to the next.
+    property <length> pitch: root.mixed ? 88px : 56px;
+    property <length> art: root.mixed ? 112px : root.height > 720px ? 232px : root.height > 560px ? 168px : 112px;
     changed art => { Nav.sized("head", self.art / 1px); }
     init => { Nav.sized("head", self.art / 1px); }
     // Plays belong to one artist's songs or one album's; elsewhere the album is said.
     property <bool> plays: self.width > 760px && (root.kind == "Album" || root.kind == "Artist");
     property <bool> covers: root.kind != "Album";
-    property <bool> albums: root.kind != "Album" && self.width > 700px;
+    property <bool> albums: !root.mixed && root.kind != "Album" && self.width > (root.why ? 820px : 700px);
+    // One that fills itself says beside each song why it is there.
+    property <bool> why: Nav.page == Page.collection && Lists.page-kind == "smart" && Fills.why-name != "" && (!root.mixed || self.width > 820px);
+    // An artist page whose body is the track table, not a service page of shelves: the About
+    // section sits under the songs, one scroll. A TIDAL artist with no shelves lands here too.
+    property <bool> artist-page: root.kind == "Artist" || root.kind == "TIDAL artist";
     property <bool> service: Nav.page == Page.collection && Lists.page-kind == "remote" && Lists.page-shelves.length > 0;
     // It is on its way, or did not come.
-    property <bool> bare: Nav.page == Page.collection && Lists.page-kind == "remote" && (Lists.page-loading || Lists.page-failed != "");
+    property <bool> bare: Nav.page == Page.collection && (Lists.page-kind == "remote" || Lists.page-kind == "smart") && (Lists.page-loading || Lists.page-failed != "");
     if root.bare && Lists.page-loading: Rectangle {
         Ghost { x: 32px; y: 40px; width: root.art; height: root.art; border-radius: 12px * Theme.corner; }
         Ghost { x: 60px + root.art; y: 40px + root.art - 96px; width: min(380px, root.width * 0.4); height: 44px; }
@@ -760,7 +1089,7 @@ export component CollectionPage inherits Rectangle {
         Empty {
             icon: Icons.toast-warning;
             title: Lists.offline ? "You are offline" : "That page did not open";
-            note: Lists.offline ? "It is on the web. Your own songs and what is already here still play." : Lists.page-failed;
+            note: Lists.offline ? "This page needs the internet. Your own songs and what is already here still play." : Lists.page-failed;
             action: Lists.offline ? "Go online" : "Try again";
             act => { Lists.mend(Lists.offline ? "online" : "again"); }
         }
@@ -773,21 +1102,23 @@ export component CollectionPage inherits Rectangle {
     }
     if !root.service && !root.bare: VerticalLayout {
         HorizontalLayout {
-            padding-top: 40px;
+            padding-top: root.mixed ? 22px : 40px;
             padding-left: 32px;
             padding-right: 32px;
-            padding-bottom: 24px;
-            spacing: 28px;
+            padding-bottom: root.mixed ? 10px : 24px;
+            spacing: root.mixed ? 22px : 28px;
             Rectangle {
-                width: root.art;
+                property <bool> fan: root.mixed && Mixing.has-fan;
+                width: self.fan ? 134px : root.art;
                 height: root.art;
-                if Theme.rich && root.kind != "Artist": Shadow { reach: 26px; lift: 12px; }
-                if root.gradient: Rectangle {
+                if self.fan: Image { width: 134px; height: 112px; image-fit: fill; source: Mixing.fan; accessible-label: root.title; }
+                if Theme.rich && !self.fan && root.kind != "Artist": Shadow { reach: 26px; lift: 12px; }
+                if !self.fan && root.gradient: Rectangle {
                     border-radius: 12px * Theme.corner;
                     background: Theme.accent;
                     Image { source: root.glyph; width: root.art * 0.34; height: self.width; colorize: Theme.on-accent; }
                 }
-                if !root.gradient: Cover {
+                if !self.fan && !root.gradient: Cover {
                     round: root.kind == "Artist";
                     border-radius: root.kind == "Artist" ? root.art / 2 : 12px * Theme.corner;
                     source: root.cover;
@@ -796,9 +1127,9 @@ export component CollectionPage inherits Rectangle {
                 }
             }
             VerticalLayout {
-                alignment: end;
-                spacing: 10px;
-                Text {
+                alignment: root.mixed ? center : end;
+                spacing: root.mixed ? 4px : 10px;
+                if !root.mixed: Text {
                     text: root.kind;
                     font-size: 13px;
                     font-weight: 600;
@@ -806,12 +1137,12 @@ export component CollectionPage inherits Rectangle {
                 }
                 Text {
                     text: root.title;
-                    font-size: clamp((root.width - root.art - 110px) / (max(1, root.title.character-count) * 0.58), 26px, root.art > 200px ? 72px : root.art > 120px ? 48px : 32px);
+                    font-size: clamp((root.width - root.art - 110px) / (max(1, root.title.character-count) * 0.58), 26px, root.mixed ? 36px : root.art > 200px ? 72px : root.art > 120px ? 48px : 32px);
                     font-weight: 700;
                     color: Theme.foreground;
                     overflow: elide;
                 }
-                if root.note != "": Text { text: root.note; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
+                if root.note != "" && !root.mixed: Text { text: root.note; font-size: 14px; color: Theme.muted; wrap: word-wrap; }
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
@@ -827,9 +1158,10 @@ export component CollectionPage inherits Rectangle {
                             mouse-cursor: pointer;
                             clicked => { Lists.by(); }
                         }
+                        Reach { radius: 4px * Theme.corner; used => { Lists.by(); } }
                     }
                     Text {
-                        text: root.subtitle;
+                        text: root.subtitle + (root.mixed && Mixing.note != "" ? " · " + Mixing.note : "");
                         font-size: 14px;
                         color: Theme.muted;
                         overflow: elide;
@@ -844,15 +1176,46 @@ export component CollectionPage inherits Rectangle {
             padding-right: 32px;
             spacing: 18px;
             IconButton {
-                icon: Icons.play;
-                size: 56px;
-                glyph: 24px;
+                // In a set it is the way to stop it as well.
+                property <bool> on: root.mixed && Mixing.plays && Player.playing;
+                y: (parent.height - self.height) / 2;
+                icon: self.on ? Icons.pause : Icons.play;
+                size: root.mixed ? 48px : 56px;
+                glyph: root.mixed ? 22px : 24px;
                 filled: true;
                 enabled: Lists.songs.length > 0;
-                label: "Play " + root.title;
-                clicked => { Lists.play-all(false); }
+                label: self.on ? "Pause" : "Play " + root.title;
+                clicked => { if (root.mixed && Mixing.plays) { Player.toggle(); } else { Lists.play-all(false); } }
             }
-            IconButton {
+            if Mixing.offered && Lists.chosen <= 1 && (root.mixed || root.width > 820px): Button {
+                y: (parent.height - self.height) / 2;
+                primary: root.mixed;
+                has-icon: true;
+                icon: Icons.mix;
+                text: "Mixed";
+                accessible-checkable: true;
+                accessible-checked: root.mixed;
+                clicked => { Mixing.turn(); }
+            }
+            if root.mixed && Lists.chosen <= 1: Button {
+                y: (parent.height - self.height) / 2;
+                has-icon: true;
+                icon: Icons.mix-order;
+                text: "Order for mixing";
+                clicked => { Mixing.order(); }
+            }
+            if root.mixed && Lists.chosen <= 1: IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.decks;
+                size: 40px;
+                glyph: 22px;
+                tint: Theme.muted;
+                enabled: Lists.songs.length > 0;
+                label: "On two decks";
+                keys: "D";
+                clicked => { Decks.both("songs", -1); }
+            }
+            if !root.mixed: IconButton {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.shuffle;
                 size: 40px;
@@ -874,6 +1237,15 @@ export component CollectionPage inherits Rectangle {
                     Menu.y = self.absolute-position.y + 44px;
                     Menu.tile(Lists.page-kind, Lists.page-key);
                 }
+            }
+            if Mixing.offered && !root.mixed && Lists.chosen <= 1 && root.width <= 820px: IconButton {
+                y: (parent.height - self.height) / 2;
+                icon: Icons.mix;
+                size: 40px;
+                glyph: 22px;
+                tint: Theme.muted;
+                label: "Mix the songs into each other";
+                clicked => { Mixing.turn(); }
             }
             if (Lists.page-kind == "mix" || Lists.page-kind == "remote") && !Lists.page-tidal && Nav.page == Page.collection && Lists.songs.length > 0 && Lists.chosen <= 1: HorizontalLayout {
                 spacing: 8px;
@@ -918,7 +1290,7 @@ export component CollectionPage inherits Rectangle {
                 }
             }
             Rectangle { horizontal-stretch: 1; }
-            if root.own && Lists.chosen <= 1: Field {
+            if root.own && Lists.chosen <= 1 && (!root.mixed || root.width > 940px): Field {
                 y: (parent.height - self.height) / 2;
                 width: root.width > 900px ? 300px : 220px;
                 height: 40px;
@@ -926,11 +1298,11 @@ export component CollectionPage inherits Rectangle {
                 text <=> Lists.find;
                 edited(t) => { Lists.find-in(t); }
             }
-            if root.quality != "": Rectangle {
+            if root.quality != "" && !root.mixed && (root.width > 700px || (Lists.page-kind != "artist" && !root.own)) && (Lists.chosen <= 1 || root.width > 900px): Rectangle {
                 y: (parent.height - self.height) / 2;
                 width: q.preferred-width + 16px;
                 height: 22px;
-                border-radius: 4px;
+                border-radius: Theme.r-xs;
                 background: Theme.accent-container;
                 q := Text {
                     text: root.quality;
@@ -940,8 +1312,14 @@ export component CollectionPage inherits Rectangle {
                 }
             }
         }
-        // The table's head: #, Title, Plays and the clock.
-        HorizontalLayout {
+        if root.mixed && root.height > 600px: HorizontalLayout {
+            padding-left: 28px;
+            padding-right: 28px;
+            padding-bottom: 8px;
+            EnergyLine { }
+        }
+        // The table's head: #, Title, Plays and the clock. A set does without.
+        if !root.mixed: HorizontalLayout {
             padding-left: 24px;
             padding-right: 24px;
             Rectangle {
@@ -952,8 +1330,9 @@ export component CollectionPage inherits Rectangle {
                     spacing: 16px;
                     Text { width: 28px; text: "#"; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
                     if root.covers: Rectangle { width: 44px; }
-                    Text { text: "Title"; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 3; preferred-width: 0px; }
-                    if root.albums: Text { text: "Album"; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 2; preferred-width: 0px; }
+                    Text { text: "Title"; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 3; min-width: 0px; preferred-width: 0px; }
+                    if root.albums: Text { text: "Album"; font-size: 13px; color: Theme.muted; vertical-alignment: center; horizontal-stretch: 2; min-width: 0px; preferred-width: 0px; }
+                    if root.why: Text { width: 120px; text: Fills.why-name; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
                     if root.plays: Text { width: 140px; text: "Plays"; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
                     Rectangle { width: 32px; }
                     Rectangle {
@@ -973,11 +1352,35 @@ export component CollectionPage inherits Rectangle {
             padding-left: 24px;
             padding-right: 24px;
             vertical-stretch: 1;
-            if root.own: ListView {
+            if root.own: mine := RowKeys {
+                count: Lists.songs.length;
+                chooses: true;
+                choose(i, one, range) => { Lists.choose("songs", i, one, range); }
+                play(i) => { Lists.play("songs", i); }
+                more(i) => { Menu.y = self.absolute-position.y + own-view.content-y + i * root.pitch + 28px; Lists.menu("songs", i); }
+                show(i) => {
+                    if (i * root.pitch < -own-view.content-y) { own-view.content-y = -i * root.pitch; }
+                    else if (i * root.pitch + 56px > own-view.visible-height - own-view.content-y) { own-view.content-y = own-view.visible-height - i * root.pitch - 56px; }
+                }
+            own-view := ListView {
+                // Where it was left, when it is come back to (`Scrolled`).
+                property <int> turned: Scrolled.turns;
+                property <int> settled: Scrolled.settles;
+                init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+                changed turned => { self.content-y = Scrolled.to; }
+                changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+                changed content-y => { Scrolled.now = self.content-y; }
+                width: parent.width;
+                height: parent.height;
                 for i in Lists.songs.length + 1 + Lists.ideas.length: Rectangle {
                     property <int> at: i - Lists.songs.length;
-                    height: self.at == 0 ? 88px : 56px;
+                    height: self.at == 0 ? 88px : self.at < -1 ? root.pitch : 56px;
                     if self.at < 0: TrackRow {
+                        y: 0;
+                        pitch: root.pitch;
+                        mixed: root.mixed;
+                        units: root.width > 700px;
+                        mix: Mixing.rows[i];
                         song: Lists.songs[i];
                         index: i;
                         wide: root.plays;
@@ -988,7 +1391,9 @@ export component CollectionPage inherits Rectangle {
                         play => { Lists.play("songs", i); }
                         like => { Lists.like("songs", i); }
                         more => { Lists.menu("songs", i); }
+                        if mine.lit == i: Lit { border-radius: parent.border-radius; }
                     }
+                    if self.at < -1 && root.mixed: JoinLine { y: 56px; inset: 62px; mix: Mixing.rows[i]; open => { Mixing.meet(i); } }
                     if self.at == 0: HorizontalLayout {
                         padding-left: 18px;
                         padding-right: 18px;
@@ -1001,7 +1406,7 @@ export component CollectionPage inherits Rectangle {
                             alignment: center;
                             spacing: 2px;
                             Text { text: Lists.ideas-title; font-size: 20px; font-weight: 700; color: Theme.foreground; overflow: elide; }
-                            if Lists.ideas-busy || Lists.ideas-note != "": Text { text: Lists.ideas-busy ? "Looking" : Lists.ideas-note; font-size: 13px; color: Theme.muted; overflow: elide; }
+                            if Lists.ideas-busy || Lists.ideas-note != "": Text { text: Lists.ideas-busy ? "Looking for songs…" : Lists.ideas-note; font-size: 13px; color: Theme.muted; overflow: elide; }
                         }
                         if Lists.find == "": Button { y: (parent.height - self.height) / 2; height: 36px; text: "Refresh"; enabled: !Lists.ideas-busy; clicked => { Lists.more-ideas(); } }
                     }
@@ -1013,20 +1418,97 @@ export component CollectionPage inherits Rectangle {
                     }
                 }
             }
-            if !root.own && Lists.songs.length > 0: ListView {
-                for song[i] in Lists.songs: TrackRow {
-                    song: song;
-                    index: i;
-                    wide: root.plays;
-                    list: root.list;
-                    covers: root.covers;
-                    albums: root.albums;
-                    play => { Lists.play(root.list, i); }
-                    like => { Lists.like(root.list, i); }
-                    more => { Lists.menu(root.list, i); }
+            }
+            if !root.own && !root.artist-page && Lists.songs.length > 0: all := RowKeys {
+                count: Lists.songs.length;
+                chooses: root.list == "songs";
+                choose(i, one, range) => { Lists.choose(root.list, i, one, range); }
+                play(i) => { Lists.play(root.list, i); }
+                more(i) => { Menu.y = self.absolute-position.y + all-view.content-y + i * root.pitch + 28px; Lists.menu(root.list, i); }
+                show(i) => {
+                    if (i * root.pitch < -all-view.content-y) { all-view.content-y = -i * root.pitch; }
+                    else if (i * root.pitch + 56px > all-view.visible-height - all-view.content-y) { all-view.content-y = all-view.visible-height - i * root.pitch - 56px; }
+                }
+            all-view := ListView {
+                // Where it was left, when it is come back to (`Scrolled`).
+                property <int> turned: Scrolled.turns;
+                property <int> settled: Scrolled.settles;
+                init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+                changed turned => { self.content-y = Scrolled.to; }
+                changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+                changed content-y => { Scrolled.now = self.content-y; }
+                width: parent.width;
+                height: parent.height;
+                for song[i] in Lists.songs: Rectangle {
+                    height: i < Lists.songs.length - 1 ? root.pitch : 56px;
+                    TrackRow {
+                        y: 0;
+                        song: song;
+                        index: i;
+                        pitch: root.pitch;
+                        mixed: root.mixed;
+                        units: root.width > 700px;
+                        mix: Mixing.rows[i];
+                        wide: root.plays;
+                        why: root.why;
+                        reason: root.why ? Fills.whys[i] : "";
+                        list: root.list;
+                        covers: root.covers;
+                        albums: root.albums;
+                        play => { Lists.play(root.list, i); }
+                        like => { Lists.like(root.list, i); }
+                        more => { Lists.menu(root.list, i); }
+                        if all.lit == i: Lit { border-radius: parent.border-radius; }
+                    }
+                    if root.mixed && i < Lists.songs.length - 1: JoinLine { y: 56px; inset: 62px; mix: Mixing.rows[i]; open => { Mixing.meet(i); } }
                 }
             }
-            if !root.own && Lists.songs.length == 0: Empty {
+            }
+            // An artist of the library: their songs and, under them, the About section. One
+            // scroll so the section sits below the songs rather than beside a filled table.
+            if !root.own && root.artist-page: about-view := ScrollView {
+                // Where it was left, when it is come back to (`Scrolled`).
+                property <int> turned: Scrolled.turns;
+                property <int> settled: Scrolled.settles;
+                init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+                changed turned => { self.content-y = Scrolled.to; }
+                changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+                changed content-y => { Scrolled.now = self.content-y; }
+                VerticalLayout {
+                    width: root.width - 48px;
+                    padding-bottom: 36px;
+                    alignment: start;
+                    spacing: 0px;
+                    theirs := RowKeys {
+                        count: Lists.songs.length;
+                        height: self.count * 56px;
+                        play(i) => { Lists.play(root.list, i); }
+                        more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * 56px; Lists.menu(root.list, i); }
+                        show(i) => {
+                            if (i * 56px < -about-view.content-y) { about-view.content-y = -i * 56px; }
+                            else if ((i + 1) * 56px > about-view.visible-height - about-view.content-y) { about-view.content-y = about-view.visible-height - (i + 1) * 56px; }
+                        }
+                    VerticalLayout {
+                    alignment: start;
+                    for song[i] in Lists.songs: TrackRow {
+                        song: song;
+                        index: i;
+                        wide: root.plays;
+                        list: root.list;
+                        covers: root.covers;
+                        albums: root.albums;
+                        play => { Lists.play(root.list, i); }
+                        like => { Lists.like(root.list, i); }
+                        more => { Lists.menu(root.list, i); }
+                        if theirs.lit == i: Lit { border-radius: parent.border-radius; }
+                    }
+                    }
+                    }
+                    if About.shown: Rectangle { height: 28px; }
+                    if About.shown: AboutArtist { wide: root.width - 112px; }
+                }
+            }
+            if !root.own && !root.artist-page && Lists.songs.length == 0: Empty {
                 icon: root.glyph;
                 title: Nav.page == Page.liked ? "Songs you like are kept here" : Nav.page == Page.recent ? "Nothing played yet" : "Nothing here yet";
                 note: Nav.page == Page.liked ? "Press the heart on any song." : Nav.page == Page.recent ? "What you listen to is listed here, the last song first." : "Songs show up here as you play and add them.";
@@ -1065,7 +1547,8 @@ component StatsRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: song.title + ", " + song.artist + ", " + song.count;
     accessible-action-default => { play(); }
-    background: song.playing ? Theme.accent-container : ta.has-hover ? Theme.hover : transparent;
+    background: song.playing ? Theme.accent.transparentize(0.86) : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    animate background { duration: Theme.t-hover; }
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.play(); }
@@ -1091,7 +1574,7 @@ component StatsRow inherits Rectangle {
             spacing: 2px;
             horizontal-stretch: 1;
             min-width: 0px;
-            Text { text: root.song.title; font-size: 15px; font-weight: 500; color: root.song.playing ? Theme.lit : Theme.foreground; overflow: elide; }
+            Text { text: root.song.title; font-size: 15px; font-weight: 500; color: root.song.playing ? Theme.lit-raised : Theme.foreground; overflow: elide; }
             Text { text: root.song.artist; font-size: 13px; color: Theme.muted; overflow: elide; }
         }
         VerticalLayout {
@@ -1110,9 +1593,20 @@ component StatsRow inherits Rectangle {
 }
 
 export component StatsPage inherits ScrollView {
+    // Where it was left, when it is come back to (`Scrolled`).
+    property <int> turned: Scrolled.turns;
+    property <int> settled: Scrolled.settles;
+    init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+    changed turned => { self.content-y = Scrolled.to; }
+    changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+    changed content-y => { Scrolled.now = self.content-y; }
     property <length> pad: 28px;
     property <length> room: self.visible-width - 2 * self.pad;
     property <int> across: max(1, floor(self.room / 156px));
+    function show(y: length, tall: length) {
+        if (y < root.absolute-position.y + 12px) { root.content-y = min(0px, root.content-y + root.absolute-position.y + 60px - y); }
+        else if (y + tall > root.absolute-position.y + root.visible-height) { root.content-y -= y + tall + 12px - root.absolute-position.y - root.visible-height; }
+    }
     VerticalLayout {
         width: root.visible-width;
         padding: root.pad;
@@ -1125,7 +1619,7 @@ export component StatsPage inherits ScrollView {
                 horizontal-stretch: 1;
                 spacing: 4px;
                 Text { text: "Your listening"; font-size: 13px; font-weight: 600; color: Theme.muted; }
-                Text { text: "Stats"; font-size: 36px; font-weight: 800; color: Theme.foreground; }
+                Text { text: "Stats"; font-size: Type.display; font-weight: 800; color: Theme.foreground; }
             }
             for r[i] in ["4 weeks", "6 months", "All time"]: VerticalLayout {
                 alignment: end;
@@ -1157,20 +1651,41 @@ export component StatsPage inherits ScrollView {
                 tile: t;
                 open => { Nav.open("artist", t.key); }
                 play => { Nav.open("play-artist", t.key); }
+                if tops.lit == i: Lit { border-radius: parent.border-radius; }
+            }
+            tops := CardKeys {
+                count: Stats.top.length;
+                across: root.across;
+                show(i) => { root.show(self.absolute-position.y + floor(i / root.across) * 204px, 204px); }
+                open(i) => { Nav.open("artist", Stats.top[i].key); }
+                more(i) => {
+                    Menu.x = self.absolute-position.x + mod(i, root.across) * (root.room / root.across) + 40px;
+                    Menu.y = self.absolute-position.y + floor(i / root.across) * 204px + 60px;
+                    Menu.tile("artist", Stats.top[i].key);
+                }
             }
         }
         if Lists.songs.length > 0: HorizontalLayout {
             Text { text: "Top songs"; font-size: 22px; font-weight: 700; color: Theme.foreground; vertical-alignment: center; horizontal-stretch: 1; }
             Button { height: 36px; ghost: true; has-icon: true; icon: Icons.play-solid; text: "Play them"; clicked => { Lists.play-all(false); } }
         }
+        most := RowKeys {
+            count: Lists.songs.length;
+            height: max(0, self.count) * 62px;
+            play(i) => { Lists.play("songs", i); }
+            more(i) => { Menu.y = self.absolute-position.y + i * 62px + 30px; Lists.menu("songs", i); }
+            show(i) => { root.show(self.absolute-position.y + i * 62px, 60px); }
         VerticalLayout {
+            alignment: start;
             spacing: 2px;
             for song[i] in Lists.songs: StatsRow {
                 song: song;
                 index: i;
                 play => { Lists.play("songs", i); }
                 more => { Lists.menu("songs", i); }
+                if most.lit == i: Lit { border-radius: parent.border-radius; }
             }
+        }
         }
     }
 }
@@ -1208,8 +1723,9 @@ export component QueuePage inherits Rectangle {
             if Lists.chosen == 0: Button { y: (parent.height - self.height) / 2; text: "Save as a playlist"; enabled: Player.has-track; clicked => { Lists.queue("save"); } }
             if Lists.chosen == 0 && Lists.up-next.length > 0: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Clear"; clicked => { Lists.queue("clear"); } }
         }
-        HorizontalLayout {
+        if Player.has-track: HorizontalLayout {
             padding-left: root.pad;
+            padding-top: 8px;
             Text {
                 text: "Now playing";
                 font-size: Type.title;
@@ -1217,7 +1733,7 @@ export component QueuePage inherits Rectangle {
                 color: Theme.foreground;
             }
         }
-        HorizontalLayout {
+        if Player.has-track: HorizontalLayout {
             padding-left: root.pad - 12px;
             padding-right: root.pad - 12px;
             SongRow {
@@ -1234,21 +1750,48 @@ export component QueuePage inherits Rectangle {
                 like => { Player.like-current(); }
             }
         }
-        HorizontalLayout {
+        if Lists.up-next.length == 0: Empty {
+            vertical-stretch: 1;
+            icon: Icons.queue;
+            title: Player.has-track ? "Nothing queued after this song" : "Nothing is playing";
+            note: "Add songs from any menu, or press play on a list and it lines up here.";
+            action: "Find songs";
+            act => { Lists.mend("search"); }
+        }
+        if Lists.up-next.length > 0: HorizontalLayout {
             padding-left: root.pad;
             padding-top: 10px;
             Text {
-                text: Lists.up-next.length > 0 ? "Next up" : "Nothing queued after this song";
+                text: "Next up";
                 font-size: Type.title;
                 font-weight: 700;
                 color: Theme.foreground;
             }
         }
-        HorizontalLayout {
+        if Lists.up-next.length > 0: HorizontalLayout {
             padding-left: root.pad - 12px;
             padding-right: root.pad - 12px;
             vertical-stretch: 1;
-            ListView {
+            next := RowKeys {
+                count: Lists.up-next.length;
+                chooses: true;
+                choose(i, one, range) => { Lists.choose("up-next", i, one, range); }
+                play(i) => { Lists.play("up-next", i); }
+                more(i) => { Menu.y = self.absolute-position.y + next-view.content-y + (i + 0.5) * 56px; Lists.menu("up-next", i); }
+                show(i) => {
+                    if (i * 56px < -next-view.content-y) { next-view.content-y = -i * 56px; }
+                    else if ((i + 1) * 56px > next-view.visible-height - next-view.content-y) { next-view.content-y = next-view.visible-height - (i + 1) * 56px; }
+                }
+            next-view := ListView {
+                // Where it was left, when it is come back to (`Scrolled`).
+                property <int> turned: Scrolled.turns;
+                property <int> settled: Scrolled.settles;
+                init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+                changed turned => { self.content-y = Scrolled.to; }
+                changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+                changed content-y => { Scrolled.now = self.content-y; }
+                width: parent.width;
+                height: parent.height;
                 for song[i] in Lists.up-next: TrackRow {
                     song: song;
                     index: i;
@@ -1260,7 +1803,9 @@ export component QueuePage inherits Rectangle {
                     play => { Lists.play("up-next", i); }
                     like => { Lists.like("up-next", i); }
                     more => { Lists.menu("up-next", i); }
+                    if next.lit == i: Lit { border-radius: parent.border-radius; }
                 }
+            }
             }
         }
     }
@@ -1281,7 +1826,7 @@ component LyricsButton inherits Rectangle {
     width: root.size;
     height: root.size;
     border-radius: self.height / 2;
-    background: root.round ? Player.ink.with-alpha(ta.has-hover ? 0.2 : 0.1) : ta.has-hover ? Player.ink.with-alpha(0.1) : transparent;
+    background: Player.ink.with-alpha((root.round ? 0.1 : 0) + (ta.pressed ? 0.18 : ta.has-hover ? 0.1 : 0));
     animate background { duration: Theme.t-hover; }
     accessible-role: button;
     accessible-label: root.label;
@@ -1304,6 +1849,7 @@ component LyricsButton inherits Rectangle {
         font-weight: 700;
         color: Player.ink;
     }
+    Reach { radius: root.height / 2; away: 0px; used => { root.clicked(); } }
 }
 
 // One setting of the full page's words: its name and value over its control.
@@ -1324,7 +1870,7 @@ component WordsPick inherits Rectangle {
     in property <string> value;
     in property <string> key;
     height: 36px;
-    border-radius: 12px;
+    border-radius: 12px * Theme.corner;
     background: Theme.raised;
     HorizontalLayout {
         padding: 3px;
@@ -1333,17 +1879,20 @@ component WordsPick inherits Rectangle {
             property <bool> on: o == root.value;
             horizontal-stretch: 1;
             preferred-width: 0px;
-            border-radius: 8px;
-            background: on ? Theme.accent-container : transparent;
-            accessible-role: button;
+            border-radius: 9px * Theme.corner;
+            background: on ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.t-hover; }
+            accessible-role: radio-button;
             accessible-label: o;
             accessible-checked: on;
+            accessible-action-default => { Player.words-set(root.key, o); }
             ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Player.words-set(root.key, o); }
             }
             if root.icons.length > i: Image { source: root.icons[i]; width: 18px; height: 18px; colorize: on ? Theme.on-accent-container : ta.has-hover ? Theme.foreground : Theme.muted; }
             if root.icons.length <= i: Text { text: o; font-size: 12px; font-weight: on ? 600 : 500; color: on ? Theme.on-accent-container : ta.has-hover ? Theme.foreground : Theme.muted; }
+            Reach { radius: parent.border-radius; away: 0px; used => { Player.words-set(root.key, o); } }
         }
     }
 }
@@ -1354,9 +1903,15 @@ component WordsSlide inherits Rectangle {
     in property <float> high;
     in property <float> value;
     height: 18px;
+    function nudge(n: float) { Player.words-set(root.key, clamp(root.value + n * (root.high - root.low) * 0.04, root.low, root.high)); }
     Bar {
+        accessible-label: root.key;
+        accessible-value: round(root.value);
+        accessible-action-increment => { root.nudge(1); }
+        accessible-action-decrement => { root.nudge(-1); }
+        Turn { radius: 8px; by(n) => { root.nudge(n); } end(top) => { root.nudge(top ? 30 : -30); } }
         always-knob: true;
-        fill: Theme.accent;
+        fill: Theme.lit;
         value: (root.value - root.low) / (root.high - root.low);
         moved(v) => { Player.words-set(root.key, root.low + v * (root.high - root.low)); }
         released(v) => { Player.words-set(root.key, root.low + v * (root.high - root.low)); }
@@ -1365,12 +1920,22 @@ component WordsSlide inherits Rectangle {
 
 // How the words are set, hung under the top edge as in the full app.
 component WordsCard inherits Rectangle {
+    in property <length> most: 10000px;
     width: 300px;
-    height: rows.preferred-height;
+    height: min(root.most, rows.preferred-height);
     border-radius: 24px * Theme.corner;
     background: Theme.panel;
+    // The page behind can be the same white: an edge, and a shadow where there are any.
+    border-width: 1px;
+    border-color: Theme.border.transparentize(0.4);
+    if Theme.rich: Shadow { reach: 28px; lift: 12px; }
+    if Theme.rich: Rectangle { border-radius: root.border-radius; border-width: 1px; border-color: Theme.border.transparentize(0.4); background: Theme.panel; }
     TouchArea { }
+    view := Flickable {
+        content-height: rows.preferred-height;
+        content-width: self.width;
     rows := VerticalLayout {
+        width: view.width;
         padding: 16px;
         spacing: 14px;
         WordsRow { label: "Alignment"; WordsPick { key: "align"; options: ["Left", "Center", "Right"]; icons: [Icons.align-left, Icons.align-center, Icons.align-right]; value: Player.words-align; } }
@@ -1390,17 +1955,24 @@ component WordsCard inherits Rectangle {
                     horizontal-stretch: 1;
                     preferred-width: 0px;
                     height: 34px;
-                    border-radius: 12px;
-                    background: dt.has-hover ? Theme.highest : Theme.raised;
+                    border-radius: 12px * Theme.corner;
+                    background: dt.pressed ? Theme.highest.mix(Theme.foreground, 92%) : dt.has-hover ? Theme.highest : Theme.raised;
+                    animate background { duration: Theme.t-hover; }
+                    accessible-role: button;
+                    accessible-label: d.label;
+                    accessible-action-default => { Player.lyrics-offset(d.step); }
                     dt := TouchArea {
                         mouse-cursor: pointer;
                         clicked => { Player.lyrics-offset(d.step); }
                     }
                     Text { text: d.label; font-size: 12px; font-weight: 500; color: Theme.foreground; }
+                    Reach { radius: parent.border-radius; away: 0px; used => { Player.lyrics-offset(d.step); } }
                 }
             }
         }
     }
+    }
+    More { x: 1px; y: parent.height - self.height - 1px; width: parent.width - 2px; shown: view.content-y > view.height - view.content-height + 4px; ground: Theme.panel; border-radius: root.border-radius; }
 }
 
 // The lyrics over the whole screen, as in the full app: the cover and the controls at
@@ -1492,7 +2064,12 @@ export component LyricsPage inherits Rectangle {
                         y: (parent.height - self.height) / 2;
                         horizontal-stretch: 1;
                         value: Player.progress;
-                        fill: Theme.accent;
+                        fill: Theme.lit;
+                        accessible-label: "Place in the song";
+                        accessible-value: Player.elapsed;
+                        accessible-action-increment => { Player.nudge(5); }
+                        accessible-action-decrement => { Player.nudge(-5); }
+                        Turn { radius: 8px; by(n) => { Player.nudge(n * 5); } end(top) => { if (!top) { Player.seek(0); } } }
                         released(v) => { Player.seek(v); }
                     }
                     Text { text: Player.total; font-size: 15px; color: Player.ink.with-alpha(0.7); vertical-alignment: center; }
@@ -1513,7 +2090,11 @@ export component LyricsPage inherits Rectangle {
                     width: root.broad * 0.6 - 40px;
                     always-knob: true;
                     value: Player.volume;
-                    fill: Theme.accent;
+                    fill: Theme.lit;
+                    accessible-label: "Volume";
+                    accessible-action-increment => { Player.set-volume(min(1, Player.volume + 0.05)); }
+                    accessible-action-decrement => { Player.set-volume(max(0, Player.volume - 0.05)); }
+                    Turn { radius: 8px; by(n) => { Player.set-volume(clamp(Player.volume + n * 0.05, 0, 1)); } end(top) => { Player.set-volume(top ? 1 : 0); } }
                     moved(v) => { Player.set-volume(v); }
                     released(v) => { Player.set-volume(v); }
                 }
@@ -1521,9 +2102,11 @@ export component LyricsPage inherits Rectangle {
         }
         Rectangle {
             horizontal-stretch: 1;
+            // The words end below the buttons that stand in the corner over them.
             if Player.lines.length > 0 && Player.timed: LyricLines {
+                y: 24px;
                 width: parent.width;
-                height: parent.height;
+                height: parent.height - 24px;
                 most: 900px;
                 size: root.size;
                 weight: Player.words-weight;
@@ -1537,8 +2120,9 @@ export component LyricsPage inherits Rectangle {
                 fade-foot: Player.tint-deep;
             }
             if Player.lines.length > 0 && !Player.timed: PlainLyrics {
+                y: 24px;
                 width: parent.width;
-                height: parent.height;
+                height: parent.height - 24px;
                 size: root.size * 0.7;
                 align: Player.words-align;
                 ink: Player.ink;
@@ -1554,7 +2138,7 @@ export component LyricsPage inherits Rectangle {
         }
     }
     if root.customise: TouchArea { clicked => { root.customise = false; } }
-    if root.customise: WordsCard { x: (root.width - self.width) / 2; y: 64px; }
+    if root.customise: WordsCard { x: (root.width - self.width) / 2; y: 64px; most: root.height - 80px; }
     // Translate, the setting of the words, and the way out, 52 pixels apart, beside the
     // window's own buttons.
     if Player.lines.length > 0: LyricsButton { x: root.width - 150px - 44px - 104px; y: 10px; icon: Icons.translate; round: true; on: Player.translated; label: "Translate the lyrics"; clicked => { Player.translate(); } }

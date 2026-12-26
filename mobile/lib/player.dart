@@ -1,11 +1,13 @@
 import 'dart:async';
 import 'dart:math' as math;
 
-import 'package:flutter/scheduler.dart';
+import 'package:flutter/foundation.dart';
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'dj_mix.dart';
 import 'lyrics.dart';
 import 'pages.dart';
 import 'parts.dart';
@@ -64,14 +66,24 @@ class Now extends ChangeNotifier {
     if (id == t.id && n < 40) _again = Timer(Duration(seconds: n < 6 ? 2 : 6), () => _outline(t, n + 1));
   }
 
+  void wordsAgain() {
+    final t = App.it.playing.track;
+    if (t == null || t.id != id) return;
+    words = Words.waiting;
+    notifyListeners();
+    _words(t);
+  }
+
   Future<void> _words(Track t) async {
     try {
       final got = Words.of(await App.it.ask('lyrics', {'track': t}) as Map);
       if (id != t.id) return;
       words = got;
-    } catch (_) {
+    } catch (e) {
       if (id != t.id) return;
-      words = Words.nothing;
+      // The core says both in words: that nobody has them, and that nobody could be reached.
+      final none = '$e'.startsWith('No lyrics were found') || '$e'.contains('LRC file') || '$e' == 'Canceled';
+      words = none ? Words.nothing : Words(const [], state: 'none', why: '$e');
     }
     notifyListeners();
     if (App.it.phone['translated'] == true) await translate();
@@ -103,49 +115,62 @@ class Now extends ChangeNotifier {
 }
 
 /// Redraws while a song plays, no more often than is seen.
-class Moving extends StatefulWidget {
-  const Moving(this.builder, {super.key, this.fps = 20});
-  final Widget Function(BuildContext) builder;
+class Moving extends StatelessWidget {
+  Moving(Widget Function(BuildContext) builder, {super.key, this.fps = 20}) : builder = ((_, tick) => ListenableBuilder(listenable: tick, builder: (context, _) => builder(context)));
+
+  /// For what can draw itself again when it is told to, without being built again.
+  const Moving.drawn(this.builder, {super.key, this.fps = 20});
+  final Widget Function(BuildContext, ValueListenable<int> tick) builder;
   final int fps;
   @override
-  State<Moving> createState() => _MovingState();
+  Widget build(BuildContext context) => ListenableBuilder(
+        listenable: App.it.playing.turned,
+        builder: (context, _) => Pace(on: App.it.playing.playing, fps: context.tone.moves ? fps : 3, builder: builder),
+      );
 }
 
-class _MovingState extends State<Moving> with SingleTickerProviderStateMixin {
-  late final Ticker ticker = createTicker((now) {
-    if ((now - last).inMilliseconds < 1000 / (context.tone.moves ? widget.fps : 3)) return;
-    last = now;
-    setState(() {});
-  });
-  Duration last = Duration.zero;
+/// Where the song is, in minutes and seconds. It is built again when the second changes, in a
+/// place as wide as its longest time, so nothing round it has to move or be laid out again.
+class Clock extends StatefulWidget {
+  const Clock(this.tick, {super.key});
+  final Listenable tick;
+  @override
+  State<Clock> createState() => _ClockState();
+}
+
+class _ClockState extends State<Clock> {
+  String get now => clock(App.it.playing.position);
+  late String shown = now;
+  void check() => now == shown ? null : setState(() => shown = now);
   @override
   void initState() {
     super.initState();
-    App.it.playing.addListener(check);
-    WidgetsBinding.instance.addPostFrameCallback((_) => check());
+    widget.tick.addListener(check);
   }
 
-  void check() {
-    if (!mounted) return;
-    final on = App.it.playing.playing;
-    if (on && !ticker.isActive) {
-      last = Duration.zero;
-      ticker.start();
-    } else if (!on && ticker.isActive) {
-      ticker.stop();
-    }
-    setState(() {});
+  @override
+  void didUpdateWidget(Clock old) {
+    super.didUpdateWidget(old);
+    shown = now;
+    if (old.tick == widget.tick) return;
+    old.tick.removeListener(check);
+    widget.tick.addListener(check);
   }
 
   @override
   void dispose() {
-    App.it.playing.removeListener(check);
-    ticker.dispose();
+    widget.tick.removeListener(check);
     super.dispose();
   }
 
   @override
-  Widget build(BuildContext context) => RepaintBoundary(child: widget.builder(context));
+  Widget build(BuildContext context) {
+    final t = context.tone, style = t.t2.merge(t.digits), whole = clock(App.it.playing.duration);
+    return Stack(children: [
+      ExcludeSemantics(child: Opacity(opacity: 0, child: Text((whole.length < shown.length ? shown : whole).replaceAll(RegExp(r'\d'), '0'), maxLines: 1, style: style))),
+      Positioned.fill(child: Text(shown, maxLines: 1, softWrap: false, overflow: TextOverflow.visible, style: style)),
+    ]);
+  }
 }
 
 void openPlayer(BuildContext context, {bool words = false}) => Navigator.of(context, rootNavigator: true).push(PlayerRoute(words: words));
@@ -212,14 +237,14 @@ class _PlayerState extends State<PlayerScreen> {
   @override
   void initState() {
     super.initState();
-    p.addListener(follow);
+    p.turned.addListener(follow);
     Now.it.addListener(redraw);
     follow();
   }
 
   @override
   void dispose() {
-    p.removeListener(follow);
+    p.turned.removeListener(follow);
     Now.it.removeListener(redraw);
     covers.dispose();
     super.dispose();
@@ -301,12 +326,12 @@ class _PlayerState extends State<PlayerScreen> {
 
   Widget _tide() => ListenableBuilder(
         listenable: Now.it,
-        builder: (context, _) => Moving((context) {
+        builder: (context, _) => Moving.drawn((context, tick) {
           final t = context.tone;
           return Column(mainAxisSize: MainAxisSize.min, spacing: 6, children: [
-            Tide(levels: Now.it.outline, share: () => p.share, height: 54, live: p.playing && !p.loading, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), label: (v) => clock(v * p.duration)),
+            Tide(levels: Now.it.outline, share: () => p.share, tick: tick, height: 54, live: p.playing && !p.loading, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), label: (v) => clock(v * p.duration)),
             Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 8, children: [
-              Text(clock(p.position), style: t.t2.merge(t.digits)),
+              Clock(tick),
               // Said in full: half a sentence helps nobody.
               Expanded(child: Text(p.status.isNotEmpty && !p.playing ? p.status : '', textAlign: TextAlign.center, maxLines: 4, overflow: TextOverflow.ellipsis, style: t.t2)),
               Text(clock(p.duration), style: t.t2.merge(t.digits)),
@@ -363,16 +388,17 @@ class _PlayerState extends State<PlayerScreen> {
 
   Widget _title(Tone t, Track s) => Row(children: [
         Expanded(
-          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.big(27).copyWith(height: 1.2)),
-            Press(
-              onTap: s.artist.isEmpty ? null : () => App.it.open(Place.artist(s.artist.split(', ').first)),
-              small: .98,
-              child: Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.body.copyWith(fontSize: 16, color: t.muted)),
-            ),
-          ]),
+          // The artist's line alone is too low for a finger: the name of the song above it leads there too.
+          child: Press(
+            onTap: s.artist.isEmpty ? null : () => App.it.open(Place.artist(s.artist.split(', ').first)),
+            small: .985,
+            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+              Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.big(27).copyWith(height: 1.2)),
+              Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.body.copyWith(fontSize: 16, color: t.muted)),
+            ]),
+          ),
         ),
-        if (!s.local) Tap('download', 'Download', () => saveSheet(context, s), size: 23),
+        if (s.savable) Tap('download', 'Download', () => saveSheet(context, s), size: 23),
         Heart(s, size: 25),
       ]);
 
@@ -384,7 +410,7 @@ class _PlayerState extends State<PlayerScreen> {
         child: Column(mainAxisAlignment: MainAxisAlignment.center, children: [
           Container(width: 34, height: 4, decoration: BoxDecoration(color: t.high, borderRadius: BorderRadius.circular(2))),
           const SizedBox(height: 8),
-          SizedBox(height: 28, child: Moving((_) => SungLine(), fps: 8)),
+          SizedBox(height: 28, width: double.infinity, child: Moving((_) => SungLine(), fps: 8)),
         ]),
       );
 
@@ -406,7 +432,22 @@ class _PlayerState extends State<PlayerScreen> {
     final there = p.elsewhere, lost = there != null && there['stage'] == 'lost';
     final head = Row(children: [
       Tap('chevron-down', 'Close', () => Navigator.pop(context), size: 26),
-      Expanded(
+      if (p.mix case final Map mix)
+        // The next song is near: it says so where the source stands, and leads to the mix.
+        Expanded(
+          child: Press(
+            label: '${mix['running'] == true ? 'Going' : 'Goes'} into ${mix['new']}. The mix',
+            onTap: () => openMix(context),
+            child: SizedBox(
+              height: finger,
+              child: Row(mainAxisAlignment: MainAxisAlignment.center, spacing: 8, children: [
+                Glyph('spark', size: 16, color: t.lit),
+                Flexible(child: Text('${mix['running'] == true ? 'Going' : 'Goes'} into ${mix['new']}', maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontSize: 14, color: t.lit))),
+              ]),
+            ),
+          ),
+        )
+      else Expanded(
         child: Row(mainAxisAlignment: MainAxisAlignment.center, spacing: 8, children: [
           if (s.source == 'TIDAL') Glyph('tidal', size: 16, color: tidalInk(t)) else Container(width: 8, height: 8, decoration: BoxDecoration(color: t.accent, shape: BoxShape.circle)),
           Flexible(child: Text(s.place, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontSize: 14))),
@@ -436,8 +477,11 @@ class _PlayerState extends State<PlayerScreen> {
             child: Row(spacing: 32, children: [
               SizedBox(width: math.min(size.height - media.padding.vertical - 40, size.width * .42), child: LayoutBuilder(builder: (_, box) => _covers(t, math.min(box.maxWidth - 8, box.maxHeight - 24)))),
               Expanded(
+                // Where it plays from (TIDAL's preview says so) and More, turned on its side too.
                 child: Column(children: [
-                  Row(children: [Expanded(child: _title(t, s)), Tap('chevron-down', 'Close', () => Navigator.pop(context), size: 26)]),
+                  head,
+                  _title(t, s),
+                  const SizedBox(height: 8),
                   Expanded(child: LyricsView(compact: true, size: 21)),
                   _tide(),
                   SizedBox(height: 70, child: FittedBox(fit: BoxFit.scaleDown, child: SizedBox(width: 420, child: _transport(t)))),
@@ -445,13 +489,16 @@ class _PlayerState extends State<PlayerScreen> {
               ),
             ]),
           )
-        : LayoutBuilder(builder: (_, box) {
+        // Worked out from the screen, which it always fills. In a LayoutBuilder every word that is
+        // lit would have the whole player laid out and drawn again.
+        : Builder(builder: (_) {
+            final box = Size(size.width - media.padding.horizontal, size.height - media.padding.vertical);
             // What is below the cover has its own height; the cover takes the rest.
             final scale = media.textScaler.scale(14) / 14;
-            final below = 44 + 60 * scale + 84 + 78 + 60 + (there != null ? 44 : 0) + 6 * 14;
-            final room = box.maxHeight - below;
+            final below = 48 + 60 * scale + 84 + 78 + 60 + (there != null ? 48 : 0) + 6 * 14;
+            final room = box.height - below;
             final line = room > 330 && Now.it.words.synced;
-            final s_ = math.min(box.maxWidth - 48, room - (line ? 76 : 20)).clamp(90.0, 560.0);
+            final s_ = math.min(box.width - 48, room - (line ? 76 : 20)).clamp(90.0, 560.0);
             return Padding(
               padding: const EdgeInsets.fromLTRB(24, 6, 24, 10),
               child: Column(children: [
@@ -486,7 +533,7 @@ class _PlayerState extends State<PlayerScreen> {
 
 /// A heart that fills.
 class Heart extends StatelessWidget {
-  const Heart(this.song, {super.key, this.size = 22, this.box = 46});
+  const Heart(this.song, {super.key, this.size = 22, this.box = finger});
   final Track song;
   final double size, box;
   @override
@@ -522,7 +569,7 @@ class _Dots extends StatefulWidget {
 }
 
 class _DotsState extends State<_Dots> with SingleTickerProviderStateMixin {
-  late final a = AnimationController(vsync: this, duration: const Duration(milliseconds: 900))..repeat();
+  late final a = AnimationController(vsync: this, duration: const Duration(milliseconds: 900));
   @override
   void dispose() {
     a.dispose();
@@ -530,12 +577,16 @@ class _DotsState extends State<_Dots> with SingleTickerProviderStateMixin {
   }
 
   @override
-  Widget build(BuildContext context) => AnimatedBuilder(
-        animation: a,
-        builder: (_, _) => Row(mainAxisSize: MainAxisSize.min, spacing: 5, children: [
-          for (var i = 0; i < 3; i++) Opacity(opacity: .35 + .65 * math.max(0, math.sin((a.value - i * .16) * 2 * math.pi)), child: Container(width: 8, height: 8, decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle))),
-        ]),
-      );
+  Widget build(BuildContext context) {
+    final moves = context.tone.moves;
+    moves ? (a.isAnimating ? null : a.repeat()) : a.stop();
+    return AnimatedBuilder(
+      animation: a,
+      builder: (_, _) => Row(mainAxisSize: MainAxisSize.min, spacing: 5, children: [
+        for (var i = 0; i < 3; i++) Opacity(opacity: moves ? .35 + .65 * math.max(0, math.sin((a.value - i * .16) * 2 * math.pi)) : .8, child: Container(width: 8, height: 8, decoration: BoxDecoration(color: widget.color, shape: BoxShape.circle))),
+      ]),
+    );
+  }
 }
 
 // ------------------------------------------------------------------------ the dock
@@ -556,6 +607,7 @@ class Dock extends StatelessWidget {
       return Press(
         label: places[i].$2,
         on: on,
+        pick: true,
         onTap: () {
           if (!on) HapticFeedback.selectionClick();
           onTap(i);
@@ -563,9 +615,9 @@ class Dock extends StatelessWidget {
         child: AnimatedContainer(
           duration: t.calm,
           curve: Tone.ease,
-          height: 46,
+          height: finger,
           alignment: Alignment.center,
-          decoration: BoxDecoration(color: on ? t.box : t.box.withValues(alpha: 0), borderRadius: BorderRadius.circular(23)),
+          decoration: BoxDecoration(color: on ? t.box : t.box.withValues(alpha: 0), borderRadius: BorderRadius.circular(finger / 2)),
           child: Row(mainAxisAlignment: MainAxisAlignment.center, children: [
             Glyph(places[i].$1, size: 22, color: ink),
             AnimatedSize(duration: t.calm, curve: Tone.ease, child: on ? Padding(padding: const EdgeInsets.only(left: 9), child: Text(places[i].$2, maxLines: 1, textScaler: media.textScaler.clamp(maxScaleFactor: 1.2), style: t.t1.copyWith(fontSize: 14, color: ink))) : const SizedBox()),
@@ -609,7 +661,7 @@ class _MiniState extends State<_Mini> {
   double pulled = 0;
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: App.it.playing,
+        listenable: App.it.playing.turned,
         builder: (context, _) {
           final t = context.tone, p = App.it.playing, s = p.track, big = wide(context);
           if (s == null) return const SizedBox.shrink();
@@ -622,7 +674,13 @@ class _MiniState extends State<_Mini> {
             else
               Text(p.status.isNotEmpty && !p.playing ? p.status : s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: scaler, style: t.t2),
           ]);
-          return GestureDetector(
+          // A swipe to the next song is not there for whoever listens to the screen: the same, as actions.
+          return Semantics(
+            customSemanticsActions: {
+              const CustomSemanticsAction(label: 'Next song'): () => App.it.act('next'),
+              const CustomSemanticsAction(label: 'Previous song'): () => App.it.act('previous'),
+            },
+            child: GestureDetector(
             behavior: HitTestBehavior.opaque,
             onTap: () => openPlayer(context),
             onHorizontalDragUpdate: (d) => setState(() => pulled = (pulled + d.delta.dx).clamp(-110, 110)),
@@ -668,9 +726,9 @@ class _MiniState extends State<_Mini> {
                     flex: 4,
                     child: ListenableBuilder(
                       listenable: Now.it,
-                      builder: (_, _) => Moving((context) => Row(spacing: 10, children: [
-                            Text(clock(p.position), style: t.t2.merge(t.digits)),
-                            Expanded(child: Tide(levels: Now.it.outline, share: () => p.share, height: 40, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), live: p.playing, label: (v) => clock(v * p.duration))),
+                      builder: (_, _) => Moving.drawn((context, tick) => Row(spacing: 10, children: [
+                            Clock(tick),
+                            Expanded(child: Tide(levels: Now.it.outline, share: () => p.share, tick: tick, height: 40, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), live: p.playing, label: (v) => clock(v * p.duration))),
                             Text(clock(p.duration), style: t.t2.merge(t.digits)),
                           ])),
                     ),
@@ -684,6 +742,7 @@ class _MiniState extends State<_Mini> {
                 const SizedBox(width: 6),
               ]),
             ),
+          ),
           );
         },
       );

@@ -19,6 +19,16 @@ $env:CARGO_HOME=Join-Path $PSScriptRoot '.cargo-home'
 $rustup=Join-Path $PSScriptRoot '.rustup-home'
 if(-not $env:RUSTUP_HOME -and (Test-Path -LiteralPath $rustup)) { $env:RUSTUP_HOME=$rustup }
 $env:PATH=$RustBin+';'+$env:PATH
+# TIDAL is offered only in a build that is told so. Your own client ID, from developer.tidal.com,
+# goes into tidal-client-id.txt beside this project's Cargo.toml (git never sees that file).
+if(-not $env:RILLUNE_TIDAL_CLIENT_ID) {
+    $own=Join-Path $PSScriptRoot 'tidal-client-id.txt'
+    if(Test-Path -LiteralPath $own) {
+        $id=(Get-Content -LiteralPath $own | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') } | Select-Object -First 1)
+        # Without an ID in it, TIDAL is there and asks for one in Settings.
+        $env:RILLUNE_TIDAL_CLIENT_ID=if($id) { $id.Trim() } else { 'set-in-settings' }
+    }
+}
 Push-Location $PSScriptRoot
 # Cargo reports progress on stderr. With 'Stop', Windows PowerShell turns those
 # lines into errors as soon as the output is redirected (a log file, CI), so cargo
@@ -26,11 +36,14 @@ Push-Location $PSScriptRoot
 $ErrorActionPreference='Continue'
 try {
     if($Test) {
-        & $cargo test --release --locked -j 3
+        # The whole workspace: on its own, cargo tests the root package and not the core.
+        & $cargo test --workspace --release --locked -j 3
         if($LASTEXITCODE -ne 0) { throw 'Release regression checks failed.' }
     }
-    $buildProfile = if($Dist) { @('--profile','dist') } else { @('--release') }
-    & $cargo build @buildProfile --locked -j 3
+    # Spreading an array of arguments over '@' is what a shell is for, but Windows
+    # PowerShell keeps a one-element array as a string and then spreads it letter by
+    # letter, so the two builds are simply named here.
+    if($Dist) { & $cargo build --profile dist --locked -j 3 } else { & $cargo build --release --locked -j 3 }
     if($LASTEXITCODE -ne 0) { throw 'Release build failed.' }
 } finally {
     Pop-Location

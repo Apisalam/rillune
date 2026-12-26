@@ -56,6 +56,9 @@ class _PlaceState extends State<Place> {
   bool hid = false;
   List<Track>? ideas;
   bool asking = false;
+  /// A few words about the artist and their work, once they come; null until asked.
+  Map? about;
+  bool aboutMore = false;
   final words = TextEditingController();
 
   bool get mine => widget.kind == 'playlist';
@@ -84,8 +87,12 @@ class _PlaceState extends State<Place> {
     if (widget.kind != 'remote' && !widget.kind.startsWith('find') && !mix && version != App.it.libraryVersion) load();
   }
 
+  /// Which reading is the last: one that answers after a later one is let go.
+  int reading = 0;
+
   Future<void> load() async {
     version = App.it.libraryVersion;
+    final turn = ++reading;
     if (error.isNotEmpty) setState(() => error = '');
     try {
       final got = await switch (widget.kind) {
@@ -98,7 +105,7 @@ class _PlaceState extends State<Place> {
         'find artist' || 'find album' => find(),
         _ => App.it.ask('songs_of', {'kind': widget.kind, 'key': widget.id}),
       };
-      if (!mounted) return;
+      if (!mounted || turn != reading) return;
       setState(() {
         tracks = tracksOf(got is Map ? got['tracks'] : got);
         if (got is Map && got['shelves'] != null) {
@@ -128,9 +135,39 @@ class _PlaceState extends State<Place> {
         final f = await App.it.ask('following', {'id': widget.kind == 'remote' ? widget.id : '', 'name': name});
         if (mounted && f is bool) setState(() => following = f);
       }
+      if (isArtist) unawaited(askAbout());
     } catch (e) {
-      if (mounted) setState(() => error = '$e');
+      if (mounted && turn == reading) setState(() => error = '$e');
     }
+  }
+
+  /// Asks for a few words about the artist and their work, and shows them when they come.
+  /// Filled in after the page, never blocking it; nothing is shown when nothing was found.
+  Future<void> askAbout() async {
+    if (name.isEmpty) return;
+    // The titles the page shows, so two artists of one name are not mixed up.
+    final known = <String>{};
+    for (final s in (tracks ?? const <Track>[]).take(60)) {
+      if (s.title.isNotEmpty) known.add(s.title);
+      if (s.album.isNotEmpty) known.add(s.album);
+    }
+    for (final sh in shelves) {
+      for (final c in (sh['cards'] as List? ?? const [])) {
+        final title = '${(c as Map)['title'] ?? ''}';
+        if (title.isNotEmpty) known.add(title);
+      }
+    }
+    var service = widget.kind == 'remote' ? widget.id : '';
+    if (service.isEmpty) {
+      for (final s in tracks ?? const <Track>[]) {
+        if (s.artistPage.startsWith('UC') || s.artistPage.startsWith('tidal:artist:')) {
+          service = s.artistPage;
+          break;
+        }
+      }
+    }
+    final got = await App.it.ask('artist_about', {'name': name, 'service': service, 'known': known.take(80).toList(), 'language': '', 'tidal': tidal});
+    if (mounted && got is Map && got['shown'] == true) setState(() => about = got);
   }
 
   Future<dynamic> find() async {
@@ -198,7 +235,7 @@ class _PlaceState extends State<Place> {
         for (final by in const ['Title', 'Artist', 'Album', 'Length', 'Turned round', 'Shuffled']) Act('sort', by, () => doing('playlist_sort', {'by': by}, 'Put in order')),
       ]));
 
-  /// A page of the listener's TIDAL: played, never kept, as TIDAL's approval asks.
+  /// A page of the listener's TIDAL: played, never kept.
   bool get tidal => widget.id.startsWith('tidal:');
 
   /// Who made the record: their page on TIDAL for a record of TIDAL's, otherwise found by name.
@@ -229,7 +266,7 @@ class _PlaceState extends State<Place> {
           ],
           if (isAlbum && artist.isNotEmpty) Act('artist', 'Go to ${artist.split(', ').first}', () => App.it.open(artistPlace)),
           if (isArtist && songs.isNotEmpty) Act('radio', 'Start radio', () => startRadio(songs.first)),
-          if (onTidal.isNotEmpty) Act('tidal', 'Open in TIDAL', () => App.it.here('open', onTidal)),
+          if (onTidal.isNotEmpty) Act('tidal', 'Open in TIDAL', () => App.it.browse(onTidal)),
           if (mine) ...[
             Act('pin', pinned ? 'Unpin' : 'Pin to the top', pin),
             Act('rename', 'Rename', rename),
@@ -313,8 +350,11 @@ class _PlaceState extends State<Place> {
       decoration: BoxDecoration(gradient: t.barFill, borderRadius: t.r(32), border: Border.all(color: t.edge), boxShadow: t.shadow()),
       child: Row(children: [
         act('queue', 'Queue', () => queueLast(picked)),
-        act('new-playlist', 'Playlist', () => addSheet(context, picked)),
-        if (!tidal) act('download', 'Download', () => saveMany(context, picked)),
+        // A TIDAL page is played, and never copied into a playlist or downloaded.
+        if (!tidal) ...[
+          act('new-playlist', 'Playlist', () => addSheet(context, picked)),
+          act('download', 'Download', () => saveMany(context, picked)),
+        ],
         act('like', 'Like', () async {
           final songs = picked.where((s) => !s.liked).toList();
           for (final s in songs) {
@@ -358,15 +398,22 @@ class _PlaceState extends State<Place> {
           ),
         ]);
 
-  Widget _row(Tone t, List<Track> songs) => Padding(
+  Widget _row(Tone t, List<Track> songs) {
+    final media = MediaQuery.of(context), word = mix ? 'Save' : isArtist ? (following == true ? 'Following' : 'Follow') : '';
+    // On a small phone, or with large words, the last of them are only under More, where all of
+    // them are: what plays keeps its place.
+    var room = media.size.width - (wide(context) ? 90 : 0) - 26 - 116 - (word.isEmpty ? 0 : 63 + 8.4 * word.length * media.textScaler.scale(14) / 14);
+    bool fits() => (room -= finger) >= 0;
+    return Padding(
         padding: const EdgeInsets.fromLTRB(10, 14, 16, 8),
         child: Row(children: [
-          if (mix) ...[Padding(padding: const EdgeInsets.only(left: 6, right: 4), child: Choice('Save', icon: 'pin', onTap: save, height: 42)), Tap('download', 'Download', () => saveMany(context, songs)), Tap('thumbs-down', 'Not for me', drop)],
-          if (!mix && !tidal && widget.kind != 'history') Tap('download', 'Download', songs.isEmpty ? null : () => saveMany(context, songs)),
+          if (mix) Padding(padding: const EdgeInsets.only(left: 6, right: 4), child: Choice(word, icon: 'pin', onTap: save, height: 42)),
+          if (!tidal && widget.kind != 'history' && fits()) Tap('download', 'Download', songs.isEmpty ? null : () => saveMany(context, songs)),
+          if (mix && fits()) Tap('thumbs-down', 'Not for me', drop),
           if (mine) ...[Tap('sort', 'Order', songs.length < 2 ? null : order), Tap('search', 'Search in it', songs.length < 2 ? null : () => setState(() => finding = true))],
-          if (isArtist) Padding(padding: const EdgeInsets.only(left: 6, right: 4), child: Choice(following == true ? 'Following' : 'Follow', icon: following == true ? 'check' : 'add', on: following == true, onTap: follow, height: 42)),
-          if (isArtist && songs.isNotEmpty) Tap('radio', 'Start radio', () => startRadio(songs.first)),
-          if (!mine && !mix) Tap('new-playlist', 'Add to a playlist', songs.isEmpty ? null : () => addSheet(context, songs)),
+          if (isArtist) Padding(padding: const EdgeInsets.only(left: 6, right: 4), child: Choice(word, icon: following == true ? 'check' : 'add', on: following == true, onTap: follow, height: 42)),
+          if (isArtist && songs.isNotEmpty && fits()) Tap('radio', 'Start radio', () => startRadio(songs.first)),
+          if (!mine && !mix && !tidal && fits()) Tap('new-playlist', 'Add to a playlist', songs.isEmpty ? null : () => addSheet(context, songs)),
           const Spacer(),
           Tap('shuffle', 'Play shuffled', songs.isEmpty ? null : () => shuffle(songs), size: 24, color: t.lit),
           const SizedBox(width: 6),
@@ -379,9 +426,14 @@ class _PlaceState extends State<Place> {
           ),
         ]),
       );
+  }
+
+  /// How high a picture that fills the head is: on a phone turned on its side its name and the
+  /// buttons under it are still seen.
+  double _tall(double want, double most) => math.min(math.min(want, most), math.max(MediaQuery.sizeOf(context).height * .7, 220));
 
   Widget _mixHead(Tone t, double w, List<Track> songs) {
-    final covers = MixArt.of(songs), h = math.min(w * 1.06, 430.0);
+    final covers = MixArt.of(songs), h = _tall(w * 1.06, 430);
     String at(int i) => i < covers.length ? covers[i] : '';
     Widget moon(int i, double size, double edge) => Container(decoration: BoxDecoration(shape: BoxShape.circle, border: edge == 0 ? null : Border.all(color: t.box, width: edge, strokeAlign: BorderSide.strokeAlignOutside)), child: Cover(at(i), size: size, round: true, icon: 'moon'));
     return SizedBox(
@@ -391,13 +443,14 @@ class _PlaceState extends State<Place> {
         Positioned(right: -w * .235, top: h * .175, child: moon(0, w * .81, 0)),
         Positioned(left: w * .056, top: -h * .11, child: moon(1, w * .55, 7)),
         Positioned(left: -w * .08, top: h * .47, child: moon(2, w * .33, 6)),
-        Positioned.fill(top: h * .28, child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [t.page.withValues(alpha: 0), t.page.withValues(alpha: .84), t.page], stops: const [0, .64, 1])))),
+        // A little further than the picture, or a hair of it is seen along the edge.
+        Positioned.fill(top: h * .28, bottom: -1, child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [t.page.withValues(alpha: 0), t.page.withValues(alpha: .84), t.page], stops: const [0, .64, .99])))),
         Positioned(
           left: 18,
           right: 18,
           bottom: 0,
           child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-            FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Text(name, maxLines: 1, textScaler: TextScaler.noScaling, style: t.big(name.length > 12 ? 52 : 76).copyWith(color: t.lit))),
+            FittedBox(fit: BoxFit.scaleDown, alignment: Alignment.centerLeft, child: Semantics(header: true, child: Text(name, maxLines: 1, textScaler: TextScaler.noScaling, style: t.big(name.length > 12 ? 52 : 76).copyWith(color: t.lit)))),
             const SizedBox(height: 4),
             if (widget.why.isNotEmpty) Text(widget.why, style: t.body.copyWith(fontWeight: FontWeight.w500)),
             Text([plural(songs.length, 'song'), long(songs.fold(0.0, (a, s) => a + s.seconds)), widget.note].where((s) => s.isNotEmpty).join(', '), style: t.t2),
@@ -407,15 +460,101 @@ class _PlaceState extends State<Place> {
     );
   }
 
+  /// A few calm words about the artist and their work year by year. From MusicBrainz (the
+  /// facts, CC0) and Wikipedia (the words, CC BY-SA 4.0), each named with a link, as their
+  /// licences ask. On a TIDAL page a mark stands beside the text, over no picture.
+  Widget _aboutSection(Tone t) {
+    final a = about!;
+    final facts = '${a['facts'] ?? ''}', members = '${a['members'] ?? ''}';
+    final text = '${a['text'] ?? ''}', brief = '${a['brief'] ?? ''}';
+    final article = '${a['article'] ?? ''}', licence = '${a['licence'] ?? ''}', licenceName = '${a['licenceName'] ?? ''}', source = '${a['source'] ?? ''}';
+    final isTidal = a['tidal'] == true;
+    final works = (a['works'] as List? ?? const []).cast<Map>();
+    final body = (aboutMore || brief.isEmpty) ? text : brief;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 28, 16, 12),
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        Semantics(header: true, child: Text('About', style: t.h2)),
+        if (facts.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(facts, style: t.t1)),
+        if (members.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 4), child: Text('With $members', style: t.t2)),
+        if (text.isNotEmpty) Padding(padding: const EdgeInsets.only(top: 10), child: Text(body, style: t.body.copyWith(color: t.muted))),
+        if (text.isNotEmpty && brief.isNotEmpty)
+          Padding(
+            padding: EdgeInsets.zero,
+            child: Press(onTap: () => setState(() => aboutMore = !aboutMore), child: Container(constraints: const BoxConstraints(minHeight: finger, minWidth: finger), alignment: Alignment.centerLeft, child: Text(aboutMore ? 'Less' : 'More', style: t.t1.copyWith(color: t.lit)))),
+          ),
+        Padding(
+          padding: EdgeInsets.zero,
+          child: Wrap(spacing: 8, crossAxisAlignment: WrapCrossAlignment.center, children: [
+            if (isTidal) const TidalMark(size: 13),
+            if (article.isNotEmpty) _aboutLink(t, 'From Wikipedia', article),
+            if (article.isNotEmpty && licence.isNotEmpty) Text('·', style: t.t2),
+            if (licence.isNotEmpty) _aboutLink(t, licenceName, licence),
+            if ((article.isNotEmpty || licence.isNotEmpty) && source.isNotEmpty) Text('·', style: t.t2),
+            if (source.isNotEmpty) _aboutLink(t, 'Facts from MusicBrainz', source),
+          ]),
+        ),
+        if (works.isNotEmpty) ...[
+          const SizedBox(height: 22),
+          Semantics(header: true, child: Text('Releases', style: t.h2)),
+          const SizedBox(height: 12),
+          SizedBox(
+            height: 94 * math.max(1, MediaQuery.textScalerOf(context).scale(13) / 13),
+            child: ListView.separated(
+              scrollDirection: Axis.horizontal,
+              padding: EdgeInsets.zero,
+              itemCount: works.length,
+              separatorBuilder: (_, _) => const SizedBox(width: 10),
+              itemBuilder: (_, i) => _aboutWork(t, works[i]),
+            ),
+          ),
+        ],
+      ]),
+    );
+  }
+
+  Widget _aboutLink(Tone t, String label, String url) =>
+      Press(onTap: () => App.it.browse(url), child: ConstrainedBox(constraints: const BoxConstraints(minHeight: finger, minWidth: finger), child: Center(widthFactor: 1, heightFactor: 1, child: Text(label, style: t.t2.copyWith(color: t.lit, fontWeight: FontWeight.w600)))));
+
+  /// One release of the line of time: the year over it when it begins a year, its name and
+  /// what it is under. An album stands out; pressing it opens the record as the page's do.
+  Widget _aboutWork(Tone t, Map w) {
+    final album = w['album'] == true;
+    final title = '${w['title'] ?? ''}', form = '${w['form'] ?? ''}';
+    final yearStart = w['yearStart'] == true;
+    return SizedBox(
+      width: 134,
+      child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+        SizedBox(height: 16 * math.max(1, MediaQuery.textScalerOf(context).scale(13) / 13), child: yearStart ? Text('${w['year']}', style: t.h3.copyWith(color: t.muted, fontWeight: FontWeight.w700)) : null),
+        const SizedBox(height: 4),
+        Expanded(
+          child: Press(
+            onTap: () => App.it.open(Place.album(title, name)),
+            child: Container(
+              width: 134,
+              padding: const EdgeInsets.all(10),
+              decoration: BoxDecoration(color: album ? t.box : t.tile, borderRadius: t.r(12)),
+              child: Column(crossAxisAlignment: CrossAxisAlignment.start, mainAxisAlignment: MainAxisAlignment.center, children: [
+                Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(color: album ? t.onBox : t.text, fontSize: 13)),
+                const SizedBox(height: 2),
+                Text(form, style: t.t2.copyWith(color: album ? t.onBox.withValues(alpha: .82) : t.muted, fontSize: 11)),
+              ]),
+            ),
+          ),
+        ),
+      ]),
+    );
+  }
+
   Widget _artistHead(Tone t, double w) {
-    final h = math.min(w * 1.02, 420.0);
+    final h = _tall(w * 1.02, 420);
     final px = (w * MediaQuery.devicePixelRatioOf(context)).round();
     final image = coverOf(large(art), math.min(px, 1200));
     return SizedBox(
       height: h,
       child: Stack(children: [
         Positioned.fill(child: image == null ? ColoredBox(color: t.box, child: Center(child: Glyph('artist', size: 120, color: t.onBox))) : Image(image: image, fit: BoxFit.cover, alignment: const Alignment(0, -.35), gaplessPlayback: true, excludeFromSemantics: true, errorBuilder: (_, _, _) => ColoredBox(color: t.box))),
-        Positioned.fill(child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [t.page.withValues(alpha: .4), t.page.withValues(alpha: 0), t.page.withValues(alpha: 0), t.page.withValues(alpha: .86), t.page], stops: const [0, .24, .44, .86, 1])))),
+        Positioned.fill(bottom: -1, child: DecoratedBox(decoration: BoxDecoration(gradient: LinearGradient(begin: Alignment.topCenter, end: Alignment.bottomCenter, colors: [t.page.withValues(alpha: .4), t.page.withValues(alpha: 0), t.page.withValues(alpha: 0), t.page.withValues(alpha: .86), t.page], stops: const [0, .24, .44, .86, .99])))),
         Positioned(
           left: 18,
           right: 18,
@@ -431,7 +570,7 @@ class _PlaceState extends State<Place> {
   }
 
   Widget _albumHead(Tone t, double w, List<Track> songs) {
-    final s = math.min(w * .6, 250.0);
+    final s = math.min(math.min(w * .6, 250.0), MediaQuery.sizeOf(context).height * .44);
     return Column(children: [
       SizedBox(
         height: s + 8,
@@ -454,29 +593,44 @@ class _PlaceState extends State<Place> {
 
   Widget _title(Tone t, List<Track> songs) {
     final long_ = long(songs.fold(0.0, (a, s) => a + s.seconds));
-    final words = switch (widget.kind) {
+    // Nothing is counted before it has been read.
+    final words = tracks == null ? [if (widget.kind == 'playlist') 'Your playlist', if (!isAlbum) sub, detail].where((s) => s.isNotEmpty).join(', ') : switch (widget.kind) {
       'playlist' => 'Your playlist, ${plural(songs.length, 'song')}, $long_',
       'liked' || 'local' || 'history' => '${plural(songs.length, 'song')}, $long_',
       _ when isAlbum => [detail.isEmpty ? plural(songs.length, 'song') : detail, if (detail.isEmpty) long_].join(', '),
       _ => [sub, detail.isEmpty ? plural(songs.length, 'song') : detail].where((s) => s.isNotEmpty).join(', '),
     };
+    // The name is pressed to change it: the room around it is part of it, up to a finger's height.
+    final size = name.length > 22 ? 27.0 : 35.0, room = finger - 4 - (size * 1.1).floor();
     return Padding(
-      padding: const EdgeInsets.fromLTRB(18, 18, 18, 0),
+      padding: EdgeInsets.fromLTRB(18, 18 - room, 18, 0),
       child: Column(children: [
         Press(
           onTap: mine ? rename : null,
           small: .98,
-          child: Semantics(header: true, child: Text(name, textAlign: TextAlign.center, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.big(name.length > 22 ? 27 : 35))),
+          child: Padding(
+            padding: EdgeInsets.only(top: room, bottom: 4),
+            child: Semantics(header: true, child: Text(name, textAlign: TextAlign.center, maxLines: 3, overflow: TextOverflow.ellipsis, style: t.big(size))),
+          ),
         ),
-        const SizedBox(height: 4),
-        if (isAlbum && artist.isNotEmpty) Press(onTap: () => Navigator.of(context).push(page(artistPlace)), child: Padding(padding: const EdgeInsets.symmetric(vertical: 4), child: Text(artist, style: t.t1))),
-        Text(words, textAlign: TextAlign.center, style: t.t2),
+        if (isAlbum && artist.isNotEmpty)
+          // The artist's line alone is too low for a finger: what is under it leads there too.
+          Press(
+            onTap: () => Navigator.of(context).push(page(artistPlace)),
+            child: Container(
+              constraints: const BoxConstraints(minHeight: finger, minWidth: 120),
+              padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
+              child: Column(children: [Text(artist, textAlign: TextAlign.center, style: t.t1), Text(words, textAlign: TextAlign.center, style: t.t2)]),
+            ),
+          )
+        else
+          Text(words, textAlign: TextAlign.center, style: t.t2),
       ]),
     );
   }
 
   Widget _fanHead(Tone t, double w, List<Track> songs) {
-    final s = math.min(w * .48, 200.0);
+    final s = math.min(math.min(w * .48, 200.0), MediaQuery.sizeOf(context).height * .44);
     final covers = MixArt.of(songs);
     final own = art.isNotEmpty ? art : (covers.isEmpty ? '' : covers.first);
     final sides = covers.where((c) => c != own).toList();
@@ -524,7 +678,7 @@ class _PlaceState extends State<Place> {
         onTap: () => chosen != null ? choose(i) : play([for (final j in shown) list[j]], k),
         onHold: () => choose(i),
         list: mine ? (this.list, i, load) : null,
-        end: chosen != null && moving ? ReorderableDragStartListener(index: k, child: SizedBox(width: 48, height: 48, child: Center(child: Glyph('drag', size: 20, color: t.faint)))) : (isAlbum ? Row(children: [Text(clock(s.seconds), style: t.t2.merge(t.digits)), Tap('more', 'More', () => songMenu(context, s), size: 20, color: t.muted)]) : mix && chosen == null ? Tap('more', 'More', () => songMenu(context, s, mix: true), size: 20, color: t.muted) : null),
+        end: chosen != null && moving ? ReorderableDragStartListener(index: k, child: SizedBox(width: 48, height: 48, child: Center(child: Glyph('drag', size: 20, color: t.faint)))) : (isAlbum ? Row(children: [const SizedBox(width: 12), Text(clock(s.seconds), style: t.t2.merge(t.digits)), Tap('more', 'More', () => songMenu(context, s), size: 20, color: t.muted)]) : mix && chosen == null ? Tap('more', 'More', () => songMenu(context, s, mix: true), size: 20, color: t.muted) : null),
       );
     }
 
@@ -631,6 +785,7 @@ class _PlaceState extends State<Place> {
           ),
         ],
         for (final s in shelves) ...[const SliverPadding(padding: EdgeInsets.only(top: 18)), one(serviceShelf(context, s))],
+        if (isArtist && about != null && chosen == null && !finding) one(_aboutSection(t)),
       ],
     );
     // What can be done with the chosen songs stands where the dock was.

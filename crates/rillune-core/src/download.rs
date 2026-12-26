@@ -5,6 +5,7 @@
 use crate::{
     library, model,
     provider::{self, Tools},
+    source::tidal,
     store::Store,
 };
 use anyhow::Result;
@@ -67,6 +68,7 @@ impl Request {
 pub fn sanitize(value: &str, fallback: &str) -> String {
     let kept: String = value
         .chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
         .filter(|c| !matches!(c, '<' | '>' | ':' | '"' | '/' | '\\' | '|' | '?' | '*'))
         .collect();
     let folded = kept.split_whitespace().collect::<Vec<_>>().join(" ");
@@ -78,11 +80,25 @@ pub fn sanitize(value: &str, fallback: &str) -> String {
     }
 }
 pub fn file_name(artist: &str, title: &str, extension: &str) -> String {
-    format!(
-        "{} - {}.{extension}",
-        sanitize(artist, "unknown artist"),
-        sanitize(title, "untitled")
-    )
+    format!("{}.{extension}", stem(artist, title))
+}
+/// The name without its ending. No disk takes one of more than 255 bytes, and what is being
+/// made has a longer ending than what is made.
+fn stem(artist: &str, title: &str) -> String {
+    const LONGEST: usize = 230;
+    let short = |s: String, most: usize| {
+        let mut end = s.len().min(most);
+        while !s.is_char_boundary(end) {
+            end -= 1;
+        }
+        s[..end].trim_end().to_owned()
+    };
+    let (artist, title) = (sanitize(artist, "unknown artist"), sanitize(title, "untitled"));
+    let all = format!("{artist} - {title}");
+    if all.len() <= LONGEST {
+        return all;
+    }
+    short(format!("{} - {title}", short(artist, LONGEST / 3)), LONGEST)
 }
 /// Anything outside Riff's list becomes MP3.
 pub fn format(value: &str) -> &'static str {
@@ -114,17 +130,10 @@ pub fn retryable(error: &str) -> bool {
 pub fn yt_args(tools: &Tools, request: &Request, downloads: &Path) -> Vec<OsString> {
     let extension = format(&request.format);
     let bitrate = quality(&request.quality);
-    let template = downloads
-        .join(format!(
-            "{} - {}.%(ext)s",
-            sanitize(&request.artist, "unknown artist"),
-            sanitize(&request.title, "untitled")
-        ))
-        .to_string_lossy()
-        .into_owned();
+    // A % in a name or a folder is no instruction to yt-dlp.
+    let template = downloads.join(stem(&request.artist, &request.title)).to_string_lossy().replace('%', "%%") + ".%(ext)s";
     let mut base: Vec<&str> = vec![
         "--no-playlist",
-        "--no-check-certificates",
         "--no-warnings",
         "-x",
         "--audio-format",
@@ -186,13 +195,13 @@ pub fn index(dir: &Path) -> HashMap<String, PathBuf> {
     found
 }
 pub fn already_downloaded(dir: &Path, artist: &str, title: &str) -> Option<PathBuf> {
-    let key = format!(
-        "{} - {}",
-        sanitize(artist, "unknown artist"),
-        sanitize(title, "untitled")
-    )
-    .to_lowercase();
+    let key = stem(artist, title).to_lowercase();
     index(dir).remove(&key)
+}
+
+/// Whether a file came of the download of this name. "A - Song 2.part" is somebody else's.
+fn belongs(name: &str, stem: &str, id: &str) -> bool {
+    name.strip_prefix(stem).is_some_and(|rest| rest.starts_with('.')) || id.len() >= 6 && name.contains(id)
 }
 
 /// Delete what a failed download left behind, keeping the finished file when
@@ -221,8 +230,7 @@ pub fn cleanup(
             .unwrap_or_default()
             .to_string_lossy()
             .into_owned();
-        let belongs = name.starts_with(base) || (!video_id.is_empty() && name.contains(video_id));
-        if !belongs {
+        if !belongs(&name, base, video_id) {
             continue;
         }
         if keep_success && extension == chosen {
@@ -288,13 +296,17 @@ pub fn folder(custom: &str) -> PathBuf {
         .join("Downloads")
 }
 
-/// A track can be downloaded when it arrived from a link, not from the hard disk.
+/// A track can be downloaded when it arrived from a link, not from the hard disk, and never
+/// when it is TIDAL's.
 pub fn request_for(
     track: &model::Track,
     chosen_format: &str,
     chosen_quality: &str,
 ) -> Option<Request> {
     if track.source == "Local" || !track.location.starts_with("http") {
+        return None;
+    }
+    if tidal::is_tidal(track) || tidal::is_address(&track.location) {
         return None;
     }
     // Spotify's audio is never fetched: a Spotify song downloads from YouTube Music,
@@ -336,32 +348,33 @@ pub struct Report {
 pub fn queue() -> (mpsc::Sender<Job>, mpsc::Receiver<Report>) {
     let (asked, inbox) = mpsc::channel::<Job>();
     let (answer, results) = mpsc::channel::<Report>();
-    std::thread::Builder::new()
+    // Without a thread the way to it is closed, and that is what asking finds.
+    let _ = std::thread::Builder::new()
         .name("rillune-download".to_owned())
         .spawn(move || {
             while let Ok(job) = inbox.recv() {
                 let key = job.request.key();
                 let label = job.request.file_name();
                 let stop = job.cancel.clone();
-                let outcome = download(
+                // One that falls over takes none of those behind it along.
+                let outcome = crate::outside::guarded("Download failed", || download(
                     &job.tools,
                     &job.request,
                     &job.downloads,
                     &job.database,
                     &job.covers,
                     &|| stop.load(Ordering::Relaxed),
-                );
+                ));
                 let report = Report {
                     key,
                     label,
-                    result: outcome.map_err(|error| error.to_string()),
+                    result: outcome.map_err(|error| crate::outside::said(&error)),
                 };
                 if answer.send(report).is_err() {
                     break;
                 }
             }
-        })
-        .expect("start the download thread");
+        });
     (asked, results)
 }
 
@@ -379,6 +392,13 @@ pub fn download(
         "Set the paths to yt-dlp and FFmpeg first."
     );
     anyhow::ensure!(!request.url.trim().is_empty(), "Nothing to download.");
+    // Asked again here, where the download begins, whoever made the request.
+    anyhow::ensure!(
+        request.source != tidal::SOURCE
+            && !request.id.starts_with("tidal:")
+            && !tidal::is_address(&request.url),
+        tidal::NOT_KEPT
+    );
     fs::create_dir_all(downloads)?;
     fs::create_dir_all(covers)?;
     let extension = format(&request.format);
@@ -468,6 +488,8 @@ pub fn download(
             anyhow::anyhow!("Download failed: {reason}")
         }
     })?;
+    // Before the library hears of it: a broken one is not kept.
+    crate::flac::check_or_drop(&path, cancel)?;
     let track = index_track(&path, database, covers)?;
     anyhow::ensure!(succeeded || track.duration > 0., "Download failed");
     Ok(Outcome {
@@ -488,7 +510,7 @@ fn newest(dir: &Path, before: &HashSet<String>, stem: &str, id: &str) -> Option<
             (!before.contains(&name)
                 && meta.is_file()
                 && model::supported(&path)
-                && (name.starts_with(stem) || (!id.is_empty() && name.contains(id))))
+                && belongs(&name, stem, id))
             .then_some((meta.len(), path))
         })
         .max_by_key(|(size, _)| *size)
@@ -502,7 +524,7 @@ pub(crate) fn index_track(path: &Path, database: &Path, covers: &Path) -> Result
     static ONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
     let _one = ONE.lock().unwrap_or_else(|p| p.into_inner());
     let canonical = path.canonicalize()?;
-    let mut track = model::Track::local(&canonical)?;
+    let mut track = crate::outside::guarded("The file cannot be read.", || model::Track::local(&canonical))?;
     let store = Store::open(database)?;
     if let Some(old) = store.get(&track.id)? {
         track.liked = old.liked;
@@ -564,6 +586,33 @@ mod tests {
         assert_eq!(sanitize(" /// ", "unknown artist"), "unknown artist");
         assert_eq!(file_name("A/B", "Song: One", "mp3"), "AB - Song One.mp3");
         assert_eq!(sanitize(&"x".repeat(300), "x").chars().count(), 180);
+    }
+    #[test]
+    fn a_name_fits_on_every_disk_and_means_only_itself() {
+        let long = "\u{65e5}".repeat(300);
+        for (a, t) in [(long.as_str(), long.as_str()), ("A", &long), (&long, "T"), (&"x".repeat(400), &"y".repeat(400))] {
+            let name = file_name(a, t, "flac");
+            assert!(name.len() <= 235 && name.contains(" - ") && name.ends_with(".flac"), "{} {name}", name.len());
+        }
+        assert_eq!(file_name("A\0\n\u{1b}B", "a\tb", "mp3"), "A B - a b.mp3");
+        let r = Request { title: "100% %(id)s".into(), ..request() };
+        let args = yt_args(&Tools::default(), &r, Path::new("50% off"));
+        let at = args.iter().position(|a| a == "-o").unwrap();
+        let template = args[at + 1].to_string_lossy().into_owned();
+        assert!(template.starts_with("50%% off") && template.ends_with("AB - 100%% %%(id)s.%(ext)s"), "{template}");
+        assert!(!args.iter().any(|a| a.to_string_lossy().contains("certificate")), "whom it talks to is always looked at");
+    }
+    #[test]
+    fn one_download_leaves_the_files_of_the_next_alone() {
+        let dir = scratch("beside");
+        for name in ["A - Song 2.webm.part", "A - Song.f251.webm.part", "A - Song.webm", "A - Songs.jpg"] {
+            fs::write(dir.join(name), b"x").unwrap();
+        }
+        cleanup(&dir, &HashSet::new(), "A - Song", "so", "mp3", false);
+        let mut left: Vec<_> = fs::read_dir(&dir).unwrap().flatten().map(|e| e.file_name().to_string_lossy().into_owned()).collect();
+        left.sort();
+        assert_eq!(left, ["A - Song 2.webm.part", "A - Songs.jpg"]);
+        let _ = fs::remove_dir_all(&dir);
     }
     #[test]
     fn only_what_riff_offers_is_accepted() {
@@ -746,5 +795,26 @@ mod tests {
             )
             .is_none()
         );
+    }
+
+    /// The download of the first window goes through yt-dlp. A TIDAL song is not handed to it,
+    /// by its address or by its name, and neither is an address of TIDAL's that got there.
+    #[test]
+    fn a_tidal_song_is_never_handed_to_the_downloader() {
+        let song = |source: &str, id: &str, location: &str| model::Track { source: source.into(), id: id.into(), title: "Theirs".into(), artist: "Somebody".into(), location: location.into(), ..Default::default() };
+        for t in [
+            song("TIDAL", "tidal:1", "https://tidal.com/browse/track/1"),
+            song("Something else", "tidal:1", "https://example.com/1"),
+            song("Something else", "x", "https://listen.tidal.com/track/1"),
+        ] {
+            assert!(request_for(&t, "flac", "0").is_none(), "{} {}", t.source, t.location);
+        }
+        assert!(request_for(&song("SoundCloud", "x", "https://soundcloud.com/a/tidal.com"), "flac", "0").is_some());
+        let dir = std::env::temp_dir().join(format!("rillune-no-tidal-{}", std::process::id()));
+        let tools = Tools { yt_dlp: std::env::current_exe().unwrap(), ffmpeg: std::env::current_exe().unwrap(), ..Tools::default() };
+        let request = Request { url: "https://tidal.com/browse/track/1".into(), title: "Theirs".into(), ..Request::default() };
+        let why = download(&tools, &request, &dir, &dir.join("library.sqlite"), &dir, &|| true).err().unwrap().to_string();
+        assert_eq!(why, crate::source::tidal::NOT_KEPT);
+        assert!(!dir.exists());
     }
 }

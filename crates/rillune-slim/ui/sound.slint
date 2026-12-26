@@ -1,7 +1,7 @@
 // The Sound Lab and the sleep timer, after their board: the equaliser as a curve to pull
 // at over what plays, the speed as a dial, every effect with the frequencies it works on.
 
-import { Theme } from "theme.slint";
+import { Theme, Reach, Turn, More, Reached, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Sound, Sleep, PresetCard } from "state.slint";
 import { Bar, Button, IconButton, Switch, Field, Sheet, Scrim } from "widgets.slint";
@@ -23,15 +23,18 @@ component Either inherits Rectangle {
             property <bool> on: (i == 1) == root.is-right;
             width: t.preferred-width + 32px;
             border-radius: 9px * Theme.corner;
-            background: on ? Theme.accent-container : ta.has-hover ? Theme.hover : transparent;
-            accessible-role: button;
-            accessible-label: w;
+            background: on ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.t-hover; }
+            accessible-role: radio-button;
+            accessible-label: w + " the sound";
             accessible-checked: on;
+            accessible-action-default => { root.picked(i == 1); }
             ta := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { root.picked(i == 1); }
             }
             t := Text { text: w; font-size: 13px; font-weight: on ? 600 : 500; color: on ? Theme.on-accent-container : Theme.muted; }
+            Reach { radius: parent.border-radius; away: 0px; used => { root.picked(i == 1); } }
         }
     }
 }
@@ -44,7 +47,8 @@ component Card inherits Rectangle {
     width: 112px;
     height: 74px;
     border-radius: 12px * Theme.corner;
-    background: p.on ? Theme.accent-container : ta.has-hover ? Theme.highest : Theme.raised;
+    background: p.on ? Theme.accent-container : ta.pressed ? Theme.highest.mix(Theme.foreground, 92%) : ta.has-hover || rt.has-hover ? Theme.highest : Theme.raised;
+    animate background { duration: Theme.t-hover; }
     accessible-role: button;
     accessible-label: p.name;
     accessible-checked: p.on;
@@ -60,12 +64,12 @@ component Card inherits Rectangle {
         y: 46px;
         width: parent.width - 20px;
         text: root.p.name;
-        font-size: 13px;
+        font-size: 12.5px;
         font-weight: 600;
         color: root.p.on ? Theme.on-accent-container : Theme.muted;
         overflow: elide;
     }
-    if root.p.own && (ta.has-hover || rt.has-hover): Rectangle { }
+    Reach { radius: root.border-radius; away: 2px; used => { root.clicked(); } }
     rt := TouchArea {
         x: parent.width - 24px;
         y: 2px;
@@ -74,8 +78,19 @@ component Card inherits Rectangle {
         enabled: root.p.own;
         mouse-cursor: pointer;
         clicked => { root.removed(); }
+        if root.p.own: gone := Reach {
+            radius: 11px;
+            away: 0px;
+            accessible-role: button;
+            accessible-label: "Remove " + root.p.name;
+            accessible-action-default => { root.removed(); }
+            used => { root.removed(); }
+            came => { root.on-gone = true; }
+            changed has-focus => { root.on-gone = self.has-focus; }
+        }
     }
-    if root.p.own && (ta.has-hover || rt.has-hover): Image {
+    property <bool> on-gone;
+    if root.p.own && (ta.has-hover || rt.has-hover || root.on-gone): Image {
         x: parent.width - 19px;
         y: 7px;
         width: 12px;
@@ -106,7 +121,7 @@ component Stage inherits Rectangle {
         y: level(g);
         height: 1px;
         background: Theme.border.transparentize(g == 0 ? 0.4 : 0.75);
-        Text { x: parent.width - self.width; y: -16px; text: (g > 0 ? "+" : "") + g; font-size: 10px; color: Theme.outline; }
+        Text { x: parent.width - self.width; y: -16px; text: (g > 0 ? "+" : "") + g; font-size: 11px; color: Theme.muted; }
     }
     // Where the effect under the pointer works.
     if Sound.lit >= 0: Rectangle {
@@ -123,9 +138,16 @@ component Stage inherits Rectangle {
         height: self.r * 2;
         border-radius: self.r;
         border-width: 3px;
-        border-color: Theme.accent;
-        background: Theme.low;
+        border-color: Theme.lit;
+        background: root.held == i ? Theme.lit : Theme.low;
+        accessible-role: slider;
+        accessible-label: ["31", "62", "125", "250", "500", "1000", "2000", "4000", "8000", "16000"][i] + " hertz";
+        accessible-value: round(gain * 10) / 10 + " dB";
+        accessible-action-increment => { root.nudge(i, 1); }
+        accessible-action-decrement => { root.nudge(i, -1); }
+        Turn { radius: root.held == i ? 9px : 7px; by(n) => { root.nudge(i, n); } end(top) => { root.nudge(i, top ? 48 : -48); } }
     }
+    function nudge(i: int, n: float) { Sound.set("eq" + i, clamp(Sound.eq[i] + n * 0.5, -12, 12)); Sound.keep(); }
     ta := TouchArea {
         mouse-cursor: ns-resize;
         pointer-event(e) => {
@@ -151,7 +173,14 @@ component Dial inherits Rectangle {
     property <length> y0;
     width: 200px;
     height: 200px;
+    accessible-role: slider;
+    accessible-label: Sound.link ? "Speed and pitch" : "Speed";
+    accessible-value: round(Sound.speed * 100) / 100 + "×";
+    accessible-action-increment => { root.nudge(1); }
+    accessible-action-decrement => { root.nudge(-1); }
+    function nudge(n: float) { Sound.set("speed", Sound.speed + n * 0.01); Sound.keep(); }
     Image { width: 100%; height: 100%; source: Sound.dial; }
+    Turn { radius: 100px; away: -2px; by(n) => { root.nudge(n); } end(top) => { Sound.set("speed", 1); Sound.keep(); } }
     VerticalLayout {
         alignment: center;
         Text { text: round(Sound.speed * 100) / 100 + "×"; font-size: 30px; font-weight: 700; color: Theme.foreground; horizontal-alignment: center; }
@@ -200,7 +229,7 @@ component Range inherits VerticalLayout {
             y: 7px;
             height: 4px;
             border-radius: 2px;
-            background: root.all ? Theme.outline.transparentize(0.5) : Theme.accent.transparentize(0.25);
+            background: root.all ? Theme.outline.transparentize(0.5) : Theme.lit.transparentize(0.25);
         }
         for v in [root.low, root.high]: Rectangle {
             x: clamp(at(v) * parent.width - 4px, 0px, parent.width - 8px);
@@ -209,6 +238,17 @@ component Range inherits VerticalLayout {
             height: 14px;
             border-radius: 4px;
             background: root.all ? Theme.outline : Theme.foreground;
+            property <bool> top: v == root.high;
+            accessible-role: slider;
+            accessible-label: self.top ? "Up to" : "From";
+            accessible-value: said(v);
+            accessible-action-increment => { self.nudge(1); }
+            accessible-action-decrement => { self.nudge(-1); }
+            function nudge(n: float) {
+                if (self.top) { Sound.set-range(root.which, root.low, hz(at(root.high) + n * 0.02)); } else { Sound.set-range(root.which, hz(at(root.low) + n * 0.02), root.high); }
+                Sound.keep();
+            }
+            Turn { radius: 4px; by(n) => { parent.nudge(n); } end(right) => { parent.nudge(right ? 60 : -60); } }
         }
         ta := TouchArea {
             property <bool> upper;
@@ -232,7 +272,7 @@ component Range inherits VerticalLayout {
         Text {
             text: root.all ? "All frequencies" : said(root.low) + " – " + said(root.high);
             font-size: 11.5px;
-            color: root.all ? Theme.outline : Theme.lit;
+            color: root.all ? Theme.muted : Theme.lit;
             vertical-alignment: center;
             horizontal-stretch: 1;
         }
@@ -241,15 +281,18 @@ component Range inherits VerticalLayout {
             width: t.preferred-width + 14px;
             height: 22px;
             border-radius: 11px;
-            background: on ? Theme.accent-container : ct.has-hover ? Theme.hover : transparent;
-            accessible-role: button;
+            background: on ? Theme.accent-container : ct.pressed ? Theme.pressed : ct.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.t-hover; }
+            accessible-role: radio-button;
             accessible-label: r.name;
             accessible-checked: on;
+            accessible-action-default => { Sound.set-range(root.which, r.low, r.high); Sound.keep(); }
             ct := TouchArea {
                 mouse-cursor: pointer;
                 clicked => { Sound.set-range(root.which, r.low, r.high); Sound.keep(); }
             }
             t := Text { text: r.name; font-size: 11.5px; font-weight: 500; color: on ? Theme.on-accent-container : Theme.muted; }
+            Reach { radius: 11px; away: 0px; used => { Sound.set-range(root.which, r.low, r.high); Sound.keep(); } }
         }
     }
 }
@@ -271,10 +314,19 @@ component Knob inherits VerticalLayout {
         Text { text: root.label; font-size: 14px; font-weight: 500; color: Theme.foreground; horizontal-stretch: 1; }
         Text { text: root.shown; font-size: 13px; color: Theme.muted; }
     }
+    function nudge(n: float) {
+        Sound.set(root.key, clamp(root.value + n * (root.high - root.low) * 0.02, root.low, root.high));
+        Sound.keep();
+    }
     Bar {
         always-knob: true;
-        fill: Theme.accent;
+        fill: Theme.lit;
         value: (root.value - root.low) / (root.high - root.low);
+        accessible-label: root.label;
+        accessible-value: root.shown;
+        accessible-action-increment => { root.nudge(1); }
+        accessible-action-decrement => { root.nudge(-1); }
+        Turn { radius: 8px; by(n) => { root.nudge(n); } end(top) => { root.nudge(top ? 60 : -60); } }
         moved(v) => { Sound.set(root.key, root.low + v * (root.high - root.low)); }
         released(v) => {
             Sound.set(root.key, root.low + v * (root.high - root.low));
@@ -285,15 +337,33 @@ component Knob inherits VerticalLayout {
 }
 
 export component SoundLayer inherits Rectangle {
-    Scrim { }
+    in property <bool> leaving;
+    // What scrolls is all inside the card, so nothing is painted under it that it hides.
+    Scrim {
+        leaving: root.leaving;
+        property <length> from: ceil((card.y + card.solid-from) / 1px) * 1px;
+        property <length> to: floor((card.y + card.solid-to) / 1px) * 1px;
+        hole-x: ceil(card.x / 1px) * 1px + 2px;
+        hole-y: self.from;
+        hole-width: card.still ? floor((card.x + card.width) / 1px) * 1px - 2px - self.hole-x : 0px;
+        hole-height: max(0px, self.to - self.from);
+    }
+    first := KeysIn { leaving: root.leaving; }
     function percent(v: float) -> string { return v < 0.005 ? "Off" : round(v * 100) + "%"; }
-    TouchArea { clicked => { Sound.shown = false; } }
-    Sheet {
+    TouchArea { enabled: !root.leaving; clicked => { Sound.shown = false; } }
+    card := Sheet {
+        leaving: root.leaving;
         width: min(980px, root.width - 48px);
         height: min(body.preferred-height, root.height - 112px);
         fill: Theme.low;
         TouchArea { }
-        Flickable {
+        view := Flickable {
+            // It follows the keyboard.
+            property <int> came: Reached.times;
+            changed came => {
+                if (Reached.top < self.absolute-position.y + 16px) { self.content-y = min(0px, self.content-y + self.absolute-position.y + 40px - Reached.top); }
+                else if (Reached.top + Reached.tall + 24px > self.absolute-position.y + self.height) { self.content-y = max(min(0px, self.height - self.content-height), self.content-y - (Reached.top + Reached.tall + 24px - self.absolute-position.y - self.height)); }
+            }
             content-height: body.preferred-height;
             content-width: self.width;
             body := VerticalLayout {
@@ -335,21 +405,24 @@ export component SoundLayer inherits Rectangle {
                         width: 56px;
                         height: 74px;
                         border-radius: 12px * Theme.corner;
-                        background: nt.has-hover ? Theme.highest : Theme.raised;
+                        background: nt.pressed ? Theme.highest.mix(Theme.foreground, 92%) : nt.has-hover ? Theme.highest : Theme.raised;
+                        animate background { duration: Theme.t-hover; }
                         accessible-role: button;
                         accessible-label: "Keep this sound as a preset";
+                        accessible-action-default => { Sound.save-preset(); }
                         nt := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { Sound.save-preset(); }
                         }
-                        Image { source: Icons.add; width: 20px; height: 20px; colorize: Theme.muted; }
+                        Image { source: Icons.add; width: 20px; height: 20px; colorize: nt.has-hover ? Theme.foreground : Theme.muted; }
+                        Reach { radius: parent.border-radius; away: 2px; used => { Sound.save-preset(); } }
                     }
                 }
                 if Sound.naming != "": HorizontalLayout {
                     alignment: start;
                     spacing: 8px;
                     Text { text: "Name"; font-size: 13.5px; color: Theme.muted; vertical-alignment: center; }
-                    name := Field { width: 260px; height: 38px; text: Sound.naming; }
+                    name := Field { width: 260px; height: 38px; text: Sound.naming; init => { self.take(); } done => { Sound.rename(self.text); } }
                     Button { height: 38px; primary: true; text: "Save"; clicked => { Sound.rename(name.text); } }
                 }
                 HorizontalLayout {
@@ -413,7 +486,9 @@ export component SoundLayer inherits Rectangle {
                 }
             }
         }
+        More { y: parent.height - self.height; shown: view.content-y > view.height - view.content-height + 4px; ground: Theme.low; }
     }
+    KeysRound { round => { first.focus(); } }
 }
 
 component SleepChip inherits Rectangle {
@@ -423,7 +498,8 @@ component SleepChip inherits Rectangle {
     height: 36px;
     min-width: t.preferred-width + 28px;
     border-radius: 18px;
-    background: on ? Theme.accent-container : ta.has-hover ? Theme.highest : Theme.raised;
+    background: on ? Theme.accent-container : ta.pressed ? Theme.highest.mix(Theme.foreground, 92%) : ta.has-hover ? Theme.highest : Theme.raised;
+    animate background { duration: Theme.t-hover; }
     accessible-role: button;
     accessible-label: text;
     accessible-checked: on;
@@ -433,12 +509,16 @@ component SleepChip inherits Rectangle {
         clicked => { root.clicked(); }
     }
     t := Text { text: root.text; font-size: 13.5px; font-weight: 600; color: root.on ? Theme.on-accent-container : Theme.foreground; }
+    Reach { radius: 18px; away: 1px; used => { root.clicked(); } }
 }
 
 // The sleep timer's own card, over the button that opens it.
 export component SleepLayer inherits Rectangle {
-    TouchArea { clicked => { Sleep.shown = false; } }
+    in property <bool> leaving;
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Sleep.shown = false; } }
     Sheet {
+        leaving: root.leaving;
         x: root.width - self.width - 16px;
         y: root.height - self.height - 96px;
         width: 340px;
@@ -495,16 +575,23 @@ export component SleepLayer inherits Rectangle {
                             property <bool> on: abs(Sleep.fade - f.seconds) < 1;
                             width: ft.preferred-width + 20px;
                             border-radius: 9px * Theme.corner;
-                            background: on ? Theme.accent-container : fa.has-hover ? Theme.hover : transparent;
+                            background: on ? Theme.accent-container : fa.pressed ? Theme.pressed : fa.has-hover ? Theme.hover : transparent;
+                            animate background { duration: Theme.t-hover; }
+                            accessible-role: radio-button;
+                            accessible-label: "Fade out over " + f.label;
+                            accessible-checked: on;
+                            accessible-action-default => { Sleep.set-fade(f.seconds); }
                             fa := TouchArea {
                                 mouse-cursor: pointer;
                                 clicked => { Sleep.set-fade(f.seconds); }
                             }
                             ft := Text { text: f.label; font-size: 12.5px; font-weight: 500; color: on ? Theme.on-accent-container : Theme.muted; }
+                            Reach { radius: parent.border-radius; away: 0px; used => { Sleep.set-fade(f.seconds); } }
                         }
                     }
                 }
             }
         }
     }
+    KeysRound { round => { first.focus(); } }
 }

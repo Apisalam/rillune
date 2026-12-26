@@ -18,12 +18,35 @@ use rillune_core::{
     update,
     work::Ticket,
 };
+use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
-    sync::{Arc, Condvar, Mutex, MutexGuard},
+    sync::{
+        Arc, Condvar, Mutex, MutexGuard,
+        atomic::{AtomicU64, Ordering},
+    },
     time::{Duration, Instant},
 };
+
+/// Requests that only read. Everything else may have changed what the app shows, and tells
+/// whoever waits; told for these too, the app was answered with all of its state for every
+/// frame of the visualiser and every page it opened.
+pub(crate) const READS: &[&str] = &[
+    "state", "queue", "library", "history", "groups", "group", "playlists", "playlist", "search", "home", "page", "following", "artist_about", "computers", "steer_now", "radio",
+    "lyrics", "cover", "accounts", "update_due", "update_progress", "settings", "storage", "presets", "save", "look", "phone", "front", "songs_of", "taste", "find", "around",
+    "playlist_page", "playlist_ideas", "playlist_text", "outline", "translate", "bars", "devices", "downloads", "download_news", "download_about", "stats",
+];
+/// While a song plays the app hears from the player this often, and rests longer when none does.
+const PLAYING: Duration = Duration::from_secs(1);
+const RESTING: Duration = Duration::from_secs(3);
+/// What stirs many times a second is told this often.
+const STIRRED: Duration = Duration::from_millis(400);
+/// The place in the song is news when it is this many seconds from where time alone took it.
+const JUMP: f64 = 0.75;
+/// The same while it stands still, where nothing would put it right a second later.
+const STEP: f64 = 0.05;
 
 pub(crate) struct Inner {
     pub(crate) engine: Engine,
@@ -41,17 +64,93 @@ pub(crate) struct Inner {
     steer: Mutex<Option<(rillune_core::remote::Link, rillune_core::remote::Now, String)>>,
     /// The DJ's set that plays, and the last line it said (with a count, so each is said once).
     dj: Mutex<(rillune_core::dj::Playing, u64, String)>,
-    /// A TIDAL sign-in waiting for TIDAL's page to send the listener back.
-    tidal: Mutex<Option<rillune_core::source::tidal::Pkce>>,
     pub(crate) more: More,
     making: Mutex<()>,
     /// How far the update's download is: bytes so far, and in all.
     fetched: Mutex<(u64, u64)>,
     /// Raised whenever there is something new to show.
-    version: Mutex<u64>,
+    told: Mutex<Told>,
     changed: Condvar,
+    /// How many songs had their gaps filled in when the app was last told.
+    filled: AtomicU64,
+    /// The list that is on the disk, by a digest of it.
+    saved: Mutex<Option<u64>>,
+    pub(crate) rest: crate::rest::Rest,
 }
 pub struct Player(pub(crate) Arc<Inner>);
+
+struct Told {
+    version: u64,
+    /// Something small has moved since, and is told when the time comes.
+    stirred: bool,
+    at: Instant,
+}
+impl Told {
+    fn step(&mut self) {
+        (self.version, self.stirred, self.at) = (self.version + 1, false, Instant::now());
+    }
+}
+
+/// Where in the queue the listener is, kept apart from it: the place moves all the time, and
+/// the list, which can be megabytes, does not.
+#[derive(Default, Serialize, Deserialize)]
+#[serde(default)]
+struct Mark {
+    id: String,
+    index: Option<usize>,
+    position: f32,
+}
+impl Mark {
+    fn of(st: &State) -> Self {
+        Self { id: st.queue.current().map(|t| t.id.clone()).unwrap_or_default(), index: st.queue.current, position: st.position }
+    }
+    /// Only on the list it was made for: the song is where the mark says.
+    fn put(self, q: &mut Queue) {
+        if self.index.is_none_or(|i| q.tracks.get(i).is_some_and(|t| t.id == self.id)) {
+            (q.current, q.position) = (self.index, if self.position.is_finite() { self.position.max(0.) } else { 0. });
+        }
+    }
+}
+
+/// What the app shows of the engine, as it was a moment ago.
+pub(crate) struct Shown {
+    list: u64,
+    track: Option<Track>,
+    rest: (Option<usize>, u8, bool, bool, bool, bool, u32),
+    status: String,
+    elsewhere: Option<rillune_core::devices::Elsewhere>,
+    position: f64,
+    speed: f64,
+    pub(crate) at: Instant,
+}
+impl Shown {
+    pub(crate) fn of(st: &State, speed: f64) -> Self {
+        let q = &st.queue;
+        let mut list = DefaultHasher::new();
+        q.tracks.iter().for_each(|t| t.id.hash(&mut list));
+        q.continued.hash(&mut list);
+        Self {
+            list: list.finish(),
+            track: q.current().cloned(),
+            rest: (q.current, q.repeat, q.shuffle, q.smart, st.playing, st.loading, st.duration.to_bits()),
+            status: st.status.clone(),
+            elsewhere: st.elsewhere.clone(),
+            position: f64::from(st.position),
+            speed,
+            at: Instant::now(),
+        }
+    }
+    /// Whether anything but time has moved on from here to `now`.
+    pub(crate) fn moved(&self, now: &Self) -> bool {
+        let goes = self.rest.4 && !self.rest.5;
+        let passed = if goes { now.at.duration_since(self.at).as_secs_f64() * self.speed } else { 0. };
+        (self.list, self.rest) != (now.list, now.rest)
+            || self.status != now.status
+            || self.elsewhere != now.elsewhere
+            || self.track != now.track
+            || (now.position - self.position - passed).abs() > if goes { JUMP } else { STEP }
+    }
+}
 
 /// What Last.fm said last.
 #[derive(Default)]
@@ -75,21 +174,41 @@ pub(crate) fn at(v: &Value, key: &str) -> usize {
     v[key].as_u64().unwrap_or_default() as usize
 }
 pub(crate) fn tracks(v: &Value) -> Result<Vec<Track>> {
-    serde_json::from_value(v.clone()).context("That is not a list of songs")
+    Vec::deserialize(v).context("That is not a list of songs")
 }
 
 impl Inner {
     pub(crate) fn raise(&self) {
-        *hold(&self.version) += 1;
+        hold(&self.told).step();
         self.changed.notify_all();
+    }
+    /// Something small has moved: told soon, and together with whatever else moves until then.
+    pub(crate) fn stir(&self) {
+        let mut told = hold(&self.told);
+        if !std::mem::replace(&mut told.stirred, true) {
+            self.changed.notify_all();
+        }
+    }
+    /// How fast the place in the song moves.
+    fn speed(&self, st: &State) -> f64 {
+        if st.elsewhere.is_some() { 1. } else { f64::from(hold(&self.settings).speed.clamp(0.4, 2.5)) }
     }
     pub(crate) fn tools(&self) -> Tools {
         Tools::discover("", "")
     }
-    fn save_queue(&self, st: &State) {
-        let mut q = st.queue.as_ref().clone();
-        q.position = st.position;
-        let _ = hold(&self.store).save_state("queue", &q);
+    pub(crate) fn save_queue(&self, st: &State) {
+        let mut q = Queue { current: None, position: 0., ..st.queue.as_ref().clone() };
+        let mut digest = DefaultHasher::new();
+        serde_json::to_vec(&q).unwrap_or_default().hash(&mut digest);
+        let digest = Some(digest.finish());
+        let mut saved = hold(&self.saved);
+        let store = hold(&self.store);
+        // The list is written when it is another one, and the place in it every time.
+        if *saved != digest {
+            (q.current, q.position) = (st.queue.current, st.position);
+            *saved = store.save_state("queue", &q).ok().and(digest);
+        }
+        let _ = store.save_state("queue_at", &Some(Mark::of(st)));
     }
     fn heard(&self, track: &Track, skipped: bool) {
         let seconds = f64::from(self.engine.state().duration);
@@ -157,10 +276,11 @@ impl Inner {
         });
         let sleep = hold(&self.sleep);
         json!({
-            "version": *hold(&self.version),
+            "version": hold(&self.told).version,
             "filled": rillune_core::musicbrainz::filled(),
             "track": current,
             "position": st.position,
+            "speed": self.speed(&st),
             "duration": if st.duration > 0. { f64::from(st.duration) } else { q.current().map_or(0., |t| t.duration) },
             "playing": st.playing,
             "loading": st.loading,
@@ -175,6 +295,7 @@ impl Inner {
             "under_way": self.under_way(),
             "continued": q.continued,
             "sleep_left": sleep.remaining(Instant::now()).map(|d| d.as_secs()),
+            "mix": crate::made::near(&st),
             "dj_said": dj_said,
             "dj_line": dj_line,
             "sleep_whole": sleep.minutes().map(|m| m * 60),
@@ -209,6 +330,9 @@ impl Player {
         let mut queue: Queue = store.state("queue").unwrap_or_default();
         queue.tracks.truncate(5000);
         queue.current = queue.current.filter(|i| *i < queue.tracks.len());
+        if let Some(mark) = store.state::<Option<Mark>>("queue_at").unwrap_or_default() {
+            mark.put(&mut queue);
+        }
         queue.resume_playing = false;
         subsonic::load(&dir);
         source::spotify::forget_sign_in(&dir);
@@ -232,27 +356,49 @@ impl Player {
             mixes: Mutex::new(mixes::Kept::load(&dir)),
             steer: Mutex::new(None),
             dj: Mutex::new(Default::default()),
-            tidal: Mutex::new(None),
             making: Mutex::default(),
             data: dir,
-            version: Mutex::new(1),
+            told: Mutex::new(Told { version: 1, stirred: false, at: Instant::now() }),
             changed: Condvar::new(),
+            filled: AtomicU64::new(rillune_core::musicbrainz::filled()),
+            saved: Mutex::default(),
+            rest: Default::default(),
         });
         let keeper = inner.clone();
         std::thread::Builder::new().name("rillune-keeper".into()).spawn(move || keep(&keeper))?;
         Ok(Self(inner))
     }
 
-    /// What plays, as soon as it differs from `since`, or after a second.
+    /// What plays, as soon as it differs from `since`; after a second while a song plays, and
+    /// after three, in two words, while none does.
     pub fn wait(&self, since: u64) -> Value {
-        let version = hold(&self.0.version);
-        let (version, _) = self
-            .0
-            .changed
-            .wait_timeout_while(version, Duration::from_secs(1), |v| *v == since)
-            .unwrap_or_else(|p| p.into_inner());
-        drop(version);
-        self.0.state()
+        let p = &*self.0;
+        let playing = p.engine.state().playing;
+        let until = Instant::now() + if playing { PLAYING } else { RESTING };
+        let mut told = hold(&p.told);
+        while told.version == since {
+            let now = Instant::now();
+            let due = told.at + STIRRED;
+            if told.stirred && now >= due {
+                told.step();
+                break;
+            }
+            if now >= until {
+                drop(told);
+                // Songs whose gaps were filled in are shown as they are now.
+                let filled = rillune_core::musicbrainz::filled();
+                if p.filled.swap(filled, Ordering::Relaxed) != filled {
+                    p.raise();
+                } else if !playing {
+                    return json!({"version": since, "playing": false});
+                }
+                return p.state();
+            }
+            let next = if told.stirred { due.min(until) } else { until };
+            told = p.changed.wait_timeout(told, next - now).unwrap_or_else(|p| p.into_inner()).0;
+        }
+        drop(told);
+        p.state()
     }
 
     pub fn call(&self, v: &Value) -> Result<Value> {
@@ -277,6 +423,7 @@ impl Player {
             "pause" => done(p.engine.send(Command::Pause)),
             "renew" => done(p.engine.send(Command::Renew)),
             "stop" => done(p.engine.send(Command::Stop)),
+            "previous" if p.moved_back() => Ok(Value::Bool(true)),
             "previous" => done(p.engine.send(Command::Previous)),
             "next" => {
                 if let Some(track) = p.engine.state().queue.current().cloned() {
@@ -285,15 +432,19 @@ impl Player {
                 done(p.engine.send(Command::Next))
             }
             "select" => done(p.engine.send(Command::Select(at(v, "index")))),
-            "seek" => done(p.engine.send(Command::Seek(number(v, "to").max(0.) as f32))),
+            "seek" => {
+                let to = number(v, "to").clamp(0., 1e6) as f32;
+                p.moved_to(to);
+                done(p.engine.send(Command::Seek(to)))
+            }
             "volume" => {
                 let to = number(v, "to").clamp(0., 1.) as f32;
                 hold(&p.settings).volume = to;
                 done(p.engine.send(Command::Volume(to)))
             }
             "shuffle" => {
-                let store = hold(&p.store);
                 let settings = hold(&p.settings).clone();
+                let store = hold(&p.store);
                 p.queue_change(|q| {
                     q.cycle_shuffle();
                     recommend::fill_smart(q, &store, &settings);
@@ -363,8 +514,8 @@ impl Player {
                 let kind = text(v, "kind");
                 // What the listener kept, as on the desktop: through a liked song, a
                 // playlist or a file of their own.
-                let mut kept = store.page("", "Liked", "Title", 0, 2000)?;
-                kept.extend(store.page("", "Local", "Title", 0, 2000)?);
+                let mut kept = whole(&store, "Liked", "Title", 2000)?;
+                kept.extend(whole(&store, "Local", "Title", 2000)?);
                 for (id, _) in store.playlists()? {
                     kept.extend(store.playlist(id)?);
                 }
@@ -424,33 +575,31 @@ impl Player {
             // ---- the services
             "search" => {
                 let query = text(v, "query");
-                let found = match text(v, "source") {
-                    s if s == archive::SOURCE => archive::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
-                    s if s == subsonic::SOURCE => subsonic::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
-                    s if s == soundcloud::SOURCE => soundcloud::search(query, &ticket).map(|t| json!({"tracks": p.known(t), "cards": []})),
+                let kept = |list: Vec<Track>| {
+                    let _ = hold(&p.store).ingest_all(&list);
+                    p.known(list)
+                };
+                match text(v, "source") {
+                    s if s == archive::SOURCE => archive::search(query, &ticket).map(|t| json!({"tracks": kept(t), "cards": []})),
+                    s if s == subsonic::SOURCE => subsonic::search(query, &ticket).map(|t| json!({"tracks": kept(t), "cards": []})),
+                    s if s == soundcloud::SOURCE => soundcloud::search(query, &ticket).map(|t| json!({"tracks": kept(t), "cards": []})),
                     s if s == rillune_core::source::tidal::SOURCE => {
                         use rillune_core::source::tidal;
-                        let account = tidal::fresh(&p.data)?;
+                        let tidal = tidal::catalogue();
                         // The songs, and the artists, records and playlists, asked at the same time.
                         let (songs, cards) = std::thread::scope(|s| {
-                            let cards = s.spawn(|| tidal::search_cards(&account, query).unwrap_or_default());
-                            (tidal::search(&account, query), cards.join().unwrap_or_default())
+                            let cards = s.spawn(|| tidal.cards(&p.data, query).unwrap_or_default());
+                            (tidal.search(&p.data, query), cards.join().unwrap_or_default())
                         });
-                        songs.map(|t| json!({"tracks": p.known(t), "cards": cards}))
+                        songs.map(|t| json!({"tracks": kept(t), "cards": cards}))
                     }
                     "Local" => Ok(json!({"tracks": hold(&p.store).page(query, "", "Title", 0, 60)?, "cards": []})),
                     _ => {
                         let filter = Filter::from_chip(text(v, "chip"));
                         let songs = if filter == Filter::All { Filter::Songs } else { filter };
-                        ytm::search(query, songs, &ticket).map(|f| json!({"tracks": p.known(f.tracks), "cards": f.cards}))
+                        ytm::search(query, songs, &ticket).map(|f| json!({"tracks": kept(f.tracks), "cards": f.cards}))
                     }
-                };
-                if let Ok(v) = &found
-                    && let Ok(list) = tracks(&v["tracks"])
-                {
-                    let _ = hold(&p.store).ingest_all(&list);
                 }
-                found
             }
             "home" => {
                 let offline = hold(&p.settings).offline;
@@ -464,7 +613,7 @@ impl Player {
                 // The listener's own TIDAL, first: one row, its cards marked as TIDAL's.
                 if !offline && rillune_core::source::tidal::signed_in() {
                     use rillune_core::source::tidal;
-                    let mine = tidal::fresh(&p.data).map(|a| tidal::yours(&a)).unwrap_or_default();
+                    let mine = tidal::catalogue().yours(&p.data).unwrap_or_default();
                     let mut list: Vec<Value> = mine.iter().map(|s| json!(s)).collect();
                     list.extend(all.as_array().cloned().unwrap_or_default());
                     all = json!(list);
@@ -515,7 +664,7 @@ impl Player {
                 ))
             }
             "page" => match text(v, "id") {
-                id if id.starts_with("tidal:") => rillune_core::source::tidal::fresh(&p.data).and_then(|a| rillune_core::source::tidal::page(&a, id)),
+                id if id.starts_with("tidal:") => rillune_core::source::tidal::catalogue().page(&p.data, id),
                 id => ytm::page(id, &ticket),
             }
             .map(|mut page| {
@@ -542,6 +691,46 @@ impl Player {
                 Ok(json!(on))
             }
             "following" => Ok(json!(hold(&p.mixes).follows(text(v, "id"), text(v, "name")))),
+            // A few words about the artist, and their whole work on one line by year: from
+            // MusicBrainz (the facts, CC0) and Wikipedia (the words, CC BY-SA 4.0), kept a
+            // week. `known` are the titles the page shows, to tell two of a name apart.
+            "artist_about" => {
+                use rillune_core::about::{self, Ask, Form};
+                let service = text(v, "service").to_owned();
+                let known = v["known"].as_array().into_iter().flatten().filter_map(|x| x.as_str().map(str::to_owned)).collect();
+                let ask = Ask { name: text(v, "name").to_owned(), service: service.clone(), known, language: text(v, "language").to_owned() };
+                let offline = hold(&p.settings).offline;
+                let about = about::look(&p.data.join("about"), &ask, offline);
+                Ok(match about.filter(about::About::found) {
+                    Some(a) => {
+                        let mut last = 0u16;
+                        let works: Vec<Value> = a
+                            .works
+                            .iter()
+                            .map(|w| {
+                                let start = w.year != last;
+                                last = w.year;
+                                json!({"title": w.title, "year": w.year, "form": w.form.label(), "album": w.form == Form::Album, "yearStart": start, "id": w.id})
+                            })
+                            .collect();
+                        let has_text = !a.text.is_empty();
+                        json!({
+                            "shown": true,
+                            "facts": a.facts(),
+                            "members": a.members_line(),
+                            "source": a.source(),
+                            "text": a.text,
+                            "brief": a.short(),
+                            "article": a.article,
+                            "licence": if has_text { about::LICENCE } else { "" },
+                            "licenceName": if has_text { about::LICENCE_NAME } else { "" },
+                            "tidal": v["tidal"].as_bool().unwrap_or_else(|| service.starts_with("tidal:")),
+                            "works": works,
+                        })
+                    }
+                    None => json!({"shown": false}),
+                })
+            }
             // ---- the DJ
             // The DJ is off everywhere until its voice is good enough.
             "dj_sets" if !rillune_core::dj::ON => Ok(json!([])),
@@ -676,26 +865,39 @@ impl Player {
                 subsonic::sign_out();
                 Ok(json!(true))
             }
-            // TIDAL, on its own page in the browser; the page sends the listener back to the app.
+            // TIDAL, on its own page in the browser. The browser brings the listener back to the
+            // app when it can; when it cannot — TIDAL's page very often ends on one that cannot be
+            // found, with the answer still in the bar — the listener copies the address and the app
+            // finishes the sign-in with it. Both ways go through the same waiting sign-in, and its
+            // code is spent once, whichever of them arrives first.
             "tidal" => {
                 use rillune_core::source::tidal;
-                let client = tidal::client_id(&hold(&p.settings).tidal_client).ok_or_else(|| anyhow::anyhow!("This build has no TIDAL client ID. Put yours in the settings."))?;
-                let pkce = tidal::Pkce::new();
-                let url = tidal::sign_in_url(&client, tidal::PHONE_REDIRECT, &pkce);
-                *hold(&p.tidal) = Some(pkce);
-                Ok(json!(url))
+                let client = tidal::client_id(&hold(&p.settings).tidal_client).ok_or_else(|| anyhow::anyhow!(tidal::MISSING))?;
+                Ok(json!(tidal::begin_sign_in(&client, tidal::PHONE_REDIRECT, |_| {})))
             }
             "tidal_finish" => {
                 use rillune_core::source::tidal;
-                let (code, state) = tidal::returned(text(v, "link")).ok_or_else(|| anyhow::anyhow!("TIDAL did not sign you in."))?;
-                let pkce = hold(&p.tidal).take().filter(|k| k.state == state).ok_or_else(|| anyhow::anyhow!("This answer was not for this sign-in. Try again."))?;
-                let client = tidal::client_id(&hold(&p.settings).tidal_client).unwrap_or_default();
-                let account = tidal::finish_sign_in(&client, tidal::PHONE_REDIRECT, &code, &pkce)?;
-                account.save(&p.data)?;
+                // The link is what came back: the address of the app, or anything the listener
+                // copied out of the browser, down to the code on its own.
+                tidal::paste_sign_in(&p.data, &text(v, "link"))?;
                 Ok(json!(true))
             }
             "tidal_out" => {
-                rillune_core::source::tidal::Account::forget(&p.data);
+                use rillune_core::source::tidal;
+                tidal::Account::forget(&p.data);
+                tidal::cancel_sign_in();
+                // Search no longer looks only in a TIDAL the listener has left: it looks everywhere.
+                let was_tidal = {
+                    let mut phone = hold(&p.more.phone);
+                    let was = phone.source == tidal::SOURCE;
+                    if was {
+                        phone.source.clear();
+                    }
+                    was
+                };
+                if was_tidal {
+                    p.keep_phone();
+                }
                 Ok(json!(true))
             }
             "accounts" => {
@@ -705,18 +907,31 @@ impl Player {
                 Ok(json!({
                     "server": subsonic::account().map(|a| json!({"server": a.server, "user": a.user})),
                     "tidal": {"offered": rillune_core::source::tidal::OFFERED, "in": rillune_core::source::tidal::signed_in(), "ready": rillune_core::source::tidal::client_id(&settings.tidal_client).is_some(),
-                        "about": rillune_core::source::tidal::ABOUT, "previews": rillune_core::source::tidal::previews_only()},
+                        // The client ID in use, whether it is the listener's own, and what is
+                        // the matter with the sign-in, if anything is.
+                        "client": rillune_core::source::tidal::client_id(&settings.tidal_client),
+                        "own": rillune_core::source::tidal::checked(&settings.tidal_client).is_ok(),
+                        "trouble": match rillune_core::source::tidal::trouble() {
+                            Some(rillune_core::source::tidal::Trouble::Ended) => "TIDAL ended your sign-in. Sign in again to go on.".to_owned(),
+                            Some(rillune_core::source::tidal::Trouble::NotRenewed(why)) => format!("The sign-in could not be renewed just now. {why}"),
+                            None => String::new(),
+                        },
+                        "about": rillune_core::source::tidal::ABOUT, "previews": rillune_core::source::tidal::plays_previews(),
+                        // A sign-in that waits for the browser: how many seconds it has left, and
+                        // its page, for a browser that did not open or a listener who wants it again.
+                        "left": rillune_core::source::tidal::sign_in_waited().map(|w| rillune_core::source::tidal::WAIT.saturating_sub(w).as_secs()),
+                        "page": rillune_core::source::tidal::sign_in_page()},
                     "lastfm": {"user": fm.user, "note": fm.note, "link": fm.link,
                         "ready": !settings.lastfm_key.is_empty() && !settings.lastfm_secret.is_empty()},
                 }))
             }
             "lastfm" => {
-                let settings = hold(&p.settings);
+                let (key, secret) = {
+                    let s = hold(&p.settings);
+                    (s.lastfm_key.clone(), s.lastfm_secret.clone())
+                };
                 *hold(&p.fm) = Fm { note: "Asking Last.fm for a sign-in page…".into(), ..Fm::default() };
-                p.lastfm.send(lastfm::Job::Account {
-                    key: settings.lastfm_key.clone(),
-                    secret: settings.lastfm_secret.clone(),
-                });
+                p.lastfm.send(lastfm::Job::Account { key, secret });
                 p.lastfm.send(lastfm::Job::Connect);
                 Ok(json!(true))
             }
@@ -773,8 +988,9 @@ impl Player {
             }
             // ---- settings
             "settings" => {
-                let mut s = serde_json::to_value(&*hold(&p.settings))?;
-                s["linked"] = json!(hold(&p.settings).linked());
+                let settings = hold(&p.settings).clone();
+                let mut s = serde_json::to_value(&settings)?;
+                s["linked"] = json!(settings.linked());
                 // Keys and secrets are written from the app and never read back into it.
                 for hidden in ["lastfm_secret", "deepl_key"] {
                     s[hidden] = json!("");
@@ -782,6 +998,9 @@ impl Player {
                 Ok(s)
             }
             "set" => {
+                // The library is held before the settings wherever both are: the other way round,
+                // this and Smart Shuffle could wait for each other for ever.
+                let store = hold(&p.store);
                 let mut settings = hold(&p.settings);
                 let mut all = serde_json::to_value(&*settings)?;
                 // Speed and pitch are one control, moved as every edition moves them.
@@ -809,8 +1028,18 @@ impl Player {
                 if let Some(p) = values.get("preset") {
                     next.apply_preset(&serde_json::from_value(p.clone()).context("That is not a preset")?);
                 }
+                // TIDAL's client ID is checked, and another one signs out of the one before it.
+                if let Some(typed) = values.get("tidal_client").and_then(Value::as_str) {
+                    use rillune_core::source::tidal;
+                    next.tidal_client = settings.tidal_client.clone();
+                    if typed.trim().is_empty() {
+                        tidal::restore_default(&p.data, &mut next);
+                    } else {
+                        tidal::configure(&p.data, &mut next, typed).map_err(|why| anyhow::anyhow!(why))?;
+                    }
+                }
                 *settings = next.clone();
-                hold(&p.store).save_state("settings", &next)?;
+                store.save_state("settings", &next)?;
                 done(p.engine.send(Command::Settings(next)))
             }
             "storage" => {
@@ -838,7 +1067,8 @@ impl Player {
                     "queue" => sleep.end_of_queue(),
                     "plus" => sleep.add_five(Instant::now()),
                     minutes => match minutes.parse() {
-                        Ok(m) => sleep.set_minutes(m, Instant::now()),
+                        // A day at most: past the end of the clock there is no time to add to.
+                        Ok(m) => sleep.set_minutes(u32::min(m, 24 * 60), Instant::now()),
                         Err(_) => sleep.cancel(),
                     },
                 }
@@ -852,18 +1082,32 @@ impl Player {
                 p.save_queue(&p.engine.state());
                 Ok(json!(true))
             }
+            what if crate::made::knows(what) => p.made(v, &ticket),
             other => match p.more(other, v, &ticket) {
                 Some(answer) => answer,
                 None => bail!("There is nothing called {other}"),
             },
         };
-        p.raise();
+        if !READS.contains(&text(v, "do")) && !crate::made::only_reads(text(v, "do")) {
+            p.raise();
+        }
         answer
     }
 }
 
+/// All the songs of a kind, up to `most`: the library gives five hundred at a time.
+pub(crate) fn whole(store: &Store, kind: &str, sort: &str, most: usize) -> Result<Vec<Track>> {
+    const PAGE: usize = 500;
+    let many = store.count_kind("", kind)?.min(most);
+    let mut all = Vec::new();
+    for from in (0..many).step_by(PAGE) {
+        all.extend(store.page("", kind, sort, from, PAGE.min(many - from))?);
+    }
+    Ok(if many > PAGE { recommend::unique(all) } else { all })
+}
+
 /// The player's own clockwork, for as long as the app lives.
-fn keep(p: &Inner) {
+fn keep(p: &Arc<Inner>) {
     let mut seen = 0;
     // Coming back to the song it was closed on is not another play of it.
     let mut played = p.engine.state().queue.current().map(|t| t.id.clone()).unwrap_or_default();
@@ -872,6 +1116,7 @@ fn keep(p: &Inner) {
     let mut scale = 1f32;
     let mut clock = lastfm::Clock::default();
     let mut looked = Instant::now();
+    let mut shown = Shown::of(&p.engine.state(), 1.);
     loop {
         p.hear_lastfm();
         let elapsed = looked.elapsed().as_secs_f64();
@@ -879,7 +1124,12 @@ fn keep(p: &Inner) {
         let st = p.engine.state();
         if st.revision != seen {
             seen = st.revision;
-            p.raise();
+            // The engine speaks several times a second while a song plays, mostly to say that
+            // time went by, which the app counts for itself.
+            let now = Shown::of(&st, p.speed(&st));
+            if std::mem::replace(&mut shown, now).moved(&shown) {
+                p.raise();
+            }
         }
         if let Some(track) = st.queue.current().cloned() {
             clock.track(&track.id, unix_now());
@@ -907,7 +1157,7 @@ fn keep(p: &Inner) {
                 if !s.offline && let Some(next) = st.queue.next(true).and_then(|i| st.queue.tracks.get(i)) {
                     lyrics::prefetch(next, &p.data.join("lyrics"), &s.lyrics_source);
                 }
-                let picks = recommend::smart_picks(&st.queue, &hold(&p.store), &hold(&p.settings));
+                let picks = recommend::smart_picks(&st.queue, &hold(&p.store), &s);
                 if !picks.is_empty() {
                     let _ = p.engine.send(Command::Suggest(picks));
                 }
@@ -957,6 +1207,12 @@ fn keep(p: &Inner) {
                     let _ = p.engine.send(Command::Volume(settings.volume * scale));
                 }
             }
+        }
+        // The place is kept at once when the music stops: what Android ends while it is paused
+        // is given no time to write anything.
+        if p.turned(&st) {
+            saved = Instant::now();
+            p.save_queue(&st);
         }
         if st.playing && saved.elapsed() > Duration::from_secs(20) {
             saved = Instant::now();
@@ -1048,6 +1304,9 @@ mod tests {
         call(json!({"do": "set", "values": {"speed": 1.25, "lastfm_secret": "hush", "offline": true}}));
         let settings = call(json!({"do": "settings"}))["ok"].clone();
         assert_eq!((settings["speed"].as_f64(), settings["lastfm_secret"].as_str()), (Some(1.25), Some("")));
+        assert_eq!(settings["automix"], false, "off until somebody turns it on");
+        call(json!({"do": "set", "values": {"automix": true}}));
+        assert_eq!(call(json!({"do": "settings"}))["ok"]["automix"], true);
         assert!(call(json!({"do": "set", "values": {"spede": 1}}))["error"].is_string());
         assert!(call(json!({"do": "set", "values": {"speed": "fast"}}))["error"].is_string());
         let report = call(json!({"do": "stats", "range": "All time"}))["ok"].clone();
@@ -1056,6 +1315,43 @@ mod tests {
         let accounts = call(json!({"do": "accounts"}))["ok"].clone();
         assert!(accounts["server"].is_null() && accounts["lastfm"]["user"].is_null());
         assert_eq!(accounts["lastfm"]["ready"], false);
+        assert!(accounts["tidal"]["left"].is_null() && accounts["tidal"]["page"].is_null(), "no TIDAL sign-in waits: {accounts}");
+        // Signing out of TIDAL lets Search look everywhere again, and nothing is asked of TIDAL.
+        assert_eq!(call(json!({"do": "phone_set", "values": {"source": "TIDAL"}}))["ok"], true);
+        assert_eq!(call(json!({"do": "tidal_out"}))["ok"], true);
+        assert_eq!(call(json!({"do": "phone"}))["ok"]["source"], "", "Search looks everywhere after signing out");
+        assert_eq!(call(json!({"do": "phone_set", "values": {"source": "SoundCloud"}}))["ok"], true);
+        call(json!({"do": "tidal_out"}));
+        assert_eq!(call(json!({"do": "phone"}))["ok"]["source"], "SoundCloud", "another service stays chosen");
+        // An address brought back with no sign-in waiting says so, and asks nothing of TIDAL.
+        assert!(call(json!({"do": "tidal_finish", "link": "rillune://tidal?code=abcdefgh1234&state=x"}))["error"].is_string());
+        // TIDAL's client ID is checked before it is kept, and an empty one is the build's own.
+        let id = || call(json!({"do": "settings"}))["ok"]["tidal_client"].clone();
+        assert_eq!(call(json!({"do": "set", "values": {"tidal_client": " InventedForATest01 "}}))["error"], serde_json::Value::Null);
+        assert_eq!(id(), "InventedForATest01");
+        assert!(call(json!({"do": "set", "values": {"tidal_client": "not an id"}}))["error"].as_str().unwrap().contains("not a TIDAL client ID"));
+        assert_eq!(id(), "InventedForATest01", "a wrong one changes nothing");
+        let tidal = call(json!({"do": "accounts"}))["ok"]["tidal"].clone();
+        assert_eq!((&tidal["own"], &tidal["trouble"]), (&json!(true), &json!("")), "{tidal}");
+        if rillune_core::source::tidal::OFFERED {
+            assert_eq!(tidal["client"], "InventedForATest01");
+        }
+        call(json!({"do": "set", "values": {"tidal_client": ""}}));
+        assert_eq!((id(), &call(json!({"do": "accounts"}))["ok"]["tidal"]["own"]), (json!(""), &json!(false)));
+        if rillune_core::source::tidal::OFFERED {
+            call(json!({"do": "set", "values": {"tidal_client": "InventedForATest01"}}));
+            let page = call(json!({"do": "tidal"}))["ok"].as_str().unwrap().to_owned();
+            assert!(page.starts_with("https://") && page.contains("rillune%3A%2F%2Ftidal"), "{page}");
+            let waiting = call(json!({"do": "accounts"}))["ok"]["tidal"].clone();
+            assert_eq!(waiting["page"], page.as_str());
+            assert!(waiting["left"].as_u64().is_some_and(|left| left > 500), "{waiting}");
+            // An address of another sign-in is turned away before TIDAL is asked, and this one still waits.
+            let other = call(json!({"do": "tidal_finish", "link": "rillune://tidal?code=abcdefgh1234&state=not-this-one"}));
+            assert!(other["error"].as_str().unwrap().contains("earlier sign-in"), "{other}");
+            assert!(call(json!({"do": "accounts"}))["ok"]["tidal"]["left"].is_u64());
+            call(json!({"do": "tidal_out"}));
+            assert!(call(json!({"do": "accounts"}))["ok"]["tidal"]["left"].is_null(), "signing out ends a sign-in that waits");
+        }
         assert_eq!(call(json!({"do": "update_due"}))["ok"], false, "nothing is asked of the network offline");
         assert_eq!(call(json!({"do": "sleep", "to": "15"}))["ok"], true);
         assert!(!crate::wait(0)["sleep"].as_str().unwrap().is_empty());

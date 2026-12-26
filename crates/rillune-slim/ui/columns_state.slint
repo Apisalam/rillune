@@ -1,0 +1,174 @@
+// What the Columns design shows, and what it answers with. `src/columns.rs` fills it.
+
+export struct ColumnsTab { key: string, label: string, on: bool }
+// A column that is shown: where it stands and how the list is sorted by it.
+export struct ColumnsHead {
+    key: string,
+    label: string,
+    x: length,
+    width: length,
+    right: bool,    // numbers stand at the right
+    quiet: bool,    // written more softly than the song
+    order: int,     // 1 up, 2 down
+    onto: bool,     // another heading is held over it
+}
+// A line of the list, kept in one slot for as long as it is on screen.
+export struct ColumnsRow {
+    shown: bool,
+    top: int,
+    place: int,     // among the songs shown
+    odd: bool,
+    chosen: bool,
+    cursor: bool,
+    playing: bool,
+    cells: [string],
+}
+export struct ColumnsGroup {
+    shown: bool,
+    top: int,
+    album: string,
+    artist: string,
+    note: string,
+    cover: image,
+    has-cover: bool,
+}
+export struct ColumnsFacet {
+    shown: bool,
+    top: int,
+    place: int,
+    label: string,
+    count: string,
+    depth: int,
+    twist: int,     // 0 none, 1 closed, 2 open
+    on: bool,
+}
+// A panel of the layout, and a bar between two of them.
+export struct ColumnsPanel { kind: string, label: string, x: length, y: length, w: length, h: length, chosen: bool, onto: bool }
+export struct ColumnsBar { x: length, y: length, w: length, h: length, down: bool }
+export struct ColumnsFact { heading: string, label: string, value: string }
+export struct ColumnsKind { key: string, label: string, icon: string, on: bool }
+export struct ColumnsNext { index: int, text: string, time: string }
+export struct ColumnsEntry { key: string, label: string, icon: string, line: bool, check: bool, checked: bool, more: bool }
+
+export global Columns {
+    // The window is drawn as Columns.
+    in-out property <bool> on;
+
+    // Its greys; the accent is the one of the whole app.
+    in property <bool> dark: true;
+    in property <color> bg;
+    in property <color> panel;
+    in property <color> lowest;
+    in property <color> raised;
+    in property <color> border;
+    in property <color> grid;
+    in property <color> fg;
+    in property <color> muted;
+    in property <color> alt;
+    in property <color> head;
+
+    // The bar at the top.
+    in property <string> clock;
+    in property <float> place;                  // of the song, in steps of a pixel
+    in-out property <length> seek-wide: 460px;
+    in property <string> order;
+    in property <bool> meters: true;            // the analyser is on
+    in property <image> spectrum;
+    in property <image> spectrum-large;
+    in property <image> meter;
+    in-out property <length> spectrum-w;        // the room the panel has for it
+    in-out property <length> spectrum-h;
+    in property <bool> has-spectrum;            // the layout holds one
+    callback do(string);
+
+    in property <[ColumnsTab]> tabs;
+    in property <bool> grouped: true;
+    callback tab(string);
+    callback tab-menu(string, length, length);
+
+    // The tree.
+    in property <string> mode: "Artist";
+    in-out property <string> filter;
+    in property <[ColumnsFacet]> facets;
+    in property <int> facets-tall;
+    in property <int> facets-room;
+    in property <int> facets-scroll;
+    callback set-mode(string);
+    callback filtered(string);
+    callback facet(int);
+    callback twist(int);
+    callback facets-to(int);
+    callback facets-by(float);
+
+    // The list.
+    in property <[ColumnsHead]> heads;
+    in property <[ColumnsRow]> rows;
+    in property <[ColumnsGroup]> groups;
+    in property <int> tall;
+    in property <int> room;
+    in property <int> scroll;
+    in property <string> empty;
+    callback scroll-to(int);
+    callback scroll-by(float);
+    callback press(int, bool /* ctrl */, bool /* shift */);
+    callback menu-of(int, length, length);
+    callback heading(string);
+    callback heading-wide(string, length);
+    callback heading-held(length);              // where the held heading is
+    callback heading-let-go(string);
+    callback heading-menu(length, length);
+
+    // What is said of the song the cursor is on, what comes next, and the bar at the foot.
+    in property <[ColumnsFact]> facts;
+    in property <image> fact-cover;
+    in property <bool> fact-has-cover;
+    in property <[ColumnsNext]> next;
+    callback pick-next(int);
+    in property <string> status;
+    in property <string> totals;
+
+    // The layout, and its editor.
+    in property <[ColumnsPanel]> panels;
+    in property <[ColumnsBar]> bars;
+    in property <bool> editing;
+    in property <[ColumnsKind]> kinds;
+    in property <[ColumnsKind]> presets;
+    in property <bool> can-undo;
+    in-out property <string> held;              // the panel or the card that is dragged, by name
+    in-out property <length> held-x;
+    in-out property <length> held-y;
+    in-out property <length> editor-x;
+    in-out property <length> editor-y;
+    callback sized(length, length);             // the room for the layout
+    callback pull(int, length, length);
+    callback pulled();
+    callback choose(int);
+    callback carry(length, length);
+    callback drop(int, string);                 // a panel by number, or a card by name
+    callback edit(string);
+    callback paste(string);
+
+    // Menus: of a song, of the headings, of the playlists there are.
+    in-out property <bool> menu-shown;
+    in property <[ColumnsEntry]> menu;
+    in property <length> menu-tall;
+    in-out property <length> menu-x;
+    in-out property <length> menu-y;
+    callback pick(string);
+
+    // The facts of a song.
+    in-out property <bool> details;
+    in property <string> d-title;
+    in property <string> d-artist;
+    in property <string> d-album;
+    in property <image> d-cover;
+    in property <bool> d-has-cover;
+    in property <[ColumnsFact]> d-facts;
+
+    // The name of a new playlist, or of the one that is called `name-was`.
+    in-out property <bool> naming;
+    in-out property <string> name-was;
+    callback named(string);
+
+    callback key(string, bool, bool, bool) -> bool;
+}

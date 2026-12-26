@@ -6,7 +6,7 @@ pub const BUDGET: u64 = 16 * 1024 * 1024;
 
 use crate::{model::Track, work::Ticket};
 use anyhow::Result;
-use std::{io::Read, path::Path, time::Duration};
+use std::{path::Path, time::Duration};
 #[derive(Clone, Debug, Default, serde::Serialize, serde::Deserialize)]
 #[serde(default)]
 pub struct Lyrics {
@@ -21,7 +21,8 @@ fn time(text: &str) -> Option<f64> {
     let (m, s) = text.split_once(':')?;
     let m: f64 = m.parse().ok()?;
     let s: f64 = s.parse().ok()?;
-    (m >= 0. && (0. ..60.).contains(&s) && m.is_finite() && s.is_finite()).then_some(m * 60. + s)
+    let at = m * 60. + s;
+    (m >= 0. && (0. ..60.).contains(&s) && (at == 0. || crate::outside::seconds(at) > 0.)).then_some(at)
 }
 impl Lyrics {
     /// Word timings for timed lyrics that came with line timings only: each line's
@@ -70,6 +71,12 @@ impl Lyrics {
         }
     }
     pub fn parse(text: &str) -> Self {
+        /// More than any song repeats a line, sings in one or has altogether.
+        const TIMES: usize = 200;
+        const WORDS: usize = 500;
+        const ALL: usize = 12_000;
+        const ALL_WORDS: usize = 200_000;
+        let mut all_words = 0;
         let mut lines = Vec::new();
         let mut plain = Vec::new();
         let mut offset = 0.;
@@ -84,7 +91,10 @@ impl Lyrics {
                 .and_then(|v| v.strip_suffix(']'))
             {
                 offset = v
+                    .trim()
                     .parse::<f64>()
+                    .ok()
+                    .filter(|v| v.is_finite())
                     .unwrap_or_default()
                     .clamp(-60_000., 60_000.)
                     / 1000.;
@@ -93,7 +103,9 @@ impl Lyrics {
             let mut stamps = Vec::new();
             while tail.starts_with('[') {
                 let Some(end) = tail.find(']') else { break };
-                if let Some(t) = time(&tail[1..end]) {
+                if let Some(t) = time(&tail[1..end])
+                    && stamps.len() < TIMES
+                {
                     stamps.push(t)
                 }
                 tail = &tail[end + 1..];
@@ -101,15 +113,17 @@ impl Lyrics {
             let mut words = Vec::new();
             let mut clean = String::new();
             while let Some(start) = tail.find('<') {
-                clean.push_str(&tail[..start]);
                 let Some(end) = tail[start..].find('>') else {
                     break;
                 };
+                clean.push_str(&tail[..start]);
                 let end = start + end;
                 if let Some(stamp) = time(&tail[start + 1..end]) {
                     let rest = &tail[end + 1..];
                     let stop = rest.find('<').unwrap_or(rest.len());
-                    words.push((stamp, rest[..stop].to_owned()));
+                    if words.len() < WORDS {
+                        words.push((stamp, rest[..stop].chars().take(WORDS).collect::<String>()));
+                    }
                     clean.push_str(&rest[..stop]);
                     tail = &rest[stop..];
                 } else {
@@ -128,9 +142,10 @@ impl Lyrics {
                     plain.push(content)
                 }
             } else {
-                for stamp in stamps {
+                for stamp in stamps.into_iter().take(ALL - lines.len()) {
                     lines.push((stamp, content.clone()));
-                    word_lines.push(words.clone());
+                    all_words += words.len();
+                    word_lines.push(if all_words <= ALL_WORDS { words.clone() } else { Vec::new() });
                 }
             }
         }
@@ -166,12 +181,8 @@ impl Lyrics {
             .checked_sub(1)
     }
     pub fn local(path: &Path) -> Result<Self> {
-        let mut text = String::new();
-        std::fs::File::open(path)?
-            .take(512 * 1024 + 1)
-            .read_to_string(&mut text)?;
-        anyhow::ensure!(text.len() <= 512 * 1024, "Lyrics file is too large");
-        Ok(Self::parse(&text))
+        let bytes = crate::outside::read(path, 512 * 1024).map_err(|_| anyhow::anyhow!("The lyrics file could not be read, or is too large."))?;
+        Ok(Self::parse(&crate::outside::text(&bytes).replace("\r\n", "\n").replace('\r', "\n")))
     }
 }
 /// The lyrics services Rillune can ask, in the order Auto asks them.
@@ -644,19 +655,26 @@ pub fn fetch(track: &Track, cache: &Path, source: &str, ticket: &Ticket) -> Resu
         crate::model::digest(track.id.as_bytes())
     ));
     if custom.is_file() {
-        return Ok(serde_json::from_slice(&std::fs::read(custom)?)?);
+        match std::fs::read(&custom).ok().and_then(|b| serde_json::from_slice(&b).ok()) {
+            Some(own) => return Ok(own),
+            // Broken, it would stand in the way of every other source for good. It is the
+            // listener's own work, so it is put aside and not deleted.
+            None => crate::outside::set_aside(&custom),
+        }
     }
     if track.is_local() {
         let adjacent = Path::new(&track.location).with_extension("lrc");
-        if adjacent.is_file() {
-            return Lyrics::local(&adjacent);
+        if adjacent.is_file()
+            && let Ok(own) = Lyrics::local(&adjacent)
+            && !own.lines.is_empty()
+        {
+            return Ok(own);
         }
     }
     if parse::instrumental(&track.title, &track.artist) {
         return Ok(Lyrics::instrumental(""));
     }
     let source = Provider::from_key(source).map_or(AUTO, Provider::key);
-    std::fs::create_dir_all(cache)?;
     // The source is part of the name, so changing it in Settings asks again rather
     // than showing what the old source found.
     let file = cache.join(format!(
@@ -690,10 +708,40 @@ pub fn fetch(track: &Track, cache: &Path, source: &str, ticket: &Ticket) -> Resu
         (None, None) => anyhow::bail!("No lyrics were found for this song. You can import an LRC file."),
     };
     if !lyrics.lines.is_empty() || lyrics.instrumental {
-        std::fs::write(&file, serde_json::to_vec(&lyrics)?)?
+        // With a full disk the words are shown all the same, and looked up again next time.
+        let _ = std::fs::create_dir_all(cache);
+        let _ = crate::outside::write(&file, &serde_json::to_vec(&lyrics)?, false);
     }
-    crate::library::trim_artifacts(cache, &["json"], BUDGET, &[]);
+    trim(cache, BUDGET);
     Ok(lyrics)
+}
+
+/// Lets go of the oldest words that were looked up, down to what may be kept. What the
+/// listener saved is never among them.
+fn trim(cache: &Path, budget: u64) {
+    let Ok(entries) = std::fs::read_dir(cache) else { return };
+    let mut files: Vec<_> = entries
+        .flatten()
+        .filter_map(|e| {
+            let name = e.file_name().into_string().ok()?;
+            let ours = name.ends_with(".json") && !name.ends_with(".custom.json") && name.get(..64).is_some_and(|d| d.bytes().all(|b| b.is_ascii_hexdigit()));
+            let meta = e.metadata().ok().filter(|m| ours && m.is_file())?;
+            Some((meta.modified().ok(), meta.len(), e.path()))
+        })
+        .collect();
+    let mut total: u64 = files.iter().map(|(_, n, _)| n).sum();
+    if total <= budget {
+        return;
+    }
+    files.sort();
+    for (_, size, path) in files {
+        if total <= budget {
+            break;
+        }
+        if std::fs::remove_file(path).is_ok() {
+            total = total.saturating_sub(size);
+        }
+    }
 }
 
 /// Whether a line reads right to left: its first letter is Hebrew, Arabic, Syriac,
@@ -712,14 +760,8 @@ pub fn is_rtl(text: &str) -> bool {
 }
 pub fn save_custom(track: &Track, lyrics: &Lyrics, cache: &Path) -> Result<()> {
     std::fs::create_dir_all(cache)?;
-    std::fs::write(
-        cache.join(format!(
-            "{}.custom.json",
-            crate::model::digest(track.id.as_bytes())
-        )),
-        serde_json::to_vec(lyrics)?,
-    )?;
-    Ok(())
+    let file = cache.join(format!("{}.custom.json", crate::model::digest(track.id.as_bytes())));
+    crate::outside::write(&file, &serde_json::to_vec(lyrics)?, false).map_err(|e| anyhow::anyhow!("The lyrics could not be saved. {}", crate::outside::unwritten(&e)))
 }
 #[cfg(test)]
 mod tests {
@@ -798,6 +840,79 @@ mod tests {
         let l = Lyrics::parse("[00:01.00]<00:01.00>One <00:01.50>two");
         assert_eq!(l.lines[0].1, "One two");
         assert_eq!(l.words[0][1].0, 1.5);
+    }
+
+    #[test]
+    fn a_sign_in_a_line_is_not_said_twice() {
+        assert_eq!(Lyrics::parse("[00:01.00]a < b").lines[0].1, "a < b");
+        assert_eq!(Lyrics::parse("I <3 you").lines[0].1, "I <3 you");
+        assert_eq!(Lyrics::parse("[00:01.00]<b>so</b>").lines[0].1, "<b>so</b>");
+        assert!(!Lyrics::parse("[9e999:00.00]x\n[NaN:01]y").synchronized, "a time that is none");
+    }
+
+    #[test]
+    fn a_line_with_a_thousand_times_does_not_fill_the_memory() {
+        // Half a megabyte that once became tens of gigabytes.
+        let text = format!("{}{}", "[00:01.00]".repeat(25_000), "<00:01.00>a".repeat(23_000));
+        let l = Lyrics::parse(&vec![text; 4].join("\n"));
+        assert!(l.lines.len() <= 800 && l.words.iter().map(Vec::len).sum::<usize>() <= 200_000);
+        assert!(Lyrics::parse(&format!("{}x\n", "[00:01.00]".repeat(300)).repeat(4000)).lines.len() <= 12_000);
+    }
+
+    #[test]
+    fn a_lyrics_file_is_read_in_whatever_letters_it_was_written() {
+        let dir = std::env::temp_dir().join(format!("rillune-lrc-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("a.lrc");
+        let text = "[00:01.00]Café\r\n[00:02.00]noir";
+        let wide: Vec<u8> = [0xFF, 0xFE].into_iter().chain(text.encode_utf16().flat_map(u16::to_le_bytes)).collect();
+        for bytes in [["\u{feff}", text].concat().into_bytes(), wide, b"[00:01.00]Caf\xE9\r[00:02.00]noir".to_vec()] {
+            std::fs::write(&file, bytes).unwrap();
+            let l = Lyrics::local(&file).unwrap();
+            assert!(l.synchronized);
+            assert_eq!((l.lines.len(), l.lines[0].1.chars().count()), (2, 4));
+        }
+        std::fs::write(&file, vec![b'a'; 600 * 1024]).unwrap();
+        assert!(Lyrics::local(&file).is_err());
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn broken_words_of_ones_own_are_put_aside_and_old_ones_go() {
+        let dir = std::env::temp_dir().join(format!("rillune-words-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let track = Track { id: "one".into(), title: "One (Instrumental)".into(), artist: "A".into(), ..Track::default() };
+        let mine = Lyrics { lines: vec![(0., "mine".into())], ..Lyrics::default() };
+        save_custom(&track, &mine, &dir).unwrap();
+        let get = || fetch(&track, &dir, AUTO, &Ticket::detached()).unwrap();
+        assert_eq!(get().lines[0].1, "mine");
+        let name = format!("{}.custom.json", crate::model::digest(b"one"));
+        std::fs::write(dir.join(&name), &serde_json::to_vec(&mine).unwrap()[..20]).unwrap();
+        assert!(get().instrumental, "a file cut in half does not stand in the way");
+        assert!(dir.join(format!("{name}.unreadable")).is_file(), "and is not thrown away");
+        save_custom(&track, &mine, &dir).unwrap();
+        for n in 0..4 {
+            let file = dir.join(format!("{}.auto.3.json", crate::model::digest(&[n])));
+            std::fs::write(&file, vec![b' '; 1000]).unwrap();
+            let at = std::time::SystemTime::now() - Duration::from_secs(1000 - u64::from(n) * 10);
+            std::fs::File::options().write(true).open(&file).unwrap().set_modified(at).unwrap();
+        }
+        trim(&dir, 2500);
+        let left = |n: u8| dir.join(format!("{}.auto.3.json", crate::model::digest(&[n]))).is_file();
+        assert_eq!([0, 1, 2, 3].map(left), [false, false, true, true]);
+        assert_eq!(get().lines[0].1, "mine", "the listener's own are never let go");
+        std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    #[test]
+    fn broken_lyrics_are_no_more_than_that() {
+        let good = "[ti:One]\n[offset:-500]\n[00:01.00][00:03.00]A <b\n[00:02.00]<00:02.00>One <00:02.50>two\n歌词 <3\n";
+        crate::outside::broken::all("lrc", 15_000, &[good.as_bytes(), b"Words\nMore words\n"], |b| {
+            let mut l = Lyrics::parse(&crate::outside::text(b));
+            assert!(l.lines.iter().all(|(at, _)| at.is_finite()) && (!l.synchronized || l.lines.len() == l.words.len()));
+            l.active(3.);
+            l.estimate_words(200.);
+        });
     }
 
     #[test]

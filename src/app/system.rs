@@ -141,6 +141,15 @@ impl PlayerApp {
                 }));
         }
 
+        // Quit in the Dock's menu, or logging out, ends the program without asking the window.
+        #[cfg(target_os = "macos")]
+        cx.on_app_quit(|this, _| {
+            if this.handing_over.is_none() {
+                this.save();
+            }
+            async {}
+        })
+        .detach();
         // The tray, the hotkeys and the taskbar buttons all speak through one channel.
         let actions = crate::integrations::actions();
         cx.spawn_in(window, async move |this, cx| {
@@ -195,6 +204,14 @@ impl PlayerApp {
                     self.system.native.hide(window);
                 } else {
                     self.system.native.show(window);
+                }
+            }
+            Action::Show => {
+                self.system.native.show(window);
+                window.activate_window();
+                let tracks = super::dropped_tracks(&rillune_core::integrations::front::take());
+                if !tracks.is_empty() {
+                    self.command(Command::Choose(tracks, 0), cx);
                 }
             }
             Action::PlayPause => self.key_play_pause(cx),

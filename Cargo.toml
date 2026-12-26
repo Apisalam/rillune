@@ -1,6 +1,6 @@
 [package]
 name = "rillune"
-version = "0.5.1"
+version = "0.7.0"
 edition = "2024"
 authors = ["apisalam"]
 publish = false
@@ -58,6 +58,7 @@ ksni = { version = "0.3", default-features = false, features = ["blocking", "asy
 [patch.crates-io]
 xattr = { path = "vendor/xattr" }
 softbuffer = { path = "vendor/softbuffer" }
+souvlaki = { path = "vendor/souvlaki" }
 gpui = { path = "vendor/gpui" }
 gpui-component = { path = "vendor/gpui-component" }
 

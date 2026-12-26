@@ -4,6 +4,8 @@
 // change. Sizes are the ones in `rillune_core::theme`, which follow Riff's
 // stylesheet at its font scale of 1.1875.
 
+import { Menu, Layers, Tip } from "state.slint";
+
 export global Theme {
     in property <bool> dark: true;
     // TIDAL's mark is white on dark and black on light, as its design guidelines ask.
@@ -23,6 +25,9 @@ export global Theme {
     in property <color> danger: #f2b8b5;
     in property <color> accent: #b69df8;
     in property <color> lit: #b69df8;   // the accent as words are written in it
+    // The same on what is a step darker than a panel in light mode: a raised button, a row in
+    // the accent's own tint. Dark mode's is light enough on all of them.
+    out property <color> lit-raised: root.dark ? root.lit : root.lit.mix(root.foreground, 72%);
     in property <color> on-accent: #1d1b20;
     // The logo's tile, from the accent.
     in property <image> window-icon: @image-url("../../../assets/hicolor/64x64/apps/rillune.png");
@@ -63,6 +68,8 @@ export global Theme {
     out property <duration> t-hover: reduced-motion || !rich ? 0ms : 100ms;
     out property <duration> t-fast: reduced-motion || !rich ? 0ms : 150ms;
     out property <duration> t-normal: reduced-motion || !rich ? 0ms : 200ms;
+    // What closes is gone sooner than what opens is there.
+    out property <duration> t-leave: reduced-motion || !rich ? 0ms : 110ms;
 }
 
 // Type ramp: Riff's px values times the 1.1875 font scale.
@@ -92,4 +99,247 @@ export global Metrics {
     out property <length> card: 192px;
     out property <length> playbar-art: 72px;
     out property <length> panel-art: 292px;
+}
+
+// Something the keyboard can be on. Focus comes by Tab and never by a click, so a ring is only
+// for the keyboard. A layer that opens takes the keyboard, and gives it back here.
+component Stop inherits FocusScope {
+    // How many layers there were when the keyboard came, and whether one more took it away.
+    property <int> level;
+    property <bool> waits;
+    property <int> returns: Layers.returns;
+    focus-on-click: false;
+    changed has-focus => {
+        if (self.has-focus) { root.level = Layers.open; root.waits = false; }
+        else if (Layers.open > root.level) { root.waits = true; }
+    }
+    changed returns => {
+        if (root.waits && Layers.open == root.level) { root.waits = false; self.focus(); }
+    }
+}
+
+// What the pointer can press, the keyboard can too: Tab comes to it, Enter and the space bar
+// press it, and a ring shows where the keyboard is. It goes last in what it is for and fills it.
+export component Reach inherits Stop {
+    in property <length> radius;
+    // How far outside the ring lies. Under zero it lies inside, for what stands close to its
+    // neighbours or in something that clips.
+    in property <length> away: 3px;
+    // What an icon without words does: said beside it, as it is under the pointer.
+    in property <string> says;
+    in property <string> name;
+    callback used();
+    // The keyboard has come to it: a list or a shelf brings it into view.
+    callback came();
+    changed says => { if (self.has-focus && root.says != "") { Tip.text = root.says; } }
+    changed has-focus => {
+        if (!self.has-focus && Reached.name == root.name) { Reached.name = ""; }
+        if (!self.has-focus && root.says != "") { Tip.gone(root.says); }
+        if (self.has-focus) {
+            if (root.says != "") { Tip.over(self.absolute-position.x + self.width / 2, self.absolute-position.y, self.height, root.says); }
+            root.came();
+            Reached.left = self.absolute-position.x;
+            Reached.top = self.absolute-position.y;
+            Reached.tall = self.height;
+            Reached.name = root.name;
+            Reached.times += 1;
+        }
+    }
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    key-pressed(e) => {
+        if (e.text == " " || e.text == "\n") { root.used(); return accept; }
+        reject
+    }
+    if root.has-focus: Rectangle {
+        x: -root.away;
+        y: -root.away;
+        width: root.width + 2 * root.away;
+        height: root.height + 2 * root.away;
+        border-radius: max(0px, root.radius + root.away);
+        border-width: 2px;
+        border-color: Theme.lit;
+    }
+}
+
+// Where the keyboard has just come to, for what scrolls to follow it.
+export global Reached {
+    in-out property <length> left;
+    in-out property <length> top;
+    in-out property <length> tall;
+    in-out property <int> times;
+    // What has the keyboard, where that is told; still that when it has gone with the keyboard.
+    in-out property <string> name;
+}
+
+// There is more under the edge of something that scrolls: its foot fades out.
+export component More inherits Rectangle {
+    in property <bool> shown;
+    in property <color> ground;
+    x: 0;
+    height: 32px;
+    visible: root.shown;
+    background: @linear-gradient(180deg, root.ground.transparentize(1) 0%, root.ground 100%);
+}
+
+// The same for what slides: the arrows move it a little, Page Up and Page Down a lot, and Home
+// and End to where it begins and ends.
+export component Turn inherits Stop {
+    in property <length> radius;
+    in property <length> away: 3px;
+    in property <string> name;
+    callback by(float);
+    callback end(bool);
+    changed has-focus => {
+        if (!self.has-focus && Reached.name == root.name) { Reached.name = ""; }
+        if (self.has-focus) {
+            Reached.left = self.absolute-position.x;
+            Reached.top = self.absolute-position.y;
+            Reached.tall = self.height;
+            Reached.name = root.name;
+            Reached.times += 1;
+        }
+    }
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    key-pressed(e) => {
+        if (e.modifiers.control || e.modifiers.alt || e.modifiers.shift) { return reject; }
+        if (e.text == Key.RightArrow || e.text == Key.UpArrow) { root.by(1); return accept; }
+        if (e.text == Key.LeftArrow || e.text == Key.DownArrow) { root.by(-1); return accept; }
+        if (e.text == Key.PageUp) { root.by(5); return accept; }
+        if (e.text == Key.PageDown) { root.by(-5); return accept; }
+        if (e.text == Key.Home) { root.end(false); return accept; }
+        if (e.text == Key.End) { root.end(true); return accept; }
+        reject
+    }
+    if root.has-focus: Rectangle {
+        x: -root.away;
+        y: -root.away;
+        width: root.width + 2 * root.away;
+        height: root.height + 2 * root.away;
+        border-radius: max(0px, root.radius + root.away);
+        border-width: 2px;
+        border-color: Theme.lit;
+    }
+}
+
+// A layer over the window takes the keyboard while it is open: the first of these goes before
+// what is in it and the other after. Tab starts at its first control and goes round inside it,
+// not through the page behind. Esc and the other keys go on to the window.
+export component KeysIn inherits FocusScope {
+    // Opened again before it had faded away: it takes the keyboard again too.
+    in property <bool> leaving;
+    changed leaving => { if (!self.leaving) { self.focus(); } }
+    // A layer that lay over this one has closed.
+    property <int> level;
+    property <int> tops: Layers.tops;
+    changed tops => { if (Layers.open == root.level && !root.leaving) { self.focus(); } }
+    x: 0;
+    y: 0;
+    width: 1px;
+    height: 1px;
+    focus-on-click: false;
+    init => { root.level = Layers.open; self.focus(); }
+    key-pressed(e) => { if (e.text == Key.Backtab) { return accept; } reject }
+}
+export component KeysRound inherits FocusScope {
+    callback round();
+    x: 0;
+    y: 0;
+    width: 1px;
+    height: 1px;
+    focus-on-click: false;
+    changed has-focus => { if (self.has-focus) { root.round(); } }
+}
+
+// A list is one stop for Tab. In it the arrows go from row to row, Enter opens or plays the one
+// they are on and the menu key opens its menu; Tab goes on to what is after the list. Where
+// several can be chosen, Shift with the arrows chooses on from here, and Ctrl with the space
+// bar one more.
+export component RowKeys inherits Stop {
+    in property <int> count;
+    in property <bool> chooses;
+    out property <int> at: 0;
+    // The row they are on, or none while the keyboard is elsewhere.
+    out property <int> lit: self.has-focus && root.count > 0 ? root.at : -1;
+    // Shift has been held since the last plain step.
+    property <bool> stretching;
+    callback play(int);
+    callback more(int);
+    callback show(int);
+    callback choose(int, bool, bool);
+    focus-on-tab-navigation: root.count > 0;
+    changed count => { root.at = clamp(root.at, 0, max(0, root.count - 1)); }
+    changed has-focus => { if (self.has-focus) { root.show(root.at); } }
+    function go(to: int) { root.at = clamp(to, 0, max(0, root.count - 1)); root.show(root.at); }
+    function step(to: int, stretch: bool) {
+        if (stretch && !root.stretching) { root.choose(root.at, false, false); }
+        root.stretching = stretch;
+        root.go(to);
+        if (stretch) { root.choose(root.at, false, true); }
+    }
+    key-pressed(e) => {
+        if (root.count <= 0) { return reject; }
+        if (e.text == Key.Menu || (e.modifiers.shift && e.text == Key.F10)) {
+            Menu.x = root.absolute-position.x + 120px;
+            root.more(root.at);
+            return accept;
+        }
+        if (root.chooses && e.modifiers.control && e.text == " ") { root.choose(root.at, true, false); return accept; }
+        if (e.modifiers.control || e.modifiers.alt || (e.modifiers.shift && !root.chooses)) { return reject; }
+        if (e.text == Key.DownArrow) { root.step(root.at + 1, e.modifiers.shift); return accept; }
+        if (e.text == Key.UpArrow) { root.step(root.at - 1, e.modifiers.shift); return accept; }
+        if (e.text == Key.PageDown) { root.step(root.at + 8, e.modifiers.shift); return accept; }
+        if (e.text == Key.PageUp) { root.step(root.at - 8, e.modifiers.shift); return accept; }
+        if (e.text == Key.Home) { root.step(0, e.modifiers.shift); return accept; }
+        if (e.text == Key.End) { root.step(root.count - 1, e.modifiers.shift); return accept; }
+        if (e.text == "\n" && !e.modifiers.shift) { root.play(root.at); return accept; }
+        reject
+    }
+}
+
+// The same for covers: a shelf is one stop, and so is a grid. Left and right go from one to the
+// next, and in a grid up and down from row to row.
+export component CardKeys inherits Stop {
+    in property <int> count;
+    // How many stand beside each other in a grid; none for a shelf, which is one row.
+    in property <int> across;
+    out property <int> at: 0;
+    out property <int> lit: self.has-focus && root.count > 0 ? root.at : -1;
+    callback open(int);
+    callback more(int);
+    callback show(int);
+    x: 0;
+    y: 0;
+    width: 100%;
+    height: 100%;
+    focus-on-tab-navigation: root.count > 0;
+    changed count => { root.at = clamp(root.at, 0, max(0, root.count - 1)); }
+    changed has-focus => { if (self.has-focus) { root.show(root.at); } }
+    function go(to: int) { if (to >= 0 && to < root.count) { root.at = to; root.show(to); } }
+    key-pressed(e) => {
+        if (root.count <= 0) { return reject; }
+        if (e.text == Key.Menu || (e.modifiers.shift && e.text == Key.F10)) { root.more(root.at); return accept; }
+        if (e.modifiers.control || e.modifiers.alt || e.modifiers.shift) { return reject; }
+        if (e.text == Key.RightArrow) { root.go(root.at + 1); return accept; }
+        if (e.text == Key.LeftArrow) { root.go(root.at - 1); return accept; }
+        if (e.text == Key.Home) { root.go(0); return accept; }
+        if (e.text == Key.End) { root.go(root.count - 1); return accept; }
+        if (root.across > 0 && e.text == Key.DownArrow) { root.go(root.at + root.across); return accept; }
+        if (root.across > 0 && e.text == Key.UpArrow) { root.go(root.at - root.across); return accept; }
+        if (root.across > 0 && e.text == Key.PageDown) { root.go(min(root.count - 1, root.at + 3 * root.across)); return accept; }
+        if (root.across > 0 && e.text == Key.PageUp) { root.go(max(0, root.at - 3 * root.across)); return accept; }
+        if (e.text == "\n" || e.text == " ") { root.open(root.at); return accept; }
+        reject
+    }
+}
+
+// Where the keyboard is in a list or among covers.
+export component Lit inherits Rectangle {
+    border-width: 2px;
+    border-color: Theme.lit;
 }

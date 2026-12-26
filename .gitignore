@@ -3,6 +3,8 @@
 /crates/rillune-plugins/providers/*.rs
 /.cargo-home/
 /dist/
+# The listener's own TIDAL client ID, for their own builds.
+/tidal-client-id.txt
 /evidence/*.data/
 /evidence/format-fixtures/
 /.rustup-home/

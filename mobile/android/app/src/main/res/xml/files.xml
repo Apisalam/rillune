@@ -3,4 +3,5 @@
 <paths>
     <files-path name="update" path="rillune/update/"/>
     <external-path name="music" path="Music/Rillune/"/>
+    <cache-path name="share" path="share/"/>
 </paths>

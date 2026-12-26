@@ -12,6 +12,16 @@ if (-not $env:ANDROID_HOME) { throw 'Set ANDROID_HOME to the Android SDK.' }
 if (-not $env:ANDROID_NDK_HOME) { throw 'Set ANDROID_NDK_HOME to the NDK inside it.' }
 # The C++ part of the sound code comes with its own standard library.
 $env:CXXSTDLIB = 'c++_static'
+# TIDAL is offered only in a build that is told so. Your own client ID, from developer.tidal.com,
+# goes into tidal-client-id.txt beside this project's Cargo.toml (git never sees that file).
+if(-not $env:RILLUNE_TIDAL_CLIENT_ID) {
+    $own=Join-Path $root 'tidal-client-id.txt'
+    if(Test-Path -LiteralPath $own) {
+        $id=(Get-Content -LiteralPath $own | Where-Object { $_.Trim() -and -not $_.Trim().StartsWith('#') } | Select-Object -First 1)
+        # Without an ID in it, TIDAL is there and asks for one in Settings.
+        $env:RILLUNE_TIDAL_CLIENT_ID=if($id) { $id.Trim() } else { 'set-in-settings' }
+    }
+}
 Push-Location $root
 try {
     # Only the phone being built for: a package with every kind is twice the size.

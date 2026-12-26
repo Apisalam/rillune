@@ -119,6 +119,11 @@ pub(crate) fn follow(ui: &AppWindow, app: &mut App) {
     let p = ui.global::<Player>();
     let s = &app.settings;
     let full = ui.global::<Nav>().get_page() == Page::Lyrics;
+    // Columns has its own, and no use for these.
+    if app.columns.on && !full {
+        app.words.dancing = false;
+        return;
+    }
     // Beside a page they are the three in the row that plays.
     let on = (if full { s.karaoke_visualizer && (s.karaoke_visualizer_lyrics || app.lyrics.lines.is_empty()) } else { !app.slim.plain && !s.reduced_motion })
         && std::env::var_os("RILLUNE_NO_BARS").is_none();

@@ -72,18 +72,29 @@ pub fn log_play(path: &Path, id: &str, at: i64) {
             if let Err(error) =
                 connection.execute("INSERT INTO plays(id, at) VALUES(?1, ?2)", rusqlite::params![id, at])
             {
-                eprintln!("Rillune play log: {error}");
+                crate::secret::log(format_args!("Rillune play log: {error}"));
             }
         }
-        Err(error) => eprintln!("Rillune play log: {error}"),
+        Err(error) => crate::secret::log(format_args!("Rillune play log: {error}")),
     }
+}
+
+/// The same on a thread of its own, where a window counts a play: the log is opened and
+/// written there, and what the library's journal holds is put away after it.
+pub fn log_play_soon(log: PathBuf, library: Option<PathBuf>, id: String, at: i64) {
+    let _ = std::thread::Builder::new().name("rillune-played".into()).spawn(move || {
+        log_play(&log, &id, at);
+        if let Some(library) = library {
+            crate::store::Store::settle(&library);
+        }
+    });
 }
 
 /// How long a song was really heard, up to now.
 pub fn log_listened(path: &Path, id: &str, at: i64, seconds: f64) {
     let written = open_log(path).and_then(|c| c.execute("INSERT INTO listened(id, at, seconds) VALUES(?1, ?2, ?3)", rusqlite::params![id, at, seconds]));
     if let Err(error) = written {
-        eprintln!("Rillune play log: {error}");
+        crate::secret::log(format_args!("Rillune play log: {error}"));
     }
 }
 
@@ -301,6 +312,8 @@ pub struct Report {
     pub logged_from: Option<i64>,
 }
 
+const ONE: &str = "SELECT data FROM tracks WHERE id=?1";
+
 /// Build the report for a range from the library and the play log.
 pub fn report(data: &Path, range: &str, now: i64) -> Report {
     let database = data.join("library.sqlite");
@@ -310,31 +323,35 @@ pub fn report(data: &Path, range: &str, now: i64) -> Report {
     let reach = RANGES.iter().find(|(name, _)| *name == range).and_then(|(_, r)| *r);
     let logged = reach.map(|r| logged_since(&log, now - r)).unwrap_or_default();
     let counts = counts_in_range(&heard, &logged, start, now, reach);
-    // The songs themselves, read once from the catalogue for the ids that count.
+    // The songs themselves, and none but those that count.
     let mut songs: HashMap<String, crate::model::Track> = HashMap::new();
     if let Ok(connection) = rusqlite::Connection::open_with_flags(
         &database,
         rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY | rusqlite::OpenFlags::SQLITE_OPEN_NO_MUTEX,
     ) {
         let _ = connection.busy_timeout(std::time::Duration::from_secs(2));
-        if let Ok(mut statement) = connection.prepare("SELECT id, data FROM tracks") {
-            if let Ok(rows) = statement.query_map([], |r| Ok((r.get::<_, String>(0)?, r.get::<_, String>(1)?))) {
-                for (id, data) in rows.flatten() {
-                    if counts.contains_key(&id)
-                        && let Ok(track) = serde_json::from_str::<crate::model::Track>(&data)
-                    {
-                        songs.insert(id, track);
-                    }
+        if let Ok(mut statement) = connection.prepare(ONE) {
+            for id in counts.keys() {
+                if let Ok(data) = statement.query_row([id], |r| r.get::<_, String>(0))
+                    && let Some(track) = crate::store::written(&data)
+                {
+                    songs.insert(id.clone(), track);
                 }
             }
         }
     }
     let counts: HashMap<String, u32> = counts.into_iter().filter(|(id, _)| songs.contains_key(id)).collect();
     let artists = by_artist(&counts, &|id| songs.get(id).map(|t| t.artist.clone()));
-    let mut cover_of: HashMap<String, PathBuf> = HashMap::new();
-    for track in songs.values() {
-        if let Some(cover) = track.cover.clone().filter(|c| c.is_file()) {
-            cover_of.entry(track.artist.trim().to_string()).or_insert(cover);
+    // Only who is shown needs a cover, of the song of theirs that was played most: whether a
+    // file is there is asked of the disk.
+    let ranked = top(&artists, 30);
+    let mut cover_of: HashMap<&str, Option<PathBuf>> = ranked.iter().map(|(name, _)| (name.as_str(), None)).collect();
+    for (id, _) in top(&counts, usize::MAX) {
+        if let Some(track) = songs.get(&id)
+            && let Some(cover) = cover_of.get_mut(track.artist.trim())
+            && cover.is_none()
+        {
+            *cover = track.cover.clone().filter(|c| c.is_file());
         }
     }
     Report {
@@ -355,12 +372,9 @@ pub fn report(data: &Path, range: &str, now: i64) -> Report {
             .into_iter()
             .filter_map(|(id, n)| songs.get(&id).cloned().map(|t| (t, n)))
             .collect(),
-        artists: top(&artists, 30)
-            .into_iter()
-            .map(|(name, n)| {
-                let cover = cover_of.get(&name).cloned();
-                (name, n, cover)
-            })
+        artists: ranked
+            .iter()
+            .map(|(name, n)| (name.clone(), *n, cover_of.get(name.as_str()).cloned().flatten()))
             .collect(),
         logged_from: start,
     }
@@ -441,6 +455,33 @@ mod tests {
         assert_eq!(since.get("x"), Some(&2));
         assert_eq!(since.get("y"), None);
         assert_eq!(log_start(&path), Some(50));
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// The songs that were heard are read, not the whole library to find them: opening the
+    /// Stats page did, with every cover looked for on the disk.
+    #[test]
+    fn a_report_reads_only_what_was_heard() {
+        let dir = std::env::temp_dir().join(format!("rillune-report-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let cover = dir.join("c.jpg");
+        std::fs::write(&cover, b"x").unwrap();
+        let store = crate::store::Store::open(&dir.join("library.sqlite")).unwrap();
+        let song = |id: &str, artist: &str, cover: Option<PathBuf>| crate::model::Track { id: id.into(), title: id.into(), artist: artist.into(), duration: 100., cover, ..Default::default() };
+        store.ingest_all(&[song("a", "Kai", Some(dir.join("gone.jpg"))), song("b", "Kai ", Some(cover.clone())), song("c", "Zara", None), song("never", "Ada", None)]).unwrap();
+        for (id, artist, times) in [("a", "Kai", 3), ("b", "Kai ", 1), ("c", "Zara", 2)] {
+            (0..times).for_each(|_| store.heard(&song(id, artist, None), false).unwrap());
+        }
+        let r = report(&dir, "All time", crate::integrations::unix_now());
+        assert_eq!((r.plays, r.distinct_songs, r.distinct_artists), (6, 3, 2));
+        assert_eq!(r.songs.iter().map(|(t, n)| format!("{}{n}", t.id)).collect::<String>(), "a3c2b1");
+        assert_eq!(r.artists, [("Kai".to_owned(), 4, Some(cover)), ("Zara".to_owned(), 2, None)]);
+        assert!((r.seconds - 600.).abs() < 0.1);
+        let c = rusqlite::Connection::open(dir.join("library.sqlite")).unwrap();
+        let how: String = c.query_row(&format!("EXPLAIN QUERY PLAN {ONE}"), ["a"], |r| r.get(3)).unwrap();
+        assert!(how.contains("SEARCH tracks USING INDEX"), "{how}");
+        drop((store, c));
         let _ = std::fs::remove_dir_all(&dir);
     }
 

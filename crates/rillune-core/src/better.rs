@@ -40,11 +40,12 @@ fn preferred(wanted: &Track, words: &str, ticket: &Ticket) -> Option<Track> {
         return None;
     }
     let songs = if prefer == crate::source::tidal::SOURCE {
-        if !crate::source::tidal::signed_in() || !crate::source::tidal::plays() || crate::source::tidal::previews_only() {
+        use crate::source::tidal;
+        // Only for whole songs: a preview never plays in place of a song from elsewhere.
+        if !tidal::resolver().whole_tracks() || !tidal::signed_in() || !tidal::plays() || tidal::previews_only() {
             return None;
         }
-        let account = crate::source::tidal::fresh(&crate::store::data_dir()).ok()?;
-        crate::source::tidal::search(&account, words).ok()?
+        tidal::catalogue().search(&crate::store::data_dir(), words).ok()?
     } else if prefer == crate::source::soundcloud::SOURCE {
         crate::source::soundcloud::search(words, ticket).ok()?
     } else {
@@ -174,34 +175,6 @@ fn have_in(connection: &rusqlite::Connection, tidal: &Track) -> Have {
     }
 }
 
-/// Of a batch of TIDAL tracks to keep (an album, a playlist, an artist's work), the ones
-/// worth keeping: each recording only once, in its best edition, and never one the listener
-/// already owns as well as or better than TIDAL offers it. Waves' "skip what you have,
-/// fullest edition", on Rillune's own client.
-pub fn worth_keeping(tracks: Vec<Track>) -> Vec<Track> {
-    let connection = library_db(&crate::store::data_dir().join("library.sqlite"));
-    best_editions(tracks)
-        .into_iter()
-        .filter(|t| !matches!(connection.as_ref().map_or(Have::No, |c| have_in(c, t)), Have::Yes))
-        .collect()
-}
-
-/// One edition of each recording from a batch: the one TIDAL offers in the best quality, so
-/// an artist's singles that an album already holds fall away.
-fn best_editions(tracks: Vec<Track>) -> Vec<Track> {
-    let mut best: Vec<Track> = Vec::new();
-    for t in tracks {
-        if let Some(there) = best.iter_mut().find(|o| same(&t, o)) {
-            if tidal_rank(&t.quality) > tidal_rank(&there.quality) {
-                *there = t;
-            }
-        } else {
-            best.push(t);
-        }
-    }
-    best
-}
-
 /// The better copy of a song from a streaming service, if there is one.
 pub fn find(wanted: &Track, offline: bool) -> Option<Track> {
     let streamed = provider::is_youtube(&wanted.source)
@@ -291,7 +264,7 @@ mod tests {
     }
 
     #[test]
-    fn keeping_skips_what_you_have_unless_tidal_is_better_and_takes_one_edition() {
+    fn what_you_have_is_known_and_whether_tidal_has_it_better() {
         let dir = std::env::temp_dir().join(format!("rillune-have-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
@@ -310,22 +283,6 @@ mod tests {
         assert_eq!(have_in(&connection, &tidal("Owned", "LOSSLESS")), Have::Yes);
         assert_eq!(have_in(&connection, &tidal("Owned", "HIRES_LOSSLESS")), Have::Lesser);
         assert_eq!(have_in(&connection, &tidal("New", "LOSSLESS")), Have::No);
-
-        // A batch with a duplicate edition: one of each recording, the best TIDAL has.
-        let batch = vec![
-            tidal("New", "LOSSLESS"),
-            tidal("New", "HIRES_LOSSLESS"),
-            tidal("Owned", "LOSSLESS"),
-            tidal("Owned", "HIRES_LOSSLESS"),
-        ];
-        let editions = best_editions(batch);
-        assert_eq!(editions.len(), 2);
-        assert!(editions.iter().all(|t| t.quality.contains("HIRES")));
-        // Keeping drops "Owned" only when TIDAL is no better than the CD file.
-        let kept: Vec<_> = editions.iter().cloned().filter(|t| !matches!(have_in(&connection, t), Have::Yes)).collect();
-        assert_eq!(kept.iter().map(|t| t.title.as_str()).collect::<Vec<_>>(), ["New", "Owned"]);
-        let lossless_only: Vec<_> = vec![tidal("Owned", "LOSSLESS")].into_iter().filter(|t| !matches!(have_in(&connection, t), Have::Yes)).collect();
-        assert!(lossless_only.is_empty(), "an owned CD track is not kept again at the same quality");
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

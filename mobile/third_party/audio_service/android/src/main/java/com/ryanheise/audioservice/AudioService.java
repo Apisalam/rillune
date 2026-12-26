@@ -368,6 +368,7 @@ public class AudioService extends MediaBrowserServiceCompat {
     @Override
     public void onDestroy() {
         super.onDestroy();
+        paused.removeCallbacksAndMessages(null);
         if (listener != null) {
             listener.onDestroy();
             // Rillune: where the engine is kept, because the app was opened meanwhile, it goes
@@ -712,8 +713,25 @@ public class AudioService extends MediaBrowserServiceCompat {
         }
     }
 
+    /**
+     * Rillune: a pause keeps the service in the foreground for a while, without its wake lock.
+     * Android 12 and later let nothing in the background go there, so music that went on by
+     * itself after a call had no service to hold it, and could be frozen or ended any moment.
+     */
+    private static final long FOREGROUND_WHEN_PAUSED = 10 * 60 * 1000;
+    private final Handler paused = new Handler(Looper.getMainLooper());
+
     private void enterPlayingState() {
-        ContextCompat.startForegroundService(this, new Intent(AudioService.this, AudioService.class));
+        paused.removeCallbacksAndMessages(null);
+        try {
+            ContextCompat.startForegroundService(this, new Intent(AudioService.this, AudioService.class));
+        } catch (IllegalStateException e) {
+            // Rillune: refused after a longer pause. It is played all the same, awake.
+            System.out.println("not in the foreground: " + e.getMessage());
+            if (!mediaSession.isActive()) mediaSession.setActive(true);
+            acquireWakeLock();
+            return;
+        }
         if (!mediaSession.isActive())
             mediaSession.setActive(true);
 
@@ -724,7 +742,9 @@ public class AudioService extends MediaBrowserServiceCompat {
 
     private void exitPlayingState() {
         if (config.androidStopForegroundOnPause) {
-            exitForegroundState();
+            releaseWakeLock();
+            paused.removeCallbacksAndMessages(null);
+            paused.postDelayed(this::exitForegroundState, FOREGROUND_WHEN_PAUSED);
         }
     }
 

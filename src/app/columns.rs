@@ -18,12 +18,18 @@
 //! desktop's own preferences.
 
 use super::desktop::{COLUMNS, Column};
+use super::row_menu::{RowPlace, row_actions, row_icon, row_label, row_offers};
 use super::*;
 use gpui_component::menu::ContextMenuExt;
 use gpui_component::tooltip::Tooltip;
 use std::collections::{BTreeSet, HashSet};
 
 const ROW: f32 = 24.;
+/// The window widths from which the toolbar shows its meters, its playback order and
+/// its clock.
+const COLUMNS_METERS_AT: f32 = 1320.;
+const COLUMNS_ORDER_AT: f32 = 1140.;
+const COLUMNS_CLOCK_AT: f32 = 940.;
 const HEADER: f32 = 54.;
 const HEADER_ART: f32 = 40.;
 
@@ -369,8 +375,9 @@ pub(super) struct ColumnsState {
     pub focus: FocusHandle,
     /// The whole catalogue, for the collection tab, and the library size it was read at.
     catalogue: RefCell<(usize, std::rc::Rc<Vec<Track>>)>,
-    /// Play counts from the history, read with the catalogue.
+    /// Play counts from the history, and the library size they were read at.
     plays: RefCell<std::rc::Rc<HashMap<String, u32>>>,
+    pub plays_at: std::cell::Cell<Option<usize>>,
     /// Genres read from the tags of local files, by path.
     pub genres: HashMap<String, String>,
     genre_asked: HashSet<String>,
@@ -420,6 +427,7 @@ impl ColumnsState {
             focus: cx.focus_handle(),
             catalogue: RefCell::new((usize::MAX, std::rc::Rc::new(Vec::new()))),
             plays: RefCell::new(std::rc::Rc::new(HashMap::new())),
+            plays_at: std::cell::Cell::new(None),
             genres: HashMap::new(),
             genre_asked: HashSet::new(),
             genre_out,
@@ -477,15 +485,17 @@ impl PlayerApp {
 
     /// The songs the tab on show lists.
     fn columns_source(&self) -> std::rc::Rc<Vec<Track>> {
+        // The play counts are read with the collection, and on any tab opened first.
+        if self.columns.plays_at.get() != Some(self.count) {
+            self.columns.plays_at.set(Some(self.count));
+            let heard = super::stats::history(&self.data.join("library.sqlite"));
+            *self.columns.plays.borrow_mut() = std::rc::Rc::new(heard.into_iter().map(|(id, h)| (id, h.count)).collect());
+        }
         match self.page {
             Page::Library | Page::Home | Page::Artists | Page::Albums | Page::Remote(_) => {
                 let mut cached = self.columns.catalogue.borrow_mut();
                 if cached.0 != self.count {
                     *cached = (self.count, std::rc::Rc::new(self.all_songs("")));
-                    let heard = super::stats::history(&self.data.join("library.sqlite"));
-                    *self.columns.plays.borrow_mut() = std::rc::Rc::new(
-                        heard.into_iter().map(|(id, h)| (id, h.count)).collect(),
-                    );
                 }
                 cached.1.clone()
             }
@@ -525,6 +535,19 @@ impl PlayerApp {
         }
         self.columns.genre_asked.extend(wanted.iter().cloned());
         let _ = self.columns.genre_out.send(wanted);
+    }
+
+    /// A song was liked or blocked: the collection and the search results the tabs list
+    /// hold copies of their own, which would otherwise say what it was before.
+    pub(super) fn columns_touch(&mut self, track: &Track) {
+        for t in self.results.iter_mut().filter(|t| t.id == track.id) {
+            (t.liked, t.blocked) = (track.liked, track.blocked);
+        }
+        let mut cached = self.columns.catalogue.borrow_mut();
+        if let Some(at) = cached.1.iter().position(|t| t.id == track.id) {
+            let t = &mut std::rc::Rc::make_mut(&mut cached.1)[at];
+            (t.liked, t.blocked) = (track.liked, track.blocked);
+        }
     }
 
     /// Take the genres that have been read. True when the list must be drawn again.
@@ -569,13 +592,11 @@ impl PlayerApp {
         cache.1.clone()
     }
 
-    /// A key for what the selection belongs to: the tab and the facet.
-    fn selection_key(&self) -> u64 {
-        use std::hash::{Hash, Hasher};
-        let mut hasher = std::collections::hash_map::DefaultHasher::new();
-        format!("{:?}", self.page).hash(&mut hasher);
-        self.columns.facet.hash(&mut hasher);
-        hasher.finish()
+    /// Whether the selection belongs to the list on show. It is kept by place in the
+    /// list, so another tab, facet, search or order starts with nothing selected rather
+    /// than with whatever stands in the same places there.
+    fn selection_live(&self) -> bool {
+        self.columns.selection_for == self.columns.cache.borrow().0
     }
 
     // ------------------------------------------------------------------ toolbar
@@ -610,6 +631,11 @@ impl PlayerApp {
             }
         };
         let playing = self.state.playing;
+        // A narrow window keeps the buttons at its ends: the meters, the order and the
+        // clock (the status bar has it too) give way first, and the search box never
+        // shrinks to nothing.
+        let wide = self.viewport_width;
+        let (meters, chip, time) = (wide >= COLUMNS_METERS_AT, wide >= COLUMNS_ORDER_AT, wide >= COLUMNS_CLOCK_AT);
         // On a Mac its three lights begin the toolbar, and Rillune's own buttons at the end go.
         let mac = cfg!(target_os = "macos");
         let lights = mac.then(|| self.mac_lights(cx));
@@ -652,28 +678,30 @@ impl PlayerApp {
                     })),
             )
             .child(self.col_tool("col-prev", "previous", "Previous", false).on_click(cx.listener(|t, _, _, cx| t.command(Command::Previous, cx))))
-            .child(self.col_tool("col-next", "next", "Next", false).on_click(cx.listener(|t, _, _, cx| t.command(Command::Next, cx))))
+            .child(self.col_tool("col-next", "next", "Next", false).on_click(cx.listener(|t, _, _, cx| t.key_next(cx))))
             .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(p.border))
             .child(self.col_tool("col-shuffle", "shuffle", "Shuffle", self.state.queue.shuffle).on_click(cx.listener(|t, _, _, cx| t.key_shuffle(cx))))
             .child(self.col_tool("col-repeat", "repeat", "Repeat", self.state.queue.repeat > 0).on_click(cx.listener(|t, _, _, cx| t.key_repeat(cx))))
             .child(div().w(px(8.)))
-            .child(
-                div()
-                    .text_size(px(11.5))
-                    .text_color(p.muted)
-                    .w(px(84.))
-                    .flex_none()
-                    .child(format!(
-                        "{} / {}",
-                        clock(self.state.position as f64),
-                        clock(self.state.duration as f64)
-                    )),
-            )
-            .child(div().flex_1().min_w(px(120.)).max_w(px(460.)).child(self.progress(0, 18., 12., cx)))
+            .when(time, |bar| {
+                bar.child(
+                    div()
+                        .text_size(px(11.5))
+                        .text_color(p.muted)
+                        .w(px(84.))
+                        .flex_none()
+                        .child(format!(
+                            "{} / {}",
+                            clock(self.state.position as f64),
+                            clock(self.state.duration as f64)
+                        )),
+                )
+            })
+            .child(div().flex_1().min_w(px(48.)).max_w(px(460.)).child(self.progress(0, 18., 12., cx)))
             .child(div().w(px(10.)))
             .child(icon(crate::theme::volume_glyph(self.settings.volume)).size(px(15.)).text_color(p.muted))
-            .child(div().w(px(90.)).child(self.progress(1, 18., 10., cx)))
-            .child(
+            .child(div().w(px(if meters { 90. } else { 64. })).flex_none().child(self.progress(1, 18., 10., cx)))
+            .when(chip, |bar| bar.child(
                 div()
                     .ml(px(8.))
                     .px(px(8.))
@@ -687,10 +715,10 @@ impl PlayerApp {
                     .bg(p.lowest)
                     .text_size(px(11.5))
                     .child(order),
-            )
+            ))
             // The spectrum and the peak meter, drawn by the bar layer so their readings
             // redraw only themselves.
-            .child(
+            .when(meters, |bar| bar.child(
                 div()
                     .id("col-meters")
                     .ml(px(8.))
@@ -716,7 +744,7 @@ impl PlayerApp {
                     .child(div().w(px(70.)).h(px(22.)).when(self.settings.amp_analyzer, |d| {
                         d.child(self.meter_slot())
                     })),
-            )
+            ))
             // The empty stretch of the toolbar moves the window.
             .child(
                 div()
@@ -732,7 +760,7 @@ impl PlayerApp {
                         }
                     }),
             )
-            .child(div().w(px(200.)).child(Input::new(&self.search).small()))
+            .child(div().w(px(200.)).min_w(px(100.)).child(Input::new(&self.search).small()))
             .child(div().w(px(6.)))
             .child(
                 self.col_tool(
@@ -1278,8 +1306,9 @@ impl PlayerApp {
         let p = self.col_pal();
         let t = &tracks[index];
         let playing = self.state.queue.current().is_some_and(|c| c.id == t.id);
-        let chosen = self.columns.selected.contains(&index);
-        let cursor = self.columns.cursor == Some(index);
+        let live = self.selection_live();
+        let chosen = live && self.columns.selected.contains(&index);
+        let cursor = live && self.columns.cursor == Some(index);
         let plays = self.col_plays(t);
         let mut row = div()
             .id(("col-row", index))
@@ -1316,7 +1345,16 @@ impl PlayerApp {
             );
         }
         let order = built.order.clone();
-        row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
+        // A right click offers what the other windows' song menu does: like it, put it in a
+        // playlist or the queue, take it out of the list it is in.
+        let place = match self.page {
+            Page::Queue => RowPlace::Queue,
+            Page::Playlist(_) => RowPlace::Playlist,
+            Page::Search => RowPlace::Search,
+            Page::Liked => RowPlace::Liked,
+            _ => RowPlace::Library,
+        };
+        let row = row.on_click(cx.listener(move |this, event: &ClickEvent, window, cx| {
             this.columns.focus.focus(window);
             let modifiers = event.modifiers();
             let several = modifiers.control || modifiers.platform;
@@ -1326,13 +1364,33 @@ impl PlayerApp {
                 this.columns_play(index, cx);
             }
             cx.notify();
-        }))
+        }));
+        let song = t.clone();
+        let owner = cx.entity().clone();
+        row.context_menu(move |menu: gpui_component::menu::PopupMenu, _, _| {
+            let mut menu = menu.min_w(px(crate::theme::ROW_MENU_WIDTH));
+            for (i, group) in row_actions(place).iter().enumerate() {
+                let group: Vec<_> = group.iter().copied().filter(|a| row_offers(*a, &song)).collect();
+                if i > 0 && !group.is_empty() {
+                    menu = menu.separator();
+                }
+                for action in group {
+                    let (owner, track) = (owner.clone(), song.clone());
+                    menu = menu.item(
+                        gpui_component::menu::PopupMenuItem::new(row_label(action, song.liked, song.blocked))
+                            .icon(icon(row_icon(action, song.liked)))
+                            .on_click(move |_, _, cx| owner.update(cx, |this, cx| this.row_action(action, &track, index, place, cx))),
+                    );
+                }
+            }
+            menu
+        })
         .into_any_element()
     }
 
     /// Select a song: alone, toggled with Ctrl, or as a range with Shift.
     fn columns_select(&mut self, index: usize, toggle: bool, range: bool, order: &[usize]) {
-        let key = self.selection_key();
+        let key = self.columns.cache.borrow().0;
         if key != self.columns.selection_for {
             self.columns.selection_for = key;
             self.columns.selected.clear();
@@ -1370,6 +1428,12 @@ impl PlayerApp {
         let built = self.columns_built(&tracks);
         let songs: Vec<Track> = built.order.iter().map(|&i| tracks[i].clone()).collect();
         let start = built.order.iter().position(|&i| i == index).unwrap_or(0);
+        // A search result plays alone and autoplay follows it, as in every window.
+        let (songs, start) = if self.page == Page::Search {
+            crate::recommend::found(songs, start, self.settings.autoplay)
+        } else {
+            (songs, start)
+        };
         if !songs.is_empty() {
             self.command(Command::Choose(songs, start), cx);
         }
@@ -1386,6 +1450,7 @@ impl PlayerApp {
         let at = self
             .columns
             .cursor
+            .filter(|_| self.selection_live())
             .and_then(|c| order.iter().position(|i| *i == c));
         let page = 20usize;
         let key = event.keystroke.key.as_str();
@@ -1398,13 +1463,14 @@ impl PlayerApp {
             "home" => Some(0),
             "end" => Some(order.len() - 1),
             "enter" => {
-                if let Some(c) = self.columns.cursor {
+                if let Some(c) = self.columns.cursor.filter(|_| self.selection_live()) {
                     self.columns_play(c, cx);
                 }
                 cx.stop_propagation();
                 return;
             }
             "a" if modifiers.control || modifiers.platform => {
+                self.columns.selection_for = self.columns.cache.borrow().0;
                 self.columns.selected = order.iter().copied().collect();
                 cx.stop_propagation();
                 cx.notify();
@@ -1430,6 +1496,7 @@ impl PlayerApp {
         let track = self
             .columns
             .cursor
+            .filter(|_| self.selection_live())
             .and_then(|c| tracks.get(c).cloned())
             .or_else(|| self.state.queue.current().cloned())
             .unwrap_or_default();
@@ -1531,7 +1598,8 @@ impl PlayerApp {
                 clock(self.state.duration as f64)
             ));
         }
-        let selected = &self.columns.selected;
+        let none = BTreeSet::new();
+        let selected = if self.selection_live() { &self.columns.selected } else { &none };
         let chosen: f64 = selected.iter().filter_map(|i| tracks.get(*i)).map(|t| t.duration.max(0.)).sum();
         let total: f64 = tracks.iter().map(|t| t.duration.max(0.)).sum();
         div()
@@ -1550,13 +1618,20 @@ impl PlayerApp {
             .when(!selected.is_empty(), |bar| {
                 bar.child(format!("{} selected \u{00B7} {}", selected.len(), super::hero::length(chosen)))
             })
-            .child(format!("{} items \u{00B7} {}", tracks.len(), super::hero::length(total)))
+            .child(format!(
+                "{} {} \u{00B7} {}",
+                tracks.len(),
+                if tracks.len() == 1 { "item" } else { "items" },
+                super::hero::length(total)
+            ))
             .into_any_element()
     }
 
     pub(super) fn columns_shell(&self, cx: &mut Context<Self>) -> AnyElement {
         let p = self.col_pal();
         let tracks = self.columns_source();
+        // Built first, so that every panel knows which list the selection is for.
+        self.columns_built(&tracks);
         let middle = div().flex().flex_1().min_h_0().child(self.layout_view(&tracks, cx));
         div()
             .relative()

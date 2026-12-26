@@ -10,7 +10,10 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::atomic::{AtomicU32, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicBool, AtomicU32, Ordering},
+    },
     time::{Duration, Instant},
 };
 
@@ -36,6 +39,8 @@ pub const LEGACY_YOUTUBE: &str = "YouTube";
 pub fn is_youtube(source: &str) -> bool {
     source == LEGACY_YOUTUBE || source == MUSIC
 }
+/// Said for a song of TIDAL's in a build that has no TIDAL.
+pub const ABSENT: &str = "This song comes from a service that is not in this version of Rillune.";
 /// The source a stored value means now: plain YouTube is YouTube Music.
 pub fn current_source(source: &str) -> &str {
     // TIDAL, as an earlier version kept it, was only ever a name; signed in, it is TIDAL.
@@ -106,7 +111,7 @@ fn elsewhere(t: &Track, file: &Path, quality: crate::source::Quality, canceled: 
             if canceled() {
                 return None;
             }
-            if let Ok(ready) = ytm::stream(&other.source_id, quality, canceled).and_then(|s| take(t.clone(), s, file, canceled)) {
+            if let Ok(ready) = ytm::stream(&other.source_id, quality, canceled).and_then(|s| take(t.clone(), s, None, file, canceled)) {
                 return Some(ready);
             }
         }
@@ -138,6 +143,9 @@ fn same_song(wanted: &Track, c: &Track) -> bool {
 /// line yt-dlp printed is kept at the end, because that is what a bug report
 /// needs, but it should not be the first thing a listener reads.
 pub fn explain(raw: &str) -> String {
+    // It is shown, and copied into reports: no sign-in and no signed address goes with it.
+    let raw = crate::secret::clean(raw);
+    let raw = raw.as_str();
     // What was said in plain words before is not said twice.
     if gone(raw) {
         return GONE.into();
@@ -158,7 +166,8 @@ pub fn explain(raw: &str) -> String {
         || lower.contains("timed out")
         || lower.contains("temporary failure in name resolution")
     {
-        "Nothing answered on the internet. Check the connection and try again."
+        // What the tool said of sockets and proxies says no more than this, at great length.
+        return NO_ANSWER.into();
     } else if lower.contains("requested formats are not available")
         || lower.contains("no video formats")
     {
@@ -166,8 +175,18 @@ pub fn explain(raw: &str) -> String {
     } else {
         return raw.to_owned();
     };
-    if raw.starts_with(friendly) { raw.to_owned() } else { format!("{friendly} ({raw})") }
+    if raw.starts_with(friendly) {
+        return raw.to_owned();
+    }
+    // Enough of what the tool said to know it by.
+    let mut short: String = raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().take(161).collect();
+    if short.chars().count() > 160 {
+        short.pop();
+        short.push('\u{2026}');
+    }
+    format!("{friendly} ({short})")
 }
+const NO_ANSWER: &str = "Nothing answered on the internet. Check the connection and try again.";
 
 /// Riff gives a metadata lookup or a stream request a minute, with a little
 /// slack so a slow response is not cut off at the boundary.
@@ -357,6 +376,74 @@ fn winget_search(directory: &Path, depth: usize, name: &str, key: &str) -> Optio
     }
     None
 }
+/// Ends a process with everything it has started. yt-dlp for Windows is two processes, and
+/// the one that fetches would go on without the one that is known here.
+fn end(child: &mut std::process::Child) {
+    let id = child.id().to_string();
+    #[cfg(windows)]
+    let _ = Command::new(std::env::var_os("SystemRoot").map_or_else(|| "taskkill".into(), |w| PathBuf::from(w).join("System32").join("taskkill.exe")))
+        .args(["/T", "/F", "/PID", &id])
+        .without_console()
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .status();
+    #[cfg(unix)]
+    let _ = Command::new("kill").args(["-KILL", "--", &format!("-{id}")]).stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null()).status();
+    let _ = child.kill();
+    let _ = child.wait();
+}
+/// Where yt-dlp unpacks itself, 30 MB each time. It clears that away when it is through, but
+/// not when it is ended, as it is with every request that is not needed any more: then they
+/// were left in the computer's own folder for such things, for good.
+struct Unpacked(PathBuf);
+impl Unpacked {
+    fn new(all: &Path) -> Option<Self> {
+        static RUN: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+        let n = RUN.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        if n == 0 {
+            // What a Rillune left that was ended itself.
+            Self::sweep(all, Duration::from_secs(24 * 3600));
+        }
+        let own = all.join(format!("{}-{n}", std::process::id()));
+        std::fs::create_dir_all(&own).ok().map(|()| Self(own))
+    }
+    fn sweep(all: &Path, older: Duration) {
+        for entry in std::fs::read_dir(all).into_iter().flatten().flatten() {
+            let old = entry.metadata().and_then(|m| m.modified()).is_ok_and(|at| at.elapsed().is_ok_and(|e| e >= older));
+            if old && entry.file_type().is_ok_and(|t| t.is_dir()) {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+}
+impl Drop for Unpacked {
+    fn drop(&mut self) {
+        // Windows holds on to the files of a process for a moment after its end.
+        for wait in [0, 50, 200, 500] {
+            std::thread::sleep(Duration::from_millis(wait));
+            if std::fs::remove_dir_all(&self.0).is_ok() || !self.0.exists() {
+                return;
+            }
+        }
+    }
+}
+/// The end of what a process says, however much it is. It is read to the last, since one that
+/// is not listened to any more stops.
+fn last_words(mut from: impl Read) -> Vec<u8> {
+    const KEPT: usize = 32 * 1024;
+    let (mut said, mut some) = (Vec::new(), [0u8; 4096]);
+    while let Ok(n) = from.read(&mut some) {
+        if n == 0 {
+            break;
+        }
+        said.extend_from_slice(&some[..n]);
+        if said.len() > 2 * KEPT {
+            said.drain(..said.len() - KEPT);
+        }
+    }
+    said
+}
 pub fn run(
     tool: &Path,
     args: &[OsString],
@@ -364,7 +451,18 @@ pub fn run(
     seconds: u64,
     canceled: impl Fn() -> bool,
 ) -> Result<Vec<u8>> {
-    let mut child = Command::new(tool)
+    let mut command = Command::new(tool);
+    let unpacks = tool.file_stem().is_some_and(|n| n.to_string_lossy().starts_with("yt-dlp"));
+    let place = if unpacks { Unpacked::new(&crate::store::data_dir().join("unpacked")) } else { None };
+    if let Some(place) = &place {
+        for name in ["TEMP", "TMP", "TMPDIR"] {
+            command.env(name, &place.0);
+        }
+    }
+    // A group of its own, so that it can be ended together with what it starts.
+    #[cfg(unix)]
+    std::os::unix::process::CommandExt::process_group(&mut command, 0);
+    let mut child = command
         .args(args)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -379,25 +477,19 @@ pub fn run(
         })?;
     let stdout = child.stdout.take().context("Missing tool output")?;
     let stderr = child.stderr.take().context("Missing tool errors")?;
-    let read = std::thread::spawn(move || {
+    let (sent, read) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
         let mut bytes = Vec::new();
-        stdout
-            .take(limit as u64 + 1)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+        let _ = sent.send(stdout.take(limit as u64 + 1).read_to_end(&mut bytes).map(|_| bytes));
     });
-    let errors = std::thread::spawn(move || {
-        let mut bytes = Vec::new();
-        stderr
-            .take(32 * 1024)
-            .read_to_end(&mut bytes)
-            .map(|_| bytes)
+    let (sent, errors) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        let _ = sent.send(last_words(stderr));
     });
     let start = Instant::now();
     let result = loop {
         if canceled() || start.elapsed() > Duration::from_secs(seconds) {
-            let _ = child.kill();
-            let _ = child.wait();
+            end(&mut child);
             break Err(anyhow::anyhow!(if canceled() {
                 "Canceled"
             } else {
@@ -408,19 +500,18 @@ pub fn run(
             Ok(Some(status)) => break Ok(status),
             Ok(None) => std::thread::sleep(Duration::from_millis(25)),
             Err(error) => {
-                let _ = child.kill();
-                let _ = child.wait();
+                end(&mut child);
                 break Err(error.into());
             }
         }
     };
-    let bytes = read
-        .join()
-        .map_err(|_| anyhow::anyhow!("Tool output reader ended"))??;
-    let errors = errors
-        .join()
-        .map_err(|_| anyhow::anyhow!("Tool error reader ended"))??;
+    // Stopped, nobody waits for what it still had to say.
     let status = result?;
+    // It is over, and what it said is there at once, unless something it started holds on to
+    // the line.
+    const REST: Duration = Duration::from_secs(5);
+    let bytes = read.recv_timeout(REST).context("The music source did not finish its answer. Try again.")??;
+    let errors = errors.recv_timeout(REST).unwrap_or_default();
     anyhow::ensure!(
         bytes.len() <= limit,
         "Music source response exceeded its limit"
@@ -428,10 +519,12 @@ pub fn run(
     anyhow::ensure!(
         status.success(),
         "{}",
-        String::from_utf8_lossy(&errors)
-            .lines()
-            .rfind(|s| s.contains("ERROR"))
-            .unwrap_or("Music source could not load this recording")
+        crate::secret::clean(
+            String::from_utf8_lossy(&errors)
+                .lines()
+                .rfind(|s| s.contains("ERROR"))
+                .unwrap_or("Music source could not load this recording")
+        )
     );
     Ok(bytes)
 }
@@ -468,10 +561,8 @@ fn track(v: &Value, source: &str) -> Option<Track> {
         }
     };
     let parsed = url::Url::parse(&location).ok()?;
-    if parsed.scheme() != "https"
-        || (source == "SoundCloud" && !parsed.host_str()?.ends_with("soundcloud.com"))
-        || (is_youtube(source) && !parsed.host_str()?.ends_with("youtube.com"))
-    {
+    let of = |site: &str| parsed.host_str().is_some_and(|h| h == site || h.strip_suffix(site).is_some_and(|sub| sub.ends_with('.')));
+    if parsed.scheme() != "https" || (source == "SoundCloud" && !of("soundcloud.com")) || (is_youtube(source) && !of("youtube.com")) {
         return None;
     }
     let thumbnail = v["thumbnails"]
@@ -503,9 +594,9 @@ fn track(v: &Value, source: &str) -> Option<Track> {
         artist: artist.chars().take(180).collect(),
         album: text(v, "album"),
         source: source.into(),
-        location,
+        location: parsed.into(),
         thumbnail,
-        duration: v["duration"].as_f64().unwrap_or_default(),
+        duration: crate::outside::seconds(v["duration"].as_f64().unwrap_or_default()),
         ..Track::default()
     })
 }
@@ -544,9 +635,9 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
         }
         return crate::plugin::manager().search(info.id, &query, ticket);
     }
+    let source = if crate::source::tidal::OFFERED { source } else { current_source(source) };
     if source == crate::source::tidal::SOURCE {
-        let account = crate::source::tidal::fresh(&crate::store::data_dir())?;
-        return crate::source::tidal::search(&account, &query);
+        return crate::source::tidal::catalogue().search(&crate::store::data_dir(), &query);
     }
     if source == crate::source::subsonic::SOURCE {
         return crate::source::subsonic::search(&query, ticket);
@@ -706,6 +797,11 @@ pub struct Ready {
     pub stream: Option<(crate::source::RemoteStream, Option<crate::pcm::Renew>)>,
 }
 impl Ready {
+    /// Whether it cannot play any more, and has to be asked for anew: its address has run out,
+    /// or it broke off while it was arriving.
+    pub fn spent(&self) -> bool {
+        self.stream.as_ref().is_some_and(|(s, _)| s.expired()) || self.progress.as_ref().is_some_and(|p| p.error().is_some())
+    }
     pub fn file(track: Track, path: PathBuf) -> Self {
         Self {
             track,
@@ -835,14 +931,48 @@ fn direct(
             best.source_id
         }
     };
-    let s = ytm::stream(&video, quality, canceled)?;
-    take(info, s, file, canceled)
+    lasting(&info, ytm::forget, move |canceled| ytm::stream(&video, quality, canceled), file, canceled)
+}
+/// A song whose address may run out, before its beginning is here or while it plays. Either
+/// way `address` is asked for one new address, and never for a third.
+fn lasting(
+    info: &Track,
+    forget: fn(),
+    address: impl Fn(&dyn Fn() -> bool) -> Result<crate::source::Stream> + Clone + Send + 'static,
+    file: &Path,
+    canceled: &dyn Fn() -> bool,
+) -> Result<Ready> {
+    let renewed = Arc::new(AtomicBool::new(false));
+    let mut first = true;
+    anew(forget, canceled, || {
+        anyhow::ensure!(std::mem::take(&mut first) || !renewed.swap(true, Ordering::AcqRel), crate::stream::EXPIRED);
+        let s = address(canceled)?;
+        let (address, renewed) = (address.clone(), renewed.clone());
+        let renew: crate::stream::Renew<_> = Box::new(move |canceled| {
+            anyhow::ensure!(!renewed.swap(true, Ordering::AcqRel), crate::stream::EXPIRED);
+            forget();
+            address(canceled)
+        });
+        take(info.clone(), s, Some(renew), file, canceled)
+    })
+}
+/// A song from YouTube, asked for once more when its address is refused after all. The address
+/// answers a first byte and may still refuse the song, and the visitor token it was given for is
+/// kept for an hour: with the same one, playing again would be refused again.
+fn anew(forget: fn(), canceled: &dyn Fn() -> bool, mut ask: impl FnMut() -> Result<Ready>) -> Result<Ready> {
+    match ask() {
+        Err(e) if e.to_string() == crate::stream::EXPIRED && !canceled() => {
+            forget();
+            ask()
+        }
+        r => r,
+    }
 }
 /// The song under a stream that answered.
-fn take(mut info: Track, s: crate::source::Stream, file: &Path, canceled: &dyn Fn() -> bool) -> Result<Ready> {
-    let progress = crate::stream::fetch(&s, file);
+fn take(mut info: Track, s: crate::source::Stream, renew: Option<crate::stream::Renew<crate::source::Stream>>, file: &Path, canceled: &dyn Fn() -> bool) -> Result<Ready> {
+    let progress = crate::stream::fetch(&s, file, renew);
     info.codec = s.codec();
-    info.bitrate = (s.bitrate + 500) / 1000;
+    info.bitrate = s.bitrate.saturating_add(500) / 1000;
     info.sample_rate = s.sample_rate;
     info.bit_depth = 0;
     let waited = if s.native() {
@@ -877,7 +1007,8 @@ fn take(mut info: Track, s: crate::source::Stream, file: &Path, canceled: &dyn F
 /// A song that is one file at one address. A FLAC, MP3 or AAC file plays while it
 /// arrives; anything else once it is here.
 fn plain(t: &Track, s: &crate::source::Stream, file: &Path, canceled: &dyn Fn() -> bool) -> Result<Ready> {
-    let progress = crate::stream::fetch(s, file);
+    // Its address is the same for as long as it is there: there is no new one to ask for.
+    let progress = crate::stream::fetch(s, file, None);
     let waited = if s.native() {
         progress.wait_for(crate::stream::START_BYTES, Duration::from_secs(40), canceled)
     } else {
@@ -900,78 +1031,60 @@ thread_local! {
     static SWAPPING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
 }
 
-/// A TIDAL song, from the listener's own subscription, held in memory only.
-/// What TIDAL gives for one song: its manifest, the addresses of its pieces, how it sounds,
-/// and whether it is FLAC.
-struct TidalParts {
-    m: crate::source::tidal::Manifest,
-    urls: Vec<String>,
-    sound: crate::source::tidal::Sound,
-    flac: bool,
-}
-fn tidal_parts(t: &Track, quality: crate::source::Quality, preview: bool) -> Result<TidalParts> {
-    use crate::source::tidal;
-    let account = tidal::fresh(&crate::store::data_dir())?;
-    // The listener's own plan decides; Max asks for the highest it has.
-    let m = tidal::manifest(&account, &t.source_id, quality, preview)?;
-    let mpd = if m.mpd.is_empty() { crate::source::http::client().get(&m.uri).send()?.error_for_status()?.text()? } else { m.mpd.clone() };
-    let base = if m.mpd.is_empty() { m.uri.rsplit_once('/').map_or("", |(b, _)| b) } else { "" };
-    let urls = tidal::segments(&mpd, base)?;
-    let sound = tidal::sound_of(&mpd);
-    let flac = mpd.contains("codecs=\"flac\"");
-    Ok(TidalParts { m, urls, sound, flac })
-}
-
-/// A TIDAL song kept on this device, as TIDAL's approval allows a subscriber: whole, in the
-/// quality of the listener's plan, written into `dir` as it comes, with its playback session
-/// sent along as TIDAL's own Player does. A preview is never kept: a listener without a plan,
-/// or an app TIDAL gives only previews, keeps nothing. What it is, and how it is coming.
-pub fn keep_tidal(t: &Track, dir: &Path, quality: crate::source::Quality) -> Result<(Track, std::sync::Arc<crate::stream::Progress>)> {
-    let p = tidal_parts(t, quality, true)?;
-    anyhow::ensure!(p.m.preview.is_none(), crate::source::tidal::NOT_KEPT);
-    let name: String = t.source_id.chars().filter(char::is_ascii_alphanumeric).collect();
-    let file = dir.join(format!("tidal-{name}.{}", if p.flac { "flac" } else { "m4a" }));
-    let progress = crate::stream::fetch_segments_with(&p.urls, &file, p.flac.then_some(crate::source::tidal::flac_of_piece as crate::stream::Unwrap), Some(p.m.session.clone()));
+/// A TIDAL song as it will sound: whether it is the whole song or TIDAL's preview of it, and
+/// how long and how good what plays is.
+fn tidal_played(t: &Track, p: &crate::source::tidal::ResolvedStream) -> Track {
     let codec = if p.flac { "FLAC" } else { "AAC" };
-    let track = Track { codec: codec.into(), sample_rate: p.sound.sample_rate, bit_depth: p.sound.bit_depth, bitrate: p.sound.kbps, quality: String::new(), ..t.clone() };
-    Ok((track, progress))
+    let mut track = Track { codec: codec.into(), sample_rate: p.sound.sample_rate, bit_depth: p.sound.bit_depth, bitrate: p.sound.kbps, ..t.clone() };
+    if p.m.preview.is_some() {
+        // Said where it plays.
+        track.quality = "PREVIEW".into();
+    } else if track.quality == "PREVIEW" {
+        // A song heard as a preview before, kept in the queue or the history that way, is the
+        // whole song again once TIDAL gives it: no longer marked, and as long as it is.
+        track.quality = match (p.flac, p.sound.bit_depth) {
+            (true, 17..) => "LOSSLESS HIRES_LOSSLESS",
+            (true, _) => "LOSSLESS",
+            _ if p.sound.kbps >= 256 => "HIGH",
+            _ => "LOW",
+        }
+        .into();
+    }
+    // As long as what plays, the preview's 30 seconds or the whole song.
+    if p.sound.seconds > 0. {
+        track.duration = p.sound.seconds;
+    }
+    track
 }
 
+/// A TIDAL song, as the resolver in use lets it play, held in memory only.
 fn tidal(t: &Track, quality: crate::source::Quality, canceled: &dyn Fn() -> bool) -> Result<Ready> {
     use crate::source::tidal;
+    let how = tidal::resolver();
     // A preview only for a song asked for from TIDAL itself, never in place of one from elsewhere.
-    let TidalParts { m, urls, sound, flac } = tidal_parts(t, quality, !SWAPPING.with(std::cell::Cell::get))?;
-    let progress = crate::stream::fetch_segments_in_memory(&urls, flac.then_some(tidal::flac_of_piece as crate::stream::Unwrap), Some(m.session.clone()));
+    anyhow::ensure!(how.whole_tracks() || !SWAPPING.with(std::cell::Cell::get), tidal::NEEDS_AUTHORIZATION);
+    let parts = how.resolve(&crate::store::data_dir(), &t.source_id, quality)?;
+    let (progress, mime) = tidal::decode::hand_over(&parts);
     // A little of it before the player begins, as with every stream.
     if let Err(e) = progress.wait_for(64 * 1024, Duration::from_secs(30), canceled) {
         progress.abandon();
         return Err(e);
     }
-    let codec = if flac { "FLAC" } else { "AAC" };
-    let mut track = Track { codec: codec.into(), sample_rate: sound.sample_rate, bit_depth: sound.bit_depth, bitrate: sound.kbps, ..t.clone() };
-    // What it is, for its play log once it sounds: the item and quality actually played.
-    let played = crate::source::tidal_log::Played {
-        session: m.session.clone(),
-        product: t.source_id.clone(),
-        quality: crate::source::tidal_log::quality_of(codec, u32::from(sound.bit_depth), sound.kbps),
-        presentation: if m.preview.is_some() { "PREVIEW" } else { "FULL" },
-    };
-    crate::source::tidal_log::prepared(&t.id, played);
-    if m.preview.is_some() {
-        // Said where it plays, and as long as it is.
-        track.quality = "PREVIEW".into();
-        if sound.seconds > 0. {
-            track.duration = sound.seconds;
-        }
-    }
-    Ok(Ready { track, path: PathBuf::new(), progress: Some(progress), mime: if flac { "audio/flac" } else { "audio/mp4" }.into(), stream: None })
+    Ok(Ready { track: tidal_played(t, &parts), path: PathBuf::new(), progress: Some(progress), mime: mime.into(), stream: None })
 }
 
 /// A song that comes in pieces, which are joined. It plays once they are all here, a
 /// second or two later: how long it is, is not known before.
 fn joined(t: &Track, file: &Path, quality: crate::source::Quality, canceled: &dyn Fn() -> bool) -> Result<Ready> {
     let p = crate::source::soundcloud::stream(t, quality, canceled)?;
-    let progress = crate::stream::fetch_segments(&p.urls, file);
+    let (song, was) = (t.clone(), (p.mime.clone(), p.bitrate));
+    let renew: crate::stream::Renew<_> = Box::new(move |canceled| {
+        let new = crate::source::soundcloud::stream(&song, quality, canceled)?;
+        // Pieces of another kind of sound do not go behind these.
+        anyhow::ensure!((new.mime, new.bitrate) == was, crate::stream::EXPIRED);
+        Ok(new.urls)
+    });
+    let progress = crate::stream::fetch_segments(&p.urls, file, Some(renew));
     if let Err(e) = progress.wait_for(u64::MAX, Duration::from_secs(180), canceled) {
         if canceled() {
             progress.abandon();
@@ -1014,10 +1127,7 @@ fn described(t: &Track, file: &Path) -> Track {
         return info;
     }
     use lofty::file::{AudioFile, TaggedFileExt};
-    let tagged = lofty::probe::Probe::open(file)
-        .ok()
-        .and_then(|p| p.guess_file_type().ok())
-        .and_then(|p| p.read().ok());
+    let tagged = crate::outside::guarded("", || Ok(lofty::probe::Probe::open(file)?.guess_file_type()?.read()?)).ok();
     if let Some(tagged) = tagged {
         let props = tagged.properties();
         info.bitrate = props.audio_bitrate().unwrap_or_default();
@@ -1059,13 +1169,15 @@ pub fn prepare(
     canceled: &dyn Fn() -> bool,
 ) -> Result<Ready> {
     if t.is_local() {
-        // One kept from TIDAL plays as its approval allows.
+        // One marked as kept from TIDAL is not played, and not made into another file.
         crate::source::tidal_kept::before_playing(t)?;
         return Ok(Ready::file(t.clone(), PathBuf::from(&t.location)));
     }
     // TIDAL's songs are played from memory and never cached, kept or found elsewhere.
     if crate::source::tidal::is_tidal(t) {
-        anyhow::ensure!(!offline, "TIDAL plays online. A song you keep plays offline too.");
+        // A sign-in left by another build is not used either.
+        anyhow::ensure!(crate::source::tidal::OFFERED, ABSENT);
+        anyhow::ensure!(!offline, "TIDAL plays online, and Rillune is offline.");
         return tidal(t, quality, canceled);
     }
     // A song from an attached source: an address FFmpeg plays, or a file. Nothing of it
@@ -1268,16 +1380,11 @@ fn spotify_playlist(url: &url::Url, ticket: &Ticket) -> Result<Vec<Track>> {
         .build()?;
     let response = client
         .get(format!("https://open.spotify.com/embed/playlist/{id}"))
-        .send()?
-        .error_for_status()?;
-    let mut body = String::new();
-    response
-        .take(3 * 1024 * 1024 + 1)
-        .read_to_string(&mut body)?;
-    anyhow::ensure!(
-        body.len() <= 3 * 1024 * 1024 && !ticket.canceled(),
-        "Playlist canceled or too large"
-    );
+        .send()
+        .and_then(|r| r.error_for_status())
+        .map_err(|e| anyhow::anyhow!(crate::source::http::explain(&e)))?;
+    let body = String::from_utf8_lossy(&crate::source::http::body(response, 3 * 1024 * 1024)?).into_owned();
+    anyhow::ensure!(!ticket.canceled(), "Canceled");
     let marker = "id=\"__NEXT_DATA__\"";
     let start = body
         .find(marker)
@@ -1328,7 +1435,7 @@ fn spotify_playlist(url: &url::Url, ticket: &Ticket) -> Result<Vec<Track>> {
                 title,
                 artist,
                 source: "Spotify import".into(),
-                duration: v["duration"].as_f64().unwrap_or_default() / 1000.,
+                duration: crate::outside::seconds(v["duration"].as_f64().unwrap_or_default() / 1000.),
                 ..Track::default()
             })
         })
@@ -1380,6 +1487,118 @@ pub fn trim_cache(dir: &Path, max_mib: u64, keep: &[PathBuf]) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// A shell and what it says to do.
+    fn shell(line: &str) -> (PathBuf, Vec<OsString>) {
+        if cfg!(windows) {
+            (PathBuf::from(std::env::var_os("SystemRoot").unwrap()).join("System32").join("cmd.exe"), args(&["/d", "/c", line]))
+        } else {
+            ("/bin/sh".into(), args(&["-c", line]))
+        }
+    }
+    #[test]
+    fn what_a_tool_unpacked_goes_with_it() {
+        let all = std::env::temp_dir().join(format!("rillune-unpacked-{}", std::process::id()));
+        let left = all.join("1-0").join("_MEI1");
+        std::fs::create_dir_all(&left).unwrap();
+        let place = Unpacked::new(&all).unwrap();
+        std::fs::create_dir_all(place.0.join("_MEI2")).unwrap();
+        std::fs::write(place.0.join("_MEI2").join("a.dll"), b"x").unwrap();
+        let own = place.0.clone();
+        assert!(own.starts_with(&all));
+        drop(place);
+        assert!(!own.exists());
+        // Another Rillune's is let be while it is new, and goes when it is old.
+        Unpacked::sweep(&all, Duration::from_secs(3600));
+        assert!(left.exists());
+        Unpacked::sweep(&all, Duration::ZERO);
+        assert!(!left.exists());
+        let _ = std::fs::remove_dir_all(&all);
+    }
+    #[test]
+    fn a_helper_is_stopped_with_what_it_has_started() {
+        // The shell waits for another process, which holds the line the answer comes on.
+        let (tool, line) = shell(if cfg!(windows) { "ping -n 30 127.0.0.1 & echo x" } else { "sleep 30; echo x" });
+        let start = Instant::now();
+        let stopped = run(&tool, &line, 1024 * 1024, 60, || start.elapsed() > Duration::from_millis(300)).unwrap_err();
+        assert_eq!(stopped.to_string(), "Canceled");
+        assert!(start.elapsed() < Duration::from_secs(8), "{:?}", start.elapsed());
+        let slow = run(&tool, &line, 1024 * 1024, 0, || false).unwrap_err();
+        assert!(slow.to_string().contains("timed out"));
+        assert!(start.elapsed() < Duration::from_secs(16), "{:?}", start.elapsed());
+    }
+    #[test]
+    fn what_a_helper_says_last_is_what_was_the_matter() {
+        // Far more than a line holds: one that nobody reads would stop for ever.
+        let much = [vec![b'w'; 300_000], b"\nERROR: gone\n".to_vec()].concat();
+        let kept = last_words(&much[..]);
+        assert!(kept.len() <= 64 * 1024 && kept.ends_with(b"ERROR: gone\n"));
+        let (tool, line) = shell(if cfg!(windows) { "echo ERROR: password=hunter2x 1>&2 & exit 1" } else { "echo ERROR: password=hunter2x 1>&2; exit 1" });
+        let said = run(&tool, &line, 1024, 20, || false).unwrap_err().to_string();
+        assert!(said.starts_with("ERROR") && !said.contains("hunter2x"), "{said}");
+        let (tool, line) = shell("echo 0123456789");
+        assert!(run(&tool, &line, 4, 20, || false).unwrap_err().to_string().contains("limit"));
+        assert!(run(&tool, &line, 64, 20, || false).unwrap().starts_with(b"0123456789"));
+    }
+    #[test]
+    fn a_broken_answer_of_the_helper_is_no_song_or_a_sound_one() {
+        let good = br#"{"entries":[{"id":"dQw4w9WgXcQ","title":"A - B","duration":212.5,"uploader":"Label","webpage_url":"https://soundcloud.com/a/b","thumbnails":[{"url":"https://i.ytimg.com/a.jpg"}]},{"id":"x","url":"https://www.youtube.com/watch?v=x","duration":1e300}]}"#;
+        crate::outside::broken::all("yt-dlp", 8000, &[good], |b| {
+            let Ok(v) = serde_json::from_slice::<Value>(b) else { return };
+            for source in [MUSIC, "SoundCloud"] {
+                for t in v["entries"].as_array().into_iter().flatten().filter_map(|v| track(v, source)) {
+                    assert!(crate::outside::seconds(t.duration) == t.duration && t.location.starts_with("https://"));
+                }
+            }
+        });
+    }
+
+    /// A manifest as TIDAL's `trackManifests` answers it, with its DASH manifest inside.
+    fn tidal_answer(presentation: &str, reason: Option<&str>, mpd: &str) -> serde_json::Value {
+        use base64::Engine as _;
+        let uri = format!("data:application/dash+xml;base64,{}", base64::engine::general_purpose::STANDARD.encode(mpd));
+        let mut a = serde_json::json!({"uri": uri, "formats": ["FLAC_HIRES"], "trackPresentation": presentation, "trackAudioNormalizationData": {"replayGain": -6.2}});
+        if let Some(r) = reason {
+            a["previewReason"] = r.into();
+        }
+        serde_json::json!({"data": {"id": "164866043", "type": "trackManifests", "attributes": a}})
+    }
+
+    /// The day TIDAL gives Rillune whole songs: its manifest says FULL, and the path that plays
+    /// a preview today plays the whole song, in the plan's quality, with nothing to change. A
+    /// song heard as a preview before, still marked so in the queue, comes back whole.
+    #[test]
+    fn a_whole_track_from_tidal_plays_whole_through_the_same_path() {
+        use crate::source::{Quality, tidal};
+        use tidal::resolve::stream_of as parts_of;
+        // A song of 3:48 in FLAC 24-bit/96 kHz, in 57 pieces of four seconds and a last one.
+        let whole = r#"<MPD mediaPresentationDuration="PT3M48S"><Period><AdaptationSet><Representation id="FLAC,96000,24" codecs="flac" bandwidth="3120000" audioSamplingRate="96000"><SegmentTemplate timescale="96000" initialization="https://sp.tidal.test/0.mp4?t=a" media="https://sp.tidal.test/$Number$.mp4?t=a" startNumber="1"><SegmentTimeline><S d="384000" r="56"/><S d="96000"/></SegmentTimeline></SegmentTemplate></Representation></AdaptationSet></Period></MPD>"#;
+        // Max asks TIDAL for the best the plan has, hi-res first.
+        assert!(tidal::formats(Quality::Max).starts_with("FLAC_HIRES"));
+        let m = tidal::judge(tidal::manifest_of(&tidal_answer("FULL", None, whole)), false).expect("a whole song plays, also in place of one from elsewhere");
+        assert!(!tidal::previews_only(), "TIDAL is known to give whole songs");
+        let parts = parts_of(m, whole).unwrap();
+        assert_eq!(parts.urls.len(), 1 + 58, "the start and every piece of the song");
+        assert!(parts.flac);
+        let heard_before = Track { id: "tidal:164866043".into(), source_id: "164866043".into(), source: tidal::SOURCE.into(), title: "Song".into(), quality: "PREVIEW".into(), duration: 29.907, location: "https://tidal.com/browse/track/164866043".into(), ..Track::default() };
+        let track = tidal_played(&heard_before, &parts);
+        assert_eq!((track.duration, track.quality.as_str()), (228., "LOSSLESS HIRES_LOSSLESS"), "whole, and no longer said to be a preview");
+        assert_eq!((track.codec.as_str(), track.bit_depth, track.sample_rate, track.bitrate), ("FLAC", 24, 96000, 3120));
+        assert_eq!(track.location, heard_before.location, "Open in TIDAL still leads there");
+        // Today's answer through the same path: thirty seconds, marked as a preview, and
+        // never played in place of a song from elsewhere.
+        let preview = whole.replace("PT3M48S", "PT29.907S").replace(r#"r="56""#, r#"r="6""#);
+        let answer = tidal_answer("PREVIEW", Some("FULL_REQUIRES_HIGHER_ACCESS_TIER"), &preview);
+        assert!(tidal::judge(tidal::manifest_of(&answer), false).is_err());
+        let m = tidal::judge(tidal::manifest_of(&answer), true).unwrap();
+        assert!(tidal::previews_only());
+        let track = tidal_played(&Track { quality: "LOSSLESS HIRES_LOSSLESS".into(), duration: 228., ..heard_before.clone() }, &parts_of(m, &preview).unwrap());
+        assert_eq!((track.duration, track.quality.as_str()), (29.907, "PREVIEW"));
+        // An encrypted song is not played, whatever it presents.
+        let mut locked = tidal::manifest_of(&tidal_answer("FULL", None, whole));
+        locked.encrypted = true;
+        assert!(tidal::judge(locked, true).is_err());
+    }
 
     #[test]
     fn a_tool_the_system_installed_is_found_on_the_path() {
@@ -1435,6 +1654,11 @@ mod tests {
     }
     #[test]
     fn a_refusal_from_a_service_is_explained_in_words_a_listener_can_act_on() {
+        let long = format!("ERROR: love: Unable to download API page: ('Unable to connect to proxy', {})", "NewConnectionError ".repeat(40));
+        assert_eq!(explain(&long), NO_ANSWER, "no page of sockets for the listener");
+        assert_eq!(explain(&explain(&long)), NO_ANSWER);
+        let long = explain(&format!("ERROR: HTTP Error 403: Forbidden {}", "and more ".repeat(60)));
+        assert!(long.contains("403") && long.chars().count() < 290 && explain(&long) == long, "{long}");
         let refusal = explain("ERROR: unable to download video data: HTTP Error 403: Forbidden");
         assert!(refusal.starts_with("The service refused"), "{refusal}");
         assert!(
@@ -1539,6 +1763,70 @@ mod tests {
         let dash = credit("Life Story \u{2013} live", "Erased Tapes");
         assert_eq!(dash, ("Life Story".into(), "live".into()));
         assert_eq!(credit("A - ", "U"), ("U".into(), "A - ".into()), "an empty half is not a credit");
+    }
+    /// An address that answers the first byte and then refuses the song is not the end of it: the
+    /// song is asked for once more, as somebody new, and only once.
+    #[test]
+    fn a_refused_address_is_asked_for_once_more_as_somebody_new() {
+        use std::io::{Read, Write};
+        use std::sync::atomic::AtomicUsize;
+        static FORGOTTEN: AtomicUsize = AtomicUsize::new(0);
+        fn forget() {
+            FORGOTTEN.fetch_add(1, Ordering::SeqCst);
+        }
+        const LENGTH: usize = 400 * 1024;
+        let server = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let here = server.local_addr().unwrap();
+        std::thread::spawn(move || {
+            for mut c in server.incoming().flatten() {
+                let mut b = [0u8; 4096];
+                let n = c.read(&mut b).unwrap_or(0);
+                if String::from_utf8_lossy(&b[..n]).starts_with("GET /refused") {
+                    let _ = c.write_all(b"HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n");
+                } else {
+                    let _ = c.write_all(format!("HTTP/1.1 206 Partial Content\r\nContent-Range: bytes 0-{}/{LENGTH}\r\nContent-Length: {LENGTH}\r\nConnection: close\r\n\r\n", LENGTH - 1).as_bytes());
+                    let _ = c.write_all(&vec![7u8; LENGTH]);
+                }
+            }
+        });
+        let dir = std::env::temp_dir().join(format!("rillune-anew-{}", std::process::id()));
+        let at = |path: &str| crate::source::Stream { url: format!("http://{here}/{path}"), mime: "audio/mp4".into(), length: LENGTH as u64, ..Default::default() };
+        let never = || false;
+        // The token had gone stale: a new one is given an address that plays.
+        let asked = std::cell::Cell::new(0);
+        let ready = anew(forget, &never, || {
+            asked.set(asked.get() + 1);
+            take(Track::default(), at(if FORGOTTEN.load(Ordering::SeqCst) == 0 { "refused" } else { "given" }), None, &dir.join("a.audio"), &never)
+        });
+        assert!(ready.is_ok(), "{}", ready.err().unwrap());
+        assert_eq!((asked.get(), FORGOTTEN.load(Ordering::SeqCst)), (2, 1));
+        // Refused to anybody: said, and not asked for without end.
+        asked.set(0);
+        let e = anew(forget, &never, || {
+            asked.set(asked.get() + 1);
+            take(Track::default(), at("refused"), None, &dir.join("b.audio"), &never)
+        });
+        assert_eq!((e.err().unwrap().to_string().as_str(), asked.get()), (crate::stream::EXPIRED, 2));
+        // However it is refused, at its beginning or behind it, there is one new address for a song.
+        static GIVEN: AtomicUsize = AtomicUsize::new(0);
+        let lasts = |good: usize, name: &str| {
+            GIVEN.store(0, Ordering::SeqCst);
+            let info = Track::default();
+            let address = move |_: &dyn Fn() -> bool| {
+                let n = GIVEN.fetch_add(1, Ordering::SeqCst);
+                Ok(crate::source::Stream { url: format!("http://{here}/{}{n}", if n < good { "refused" } else { "given" }), mime: "audio/mp4".into(), length: LENGTH as u64, ..Default::default() })
+            };
+            (lasting(&info, forget, address, &dir.join(name), &never).is_ok(), GIVEN.load(Ordering::SeqCst))
+        };
+        assert_eq!([lasts(0, "c.audio"), lasts(1, "d.audio"), lasts(9, "e.audio")], [(true, 1), (true, 2), (false, 2)]);
+        // What else went wrong is not asked for again.
+        asked.set(0);
+        let e = anew(forget, &never, || {
+            asked.set(asked.get() + 1);
+            anyhow::bail!("YouTube offered no audio for this recording.")
+        });
+        assert!(e.is_err() && asked.get() == 1);
+        let _ = std::fs::remove_dir_all(&dir);
     }
     #[test]
     fn a_long_mix_does_not_wait_for_its_end() {

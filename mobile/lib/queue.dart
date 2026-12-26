@@ -1,9 +1,11 @@
 import 'dart:async';
 
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'dj_mix.dart';
 import 'pages.dart';
 import 'parts.dart';
 import 'player.dart';
@@ -27,6 +29,9 @@ class _QueueState extends State<_Queue> {
   late List<Track> list = widget.list;
   final p = App.it.playing;
   bool before = false;
+
+  /// What is known of each song for mixing, while Automix is on.
+  Map<String, String> facts = {};
   String known = '';
 
   @override
@@ -34,6 +39,7 @@ class _QueueState extends State<_Queue> {
     super.initState();
     known = '${p.track?.id} ${p.index} ${p.length} ${p.shuffle}';
     p.addListener(follow);
+    learn();
   }
 
   @override
@@ -52,6 +58,18 @@ class _QueueState extends State<_Queue> {
   Future<void> read() async {
     final got = tracksOf(await App.it.act('queue'));
     if (mounted) setState(() => list = got);
+    await learn();
+  }
+
+  /// Tempo and key, as far as they are known. TIDAL's songs are said to be left alone.
+  Future<void> learn() async {
+    if (App.it.settings['automix'] != true || list.isEmpty) return;
+    final of = list;
+    try {
+      final rows = mapsOf(await App.it.ask('dj_mix_rows'));
+      if (!mounted || rows.length != of.length) return;
+      setState(() => facts = {for (final (i, r) in rows.indexed) of[i].id: r['mixes'] == false ? 'never mixed' : '${r['facts']}'});
+    } catch (_) {}
   }
 
   Future<void> save() async {
@@ -71,22 +89,24 @@ class _QueueState extends State<_Queue> {
     final left = list.skip(at + 1).fold(p.duration - p.position, (a, x) => a + x.seconds);
     final ends = DateTime.now().add(Duration(seconds: left.isFinite ? left.round() : 0));
     final until = '${'${ends.hour}'.padLeft(2, '0')}:${'${ends.minute}'.padLeft(2, '0')}';
+    void remove(int i, Track x) {
+      HapticFeedback.lightImpact();
+      setState(() => list = list.without([i]));
+      App.it.act('queue_remove', {'index': i});
+      App.it.say('Removed from the queue', 'Undo', () async {
+        await App.it.act('queue_next', {'tracks': [x]});
+        await App.it.act('queue_move', {'from': p.index + 1, 'to': i});
+        await read();
+      });
+    }
+
     Widget row(int k) {
       final i = first + k, x = list[i], on = i == at;
-      return Dismissible(
+      final swiped = Dismissible(
         key: ValueKey('${x.id} $i ${list.length}'),
         direction: on ? DismissDirection.none : DismissDirection.endToStart,
         dismissThresholds: const {DismissDirection.endToStart: .32},
-        onDismissed: (_) {
-          HapticFeedback.lightImpact();
-          setState(() => list = list.without([i]));
-          App.it.act('queue_remove', {'index': i});
-          App.it.say('Removed from the queue', 'Undo', () async {
-            await App.it.act('queue_next', {'tracks': [x]});
-            await App.it.act('queue_move', {'from': p.index + 1, 'to': i});
-            await read();
-          });
-        },
+        onDismissed: (_) => remove(i, x),
         background: Container(
           color: t.danger,
           alignment: Alignment.centerRight,
@@ -97,6 +117,7 @@ class _QueueState extends State<_Queue> {
           color: t.panel,
           child: SongRow(
             x,
+            facts: facts[x.id] ?? '',
             swipe: false,
             onTap: () => App.it.act('select', {'index': i}),
             onHold: () => songMenu(context, x, playing: true),
@@ -104,24 +125,12 @@ class _QueueState extends State<_Queue> {
           ),
         ),
       );
+      // A swipe is not there for whoever listens to the screen: the same, as an action.
+      return on ? swiped : Semantics(customSemanticsActions: {CustomSemanticsAction(label: 'Remove from the queue'): () => remove(i, x)}, child: swiped);
     }
 
-    return Column(children: [
-      Padding(
-        padding: const EdgeInsets.fromLTRB(22, 0, 8, 6),
-        child: Row(children: [
-          Expanded(child: Text('Queue', style: t.h2.copyWith(fontSize: 22))),
-          ListenableBuilder(listenable: p, builder: (_, _) => Tap(p.smart ? 'smart-shuffle' : 'shuffle', p.smart ? 'Smart Shuffle' : 'Shuffle', () => App.it.act('shuffle'), on: p.shuffle)),
-          Tap('more', 'More', () => sheet<void>(context, (c) => acts([
-                Act('new-playlist', 'Add all to a playlist', () => addSheet(context, list)),
-                Act('history', before ? 'Hide what was on' : 'Show what was on', () => setState(() => before = !before)),
-                Act('trash', 'Clear the queue', () async {
-                  await App.it.act('queue_clear');
-                  if (context.mounted) Navigator.pop(context);
-                }, danger: true),
-              ]))),
-        ]),
-      ),
+    // What is on and how much is to come: above the list, or on a phone held sideways its first part.
+    final top = Column(children: [
       if (s != null)
         Container(
           margin: const EdgeInsets.symmetric(horizontal: 12),
@@ -139,7 +148,7 @@ class _QueueState extends State<_Queue> {
               ),
               ValueListenableBuilder(valueListenable: current, builder: (_, now, _) => Bars(size: 24, on: now.$2)),
             ]),
-            ListenableBuilder(listenable: Now.it, builder: (_, _) => Moving((_) => Tide(levels: Now.it.outline, share: () => p.share, height: 26, knob: false, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), label: (v) => clock(v * p.duration)), fps: 6)),
+            ListenableBuilder(listenable: Now.it, builder: (_, _) => Moving.drawn((_, tick) => Tide(levels: Now.it.outline, share: () => p.share, tick: tick, height: 26, knob: false, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), label: (v) => clock(v * p.duration)), fps: 6)),
           ]),
         ),
       Padding(
@@ -153,12 +162,46 @@ class _QueueState extends State<_Queue> {
           ),
         ]),
       ),
+    ]);
+    final sideways = low(context);
+    return Column(children: [
+      Padding(
+        padding: const EdgeInsets.fromLTRB(22, 0, 8, 6),
+        child: Row(children: [
+          Expanded(child: Semantics(header: true, child: Text('Queue', style: t.h2.copyWith(fontSize: 22)))),
+          ListenableBuilder(listenable: p, builder: (_, _) => Tap(p.smart ? 'smart-shuffle' : 'shuffle', p.smart ? 'Smart Shuffle' : 'Shuffle', () => App.it.act('shuffle'), on: p.shuffle)),
+          Tap('more', 'More', () => sheet<void>(context, (c) => acts([
+                Act('new-playlist', 'Add all to a playlist', () => addSheet(context, list)),
+                if (App.it.settings['automix'] == true && list.length - at > 2)
+                  Act('sort', 'Order for mixing', () async {
+                    await orderForMixing();
+                    // The engine has done it a moment later, and nothing else says so.
+                    await Future<void>.delayed(const Duration(milliseconds: 250));
+                    await read();
+                  }, note: 'Not the playlist'),
+                Act('history', before ? 'Hide what was on' : 'Show what was on', () => setState(() => before = !before)),
+                Act('trash', 'Clear the queue', () async {
+                  final had = list, from = p.index, played = p.playing;
+                  if (await App.it.act('queue_clear') == null) return;
+                  if (had.isNotEmpty) {
+                    App.it.say('The queue is empty', 'Undo', () async {
+                      await App.it.act('play', {'tracks': had, 'index': from.clamp(0, had.length - 1)});
+                      if (!played) await App.it.act('pause');
+                    });
+                  }
+                  if (context.mounted) Navigator.pop(context);
+                }, danger: true),
+              ]))),
+        ]),
+      ),
+      if (!sideways) top,
       Expanded(
         child: shown <= 0
-            ? Nothing('The queue ends here', App.it.settings['autoplay'] == true ? 'Songs like it come when it does.' : 'Songs you add to the queue stand here.', icon: 'queue', small: true)
+            ? SingleChildScrollView(child: Column(children: [if (sideways) top, Nothing('The queue ends here', App.it.settings['autoplay'] == true ? 'Songs like it come when it does.' : 'Songs you add to the queue stand here.', icon: 'queue', small: true)]))
             : ReorderableListView.builder(
                 buildDefaultDragHandles: false,
                 padding: const EdgeInsets.only(bottom: 8),
+                header: sideways ? top : null,
                 itemCount: shown,
                 itemBuilder: (_, k) => KeyedSubtree(key: ValueKey('row ${list[first + k].id} ${first + k}'), child: row(k)),
                 proxyDecorator: (child, _, _) => Transform.rotate(angle: -.018, child: Material(color: t.raised, borderRadius: t.r(22), clipBehavior: Clip.antiAlias, elevation: t.plain ? 0 : 12, child: child)),

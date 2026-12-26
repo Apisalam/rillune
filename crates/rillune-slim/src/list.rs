@@ -225,7 +225,7 @@ pub(crate) fn leave(ui: &AppWindow, app: &mut App, rows: &[usize]) {
             menus::again(ui, app);
             menus::undoable(ui, app, id, kept, &words);
         }
-        Err(e) => ui.global::<Nav>().invoke_say(shared(&e.to_string())),
+        Err(e) => ui.global::<Nav>().invoke_say(shared(&crate::unsaved(e))),
     }
 }
 
@@ -238,7 +238,7 @@ pub(crate) fn shift(ui: &AppWindow, app: &mut App, rows: &[usize], to: usize) {
     let places = app.list.places(rows);
     let before = app.list.all.get(to).map_or_else(|| app.list.all.last().map_or(0, |(p, _)| p + 1), |(p, _)| *p);
     if let Err(e) = app.store.move_in_playlist(id, &places, before) {
-        ui.global::<Nav>().invoke_say(shared(&e.to_string()));
+        ui.global::<Nav>().invoke_say(shared(&crate::unsaved(e)));
     }
     unchoose(ui, app);
     menus::again(ui, app);
@@ -278,10 +278,10 @@ pub(crate) fn load_stats(ui: &AppWindow, app: &mut App) {
     let ranged = stats::RANGES[range].1.is_some();
     s.set_note(shared(&match report.logged_from {
         Some(from) if ranged => format!(
-            "Each play is counted with its time since {}. Before then, a song counts in this range if it was last played inside it.",
-            stats::date(from.max(0) as u64)
+            "Counted play by play since {}. Before that, a song counts here if you last played it in this time.",
+            in_words(&stats::date(from.max(0) as u64))
         ),
-        None if ranged => "Rillune counts each play with its time from now on. Until then, a song counts in this range if it was last played inside it.".into(),
+        None if ranged => "Counted play by play from today on. Until then, a song counts here if you last played it in this time.".into(),
         _ => "Every play the library has counted.".into(),
     }));
     let artists: Vec<_> = report
@@ -410,7 +410,7 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let name = crate::import::free_name(&app.store.playlists().unwrap_or_default().into_iter().map(|(_, n)| n).collect::<Vec<_>>(), "From the queue");
         match app.store.save_playlist(None, &name, &q.tracks) {
             Ok(_) => ui.global::<Nav>().invoke_say(shared(&format!("Saved as {name}."))),
-            Err(e) => ui.global::<Nav>().invoke_say(shared(&e.to_string())),
+            Err(e) => ui.global::<Nav>().invoke_say(shared(&crate::unsaved(e))),
         }
         crate::load_sidebar(&ui, &mut app);
     });
@@ -564,7 +564,7 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
                     suggest(&ui, &mut app);
                 }
             }
-            Err(e) => ui.global::<Nav>().invoke_say(shared(&e.to_string())),
+            Err(e) => ui.global::<Nav>().invoke_say(shared(&crate::unsaved(e))),
         }
     });
     let (a, weak) = (app.clone(), ui.as_weak());
@@ -579,8 +579,24 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     });
 }
 
+/// A day as it is said: "2026-11-28" is 28 November 2026.
+fn in_words(date: &str) -> String {
+    const MONTHS: [&str; 12] = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"];
+    let mut parts = date.splitn(3, '-').filter_map(|p| p.parse::<usize>().ok());
+    match (parts.next(), parts.next().and_then(|m| MONTHS.get(m.wrapping_sub(1))), parts.next()) {
+        (Some(year), Some(month), Some(day)) => format!("{day} {month} {year}"),
+        _ => date.to_owned(),
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn a_day_is_said_in_words() {
+        assert_eq!(super::in_words("2026-11-28"), "28 November 2026");
+        assert_eq!(super::in_words("soon"), "soon");
+    }
+
     #[test]
     fn songs_of_the_queue_are_put_where_they_were_let_go() {
         let go = |rows: &[usize], to: usize| {

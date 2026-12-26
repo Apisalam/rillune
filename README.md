@@ -223,8 +223,8 @@ The third line has to say `Signature Verified Successfully` and the last one `OK
 above too:
 
 ```powershell
-(Get-FileHash .\Rillune-Setup-0.5.1.exe).Hash.ToLower()
-Select-String -Path SHA256SUMS -Pattern Rillune-Setup-0.5.1.exe
+(Get-FileHash .\Rillune-Setup-0.7.0.exe).Hash.ToLower()
+Select-String -Path SHA256SUMS -Pattern Rillune-Setup-0.7.0.exe
 ```
 
 </details>
@@ -294,10 +294,10 @@ tools/build-ios.sh simulator   # for the simulator
 
 | Path | What it is |
 |---|---|
-| `src/` | The program, and the Columns design, drawn with GPUI and gpui-component |
+| `src/` | The program, which opens the window of the chosen design; and the former Columns window (`--full`), drawn with GPUI |
 | `crates/rillune-core` | The player itself, with no interface: audio engine, library, sources, lyrics, mixes, downloads, devices, updates |
-| `crates/rillune-slim` | The window, drawn with Slint's software renderer |
-| `crates/rillune-lite` | The Classic window, drawn with winit and softbuffer |
+| `crates/rillune-slim` | The window and the Columns design, drawn with Slint's software renderer |
+| `crates/rillune-lite` | The Classic window, drawn with Slint's software renderer |
 | `crates/rillune-mobile`, `mobile/` | The phone app: the core behind four C functions, and a Flutter interface |
 | `vendor/` | Libraries with a few fixes; a `PATCH.md` in them says which |
 | `packaging/`, `tools/` | Installers, notes, build and measurement scripts |
@@ -324,7 +324,7 @@ Installed copies find the release within twelve hours, or straight away with **S
 
 ## Thanks
 
-[Slint](https://slint.dev) (royalty-free licence) draws the window, [GPUI](https://www.gpui.rs/) draws Columns and
+[Slint](https://slint.dev) (royalty-free licence) draws the window, [GPUI](https://www.gpui.rs/) the former Columns window and
 [Flutter](https://flutter.dev) the phone app. [Symphonia](https://github.com/pdeljanov/Symphonia) and
 [FFmpeg](https://ffmpeg.org) (LGPL 2.1) read the music, [rodio](https://github.com/RustAudio/rodio) plays it. The typeface is
 [Inter](https://rsms.me/inter/) (SIL Open Font Licence). [All notices](packaging/third-party.txt).

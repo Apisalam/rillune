@@ -1,0 +1,81 @@
+# Everything Apple in one go, when asked for: the Mac app built, every test run, the window
+# opened in its three designs with pictures, memory and processor time at rest and playing, and
+# the iPhone app built, shown in a simulator and tested. Nothing is published and no secret is
+# used: what comes of it is in the run's artifacts (mac, ios-simulator, ios-phone).
+name: Apple
+
+on:
+  workflow_dispatch:
+  # Before this file is on the main branch GitHub has no button for it: a branch of this name starts it.
+  push:
+    branches: [apple]
+
+permissions:
+  contents: read
+
+jobs:
+  mac:
+    name: Mac
+    runs-on: macos-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: apple
+      - name: The machine
+        run: |
+          mkdir -p look
+          { sw_vers; uname -m; sysctl -n machdep.cpu.brand_string; xcodebuild -version; rustc --version; } | tee look/machine.txt
+      # As it is shipped, except that linking is quicker.
+      - name: Build
+        run: cargo build --profile dist --locked
+        env:
+          CARGO_PROFILE_DIST_LTO: thin
+      - name: Pack
+        run: |
+          bash tools/package-macos.sh
+          hdiutil attach dist/*.dmg -mountpoint "$RUNNER_TEMP/dmg" -nobrowse
+          ditto "$RUNNER_TEMP/dmg/Rillune.app" "$RUNNER_TEMP/Rillune.app"
+          hdiutil detach "$RUNNER_TEMP/dmg"
+          plutil -lint "$RUNNER_TEMP/Rillune.app/Contents/Info.plist"
+          iconutil -c iconset "$RUNNER_TEMP/Rillune.app/Contents/Resources/rillune.icns" -o "$RUNNER_TEMP/icon.iconset"
+          ls -l "$RUNNER_TEMP/icon.iconset" | tee look/icon.txt
+          # Without it macOS lets nobody look at the program's memory.
+          codesign --force --sign - --entitlements .github/look/debug.plist "$RUNNER_TEMP/Rillune.app"
+      - name: Look at it and measure it
+        if: ${{ !cancelled() }}
+        timeout-minutes: 30
+        run: bash .github/look/mac.sh "$RUNNER_TEMP/Rillune.app" "$PWD/look"
+      - name: Settings and theme audits
+        if: ${{ !cancelled() }}
+        run: |
+          target/dist/rillune --verify-settings look/verify-settings.json
+          target/dist/rillune --verify-theme look/verify-theme.json
+      - name: Every test
+        if: ${{ !cancelled() }}
+        run: |
+          set -o pipefail
+          cargo test --workspace --locked --no-fail-fast 2>&1 | tee look/tests.txt
+      - name: Summary
+        if: always()
+        run: |
+          {
+            echo '```'
+            cat look/said.txt || true
+            grep -E '^test result|\.\.\. FAILED' look/tests.txt || true
+            echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: mac
+          retention-days: 14
+          path: |
+            look
+            dist/*.dmg
+
+  iphone:
+    name: iPhone
+    uses: ./.github/workflows/ios.yml

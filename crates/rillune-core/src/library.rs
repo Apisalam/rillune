@@ -8,7 +8,7 @@ use lofty::file::TaggedFileExt;
 use std::{
     io::Read,
     path::{Path, PathBuf},
-    time::Duration,
+    time::{Duration, Instant},
 };
 
 pub struct Scan {
@@ -19,19 +19,23 @@ pub struct Scan {
 pub fn scan(input: Scan, ticket: &Ticket) -> Result<(usize, usize, usize)> {
     std::fs::create_dir_all(&input.covers)?;
     let store = Store::open(&input.database)?;
-    let mut paths = input.paths;
+    // Whether an address is known to be the real one already: what lies in a folder has the
+    // folder's, and need not be looked up file by file.
+    let mut paths: Vec<(PathBuf, bool)> = input.paths.into_iter().map(|p| (p, false)).collect();
     let mut scanned = 0;
     let mut changed = 0;
     let mut failed = 0;
-    while let Some(path) = paths.pop() {
+    let mut found = Found { store: &store, tracks: Vec::new(), since: Instant::now() };
+    let mut last = LastCover::default();
+    while let Some((path, real)) = paths.pop() {
         if ticket.canceled() {
             break;
         }
         scanned += 1;
-        anyhow::ensure!(
-            scanned <= 150_000,
-            "Import limit reached. Add smaller folders."
-        );
+        if scanned > 150_000 {
+            found.write()?;
+            anyhow::bail!("Import limit reached. Add smaller folders.");
+        }
         let meta = match std::fs::symlink_metadata(&path) {
             Ok(m) => m,
             Err(_) => {
@@ -42,13 +46,28 @@ pub fn scan(input: Scan, ticket: &Ticket) -> Result<(usize, usize, usize)> {
         if meta.file_type().is_symlink() {
             continue;
         }
+        let meant = meta.is_dir() || (meta.is_file() && model::supported(&path));
+        if !meant {
+            continue;
+        }
+        let path = if real {
+            path
+        } else {
+            match path.canonicalize() {
+                Ok(path) => path,
+                Err(_) => {
+                    failed += 1;
+                    continue;
+                }
+            }
+        };
         if meta.is_dir() {
             match std::fs::read_dir(path) {
                 Ok(entries) => {
                     for e in entries {
                         if let Ok(e) = e {
                             if paths.len() < 150_000 {
-                                paths.push(e.path())
+                                paths.push((e.path(), true))
                             }
                         } else {
                             failed += 1
@@ -59,55 +78,96 @@ pub fn scan(input: Scan, ticket: &Ticket) -> Result<(usize, usize, usize)> {
             }
             continue;
         }
-        if !meta.is_file() || !model::supported(&path) {
+        let id = model::digest(path.to_string_lossy().as_bytes());
+        let modified = meta.modified().ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map_or(0, |t| t.as_secs());
+        // One whose row cannot be read is read from its file again.
+        if store.readable(&id)?.is_some_and(|t| t.modified == modified) || found.tracks.iter().any(|t| t.id == id) {
             continue;
         }
-        let Ok(canonical) = path.canonicalize() else {
-            failed += 1;
-            continue;
-        };
-        let id = model::digest(canonical.to_string_lossy().as_bytes());
-        let old = store.get(&id)?;
-        if old
-            .as_ref()
-            .is_some_and(|t| t.modified == model::modified(&canonical))
-        {
-            continue;
-        }
-        match Track::local(&canonical) {
+        match Track::local(&path) {
             Ok(mut track) => {
-                if let Some(old) = old {
-                    track.liked = old.liked;
-                    track.blocked = old.blocked;
-                    track.plays = old.plays;
-                    track.skips = old.skips;
-                }
-                track.cover = embedded_cover(&canonical, &input.covers, &track.id);
-                store.upsert(&track)?;
+                track.cover = last.of(&path, &input.covers, &track.id);
                 changed += 1;
+                found.add(track)?;
             }
             Err(_) => failed += 1,
         }
     }
+    found.write()?;
     if !ticket.canceled() {
         crate::musicbrainz::start(input.database);
     }
     Ok((scanned, changed, failed))
 }
-/// Copy the picture carried inside an audio file into the cover cache so the
-/// library can show it. Used by the scan and by a finished download.
-pub fn embedded_cover(file: &Path, covers: &Path, id: &str) -> Option<PathBuf> {
-    let picture = {
-        let tagged = lofty::read_from_path(file).ok()?;
-        let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+/// What a scan has read and not yet written. Songs go into the library together: each on its
+/// own is a trip to the disk. The files are read before, so the library is only ever held for
+/// the writing, and the window never waits on a slow folder.
+struct Found<'a> {
+    store: &'a Store,
+    tracks: Vec<Track>,
+    since: Instant,
+}
+impl Found<'_> {
+    /// Songs written at once, and how long one that was read may wait for others.
+    const TOGETHER: usize = 200;
+    const LONGEST: Duration = Duration::from_secs(2);
 
-        tag.pictures().first()?.clone()
-    };
-    if picture.data().len() >= 8 * 1024 * 1024 {
-        return None;
+    fn add(&mut self, track: Track) -> Result<()> {
+        if self.tracks.is_empty() {
+            self.since = Instant::now();
+        }
+        self.tracks.push(track);
+        if self.tracks.len() >= Self::TOGETHER || self.since.elapsed() > Self::LONGEST { self.write() } else { Ok(()) }
     }
+    fn write(&mut self) -> Result<()> {
+        self.store.reread(std::mem::take(&mut self.tracks))
+    }
+}
+
+/// The songs of a record mostly carry the same picture. It is made into a cover once and
+/// copied for the others.
+#[derive(Default)]
+struct LastCover {
+    picture: Vec<u8>,
+    cover: PathBuf,
+    /// How many were made rather than copied.
+    made: usize,
+}
+impl LastCover {
+    fn of(&mut self, file: &Path, covers: &Path, id: &str) -> Option<PathBuf> {
+        let picture = picture_in(file)?;
+        let cover = covers.join(format!("{id}.jpg"));
+        if picture == self.picture
+            && self.cover != cover
+            && std::fs::copy(&self.cover, &cover).is_ok()
+            && std::fs::copy(small_cover(&self.cover), small_cover(&cover)).is_ok()
+        {
+            return Some(cover);
+        }
+        make_cover(&picture, &cover)?;
+        self.made += 1;
+        self.picture = picture;
+        self.cover = cover.clone();
+        Some(cover)
+    }
+}
+
+/// Copy the picture carried inside an audio file into the cover cache so the
+/// library can show it. Used by a finished download; a scan does the same.
+pub fn embedded_cover(file: &Path, covers: &Path, id: &str) -> Option<PathBuf> {
     let cover = covers.join(format!("{id}.jpg"));
-    let mut reader = image::ImageReader::new(std::io::Cursor::new(picture.data().to_vec()))
+    make_cover(&picture_in(file)?, &cover)?;
+    Some(cover)
+}
+/// The picture an audio file carries, unless it is out of all proportion.
+fn picture_in(file: &Path) -> Option<Vec<u8>> {
+    let tagged = crate::outside::tags(file)?;
+    let tag = tagged.primary_tag().or_else(|| tagged.first_tag())?;
+    let picture = tag.pictures().first()?;
+    (picture.data().len() < 8 * 1024 * 1024).then(|| picture.data().to_vec())
+}
+fn make_cover(picture: &[u8], cover: &Path) -> Option<()> {
+    let mut reader = image::ImageReader::new(std::io::Cursor::new(picture))
         .with_guessed_format()
         .ok()?;
     let mut limits = image::Limits::default();
@@ -115,8 +175,7 @@ pub fn embedded_cover(file: &Path, covers: &Path, id: &str) -> Option<PathBuf> {
     limits.max_image_height = Some(4096);
     reader.limits(limits);
     let decoded = reader.decode().ok()?;
-    save_cover(&decoded, &cover).ok()?;
-    Some(cover)
+    save_cover(&decoded, cover).ok()
 }
 /// The small version of a cached cover: the same picture, sized for a row rather than
 /// a panel. It sits beside the large file under the same name with a suffix, so an old
@@ -376,6 +435,86 @@ pub fn trim_artifacts(dir: &Path, extensions: &[&str], budget: u64, keep: &[Path
         if !keep.contains(&path) && std::fs::remove_file(path).is_ok() {
             total = total.saturating_sub(size)
         }
+    }
+}
+
+#[cfg(test)]
+mod scan_tests {
+    use super::*;
+
+    /// A second of nothing, with a name, a singer and, if given, a picture.
+    fn song(path: &Path, title: &str, picture: Option<&[u8]>) {
+        use lofty::{config::WriteOptions, picture::{MimeType, Picture, PictureType}, prelude::*, tag::{Tag, TagType}};
+        let mut wave = b"RIFF".to_vec();
+        wave.extend(836u32.to_le_bytes());
+        wave.extend(b"WAVEfmt ");
+        wave.extend(16u32.to_le_bytes());
+        wave.extend([1, 0, 1, 0]);
+        wave.extend(8000u32.to_le_bytes());
+        wave.extend(8000u32.to_le_bytes());
+        wave.extend([1, 0, 8, 0]);
+        wave.extend(b"data");
+        wave.extend(800u32.to_le_bytes());
+        wave.extend([0x80; 800]);
+        std::fs::write(path, wave).unwrap();
+        let mut tag = Tag::new(TagType::Id3v2);
+        tag.set_title(title.into());
+        tag.set_artist("Paper Harbour".into());
+        if let Some(data) = picture {
+            tag.push_picture(Picture::new_unchecked(PictureType::CoverFront, Some(MimeType::Png), None, data.to_vec()));
+        }
+        tag.save_to_path(path, WriteOptions::default()).unwrap();
+    }
+
+    #[test]
+    fn a_scan_writes_songs_together_and_makes_a_cover_once() {
+        let dir = std::env::temp_dir().join(format!("rillune-scan-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let music = dir.join("music").join("Paper Harbour");
+        std::fs::create_dir_all(&music).unwrap();
+        let picture = |ink: u8| {
+            let mut png = std::io::Cursor::new(Vec::new());
+            image::RgbImage::from_pixel(40, 40, image::Rgb([ink, 40, 90])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+            png.into_inner()
+        };
+        let (one, two) = (picture(200), picture(20));
+        for n in 0..6 {
+            song(&music.join(format!("{n}.wav")), &format!("Song {n}"), Some(if n < 3 { &one } else { &two }));
+        }
+        std::fs::write(music.join("notes.txt"), "not a song").unwrap();
+        let (database, covers) = (dir.join("library.sqlite"), dir.join("covers"));
+        let run = || scan(Scan { paths: vec![dir.join("music")], database: database.clone(), covers: covers.clone() }, &Ticket::detached()).unwrap();
+        assert_eq!(run(), (9, 6, 0));
+        let store = Store::open(&database).unwrap();
+        let first = music.join("0.wav").canonicalize().unwrap();
+        let id = model::digest(first.to_string_lossy().as_bytes());
+        // The address of a file is the one it always had, or it would be another song.
+        let song = store.get(&id).unwrap().expect("under the digest of its real address");
+        assert_eq!((song.title.as_str(), song.artist.as_str(), Path::new(&song.location)), ("Song 0", "Paper Harbour", first.as_path()));
+        assert!(song.cover.as_ref().is_some_and(|c| c.is_file() && small_cover(c).is_file()));
+        // Nothing is read a second time, and what the listener said of a song stays.
+        assert_eq!(run(), (9, 0, 0));
+        store.upsert(&Track { liked: true, plays: 7, modified: 1, ..song }).unwrap();
+        assert_eq!(run().1, 1);
+        assert!(store.get(&id).unwrap().is_some_and(|t| t.liked && t.plays == 7 && t.modified != 1));
+        // Six songs with two pictures between them: two covers made, the others copied.
+        let (mut last, out) = (LastCover::default(), dir.join("again"));
+        std::fs::create_dir_all(&out).unwrap();
+        for n in 0..6 {
+            let cover = last.of(&music.join(format!("{n}.wav")), &out, &format!("{n:064}")).unwrap();
+            assert!(cover.is_file() && small_cover(&cover).is_file());
+        }
+        assert_eq!(last.made, 2);
+        // One transaction for a batch, not one for each song.
+        let before = store.written();
+        let mut found = Found { store: &store, tracks: Vec::new(), since: Instant::now() };
+        for n in 0..450 {
+            found.add(Track { id: format!("{n:064}"), title: "x".into(), source: "Local".into(), ..Track::default() }).unwrap();
+        }
+        found.write().unwrap();
+        assert!((3..10).contains(&(store.written() - before)), "{}", store.written() - before);
+        drop(store);
+        let _ = std::fs::remove_dir_all(dir);
     }
 }
 

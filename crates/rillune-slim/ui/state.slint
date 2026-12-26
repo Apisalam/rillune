@@ -1,7 +1,7 @@
 // What the Rust controller shows, and the callbacks it answers. Kept in globals so
 // every page reads them directly instead of threading properties through the tree.
 
-export enum Page { home, search, library, liked, recent, queue, lyrics, settings, collection, stats, downloads }
+export enum Page { home, search, library, liked, recent, queue, lyrics, settings, collection, stats, downloads, decks }
 
 export struct Song {
     title: string,
@@ -139,6 +139,8 @@ export global Player {
 
 export global Nav {
     in-out property <Page> page: Page.home;
+    // The search in the top bar has the keyboard.
+    in-out property <bool> typing;
     in property <bool> can-back;
     in property <bool> can-forward;
     in-out property <bool> sidebar-expanded: true;
@@ -222,6 +224,246 @@ export global Tip {
     in-out property <length> x;   // the middle of it
     in-out property <length> y;   // its top
     in-out property <length> tall;
+    public function over(x: length, y: length, tall: length, text: string) {
+        root.x = x;
+        root.y = y;
+        root.tall = tall;
+        root.text = text;
+    }
+    public function gone(text: string) { if (root.text == text) { root.text = ""; } }
+    // What a button does, with the keys that do it too.
+    public pure function with(label: string, keys: string) -> string { return keys == "" ? label : label + "  (" + keys + ")"; }
+    public pure function ctrl(key: string) -> string { return Nav.apple ? "\u{2318}" + key : "Ctrl+" + key; }
+}
+
+// The layers that lie over the window, and the keyboard's way back: what had it when a layer
+// opened has it again when the layer closes.
+export global Layers {
+    // How many lie over each other now.
+    out property <int> open: (Menu.shown ? 1 : 0) + (Sources.shown ? 1 : 0) + (Menu.naming ? 1 : 0) + (Nav.settings-shown ? 1 : 0) + (Importing.shown ? 1 : 0)
+        + (Saving.quick ? 1 : 0) + (Saving.sheet ? 1 : 0) + (Devices.shown ? 1 : 0) + (Devices.lost ? 1 : 0) + (Sound.shown ? 1 : 0) + (Sleep.shown ? 1 : 0)
+        + (Welcome.shown ? 1 : 0) + (Welcome.news ? 1 : 0) + (Pair.shown ? 1 : 0) + (Updater.shown ? 1 : 0)
+        + (Fills.shown ? 1 : 0) + (Meet.shown ? 1 : 0) + (Decks.asking ? 1 : 0);
+    // Counted up when the layer that is on top now takes the keyboard, and right after it when
+    // what had it before does.
+    in-out property <int> tops;
+    in-out property <int> returns;
+    // Counted up when what had the keyboard has gone from a page that stays: a mark that was
+    // taken away. Nothing would answer a key after that.
+    in-out property <int> lost;
+}
+
+// A rule of a playlist that fills itself, as its boxes show it.
+export struct RuleRow {
+    field: string,  // "Last played"
+    op: string,     // "is more than"
+    kind: string,   // what its value is: "text", "number", "length", "ago", "choice", "yes", "none"
+    value: string,
+    two: bool,      // between this and `to`
+    to: string,
+    unit: string,   // "months", for a time ago
+    wrong: bool,
+}
+
+// Playlists that fill themselves: the window one is made in, and why each song is on its page.
+export global Fills {
+    in-out property <bool> shown;
+    in property <bool> editing;     // one there is already
+    in-out property <string> name;
+    in property <string> says;      // the rules in words
+    in property <bool> all: true;   // all of them have to fit, or any
+    in property <[RuleRow]> rules;
+    in property <int> added;        // counted up when there is one more
+    in property <string> order;
+    in property <string> limit;
+    in property <string> life;
+    in property <string> trouble;   // what is still wrong
+    in property <bool> ready;
+    in property <bool> saving;
+    in property <bool> genres;      // some are known, from the files
+    // The songs it would have now.
+    in property <string> count;
+    in property <[Song]> songs;
+    in property <[string]> reasons;
+    in property <image> cover;
+    in property <bool> has-cover;
+    // The page of one: why each of its songs is there, and what that is called.
+    in property <[string]> whys;
+    in property <string> why-name;
+    callback new-menu();            // what the button for something new offers
+    callback offer(string, int);    // what a box can be, as a menu
+    callback typed(int, bool, string);
+    callback flip(int);
+    callback drop(int);
+    callback every(bool);
+    callback named(string);
+    callback make();
+}
+
+// A song of a list that is mixed, and how it goes over into the one below it.
+export struct MixRow {
+    bpm: string,    // "118", "" while it is not known
+    key: string,    // "8A"
+    word: string,   // instead of both, where there are none: "Not mixed"
+    kind: int,      // how they meet: 1 over each other, 2 one after the other, 0 not known
+    join: string,   // "Bass swap over 32 beats", or why that is not known
+    hand: bool,     // the listener set it
+}
+
+// Automix: a list as one set, and what comes next.
+export global Mixing {
+    in property <bool> on;
+    // The list that is open can be mixed.
+    out property <bool> offered: Lists.songs.length > 0 && (Nav.page == Page.liked || (Nav.page == Page.collection && (Lists.page-kind == "playlist" || Lists.page-kind == "smart")));
+    in property <[MixRow]> rows;
+    in property <string> note;          // "mixed into one set", "7 still being heard"
+    in property <int> hearing;          // how many are still to be heard
+    in property <bool> plays;           // what plays is from the list that is open
+    in property <image> fan;            // its first three covers
+    in property <bool> has-fan;
+    // How lively its songs are, as a line, and the part of it that is over.
+    in property <image> line;
+    in property <image> line-lit;
+    in property <bool> drawn;
+    // What comes next.
+    in property <bool> comes;
+    in property <bool> running;         // both are heard
+    in property <bool> clean;           // one after the other
+    in property <string> when;          // "Mixes in 1:08"
+    in property <string> length;        // "16 beats"
+    in property <string> next-title;
+    in property <string> next-artist;
+    in property <image> next-cover;
+    in property <bool> next-has-cover;
+    in property <bool> waves;
+    in property <image> wave-old;
+    in property <image> wave-new;
+    in property <float> wave-at;
+    // Where in the song that plays it begins and ends.
+    in property <float> from;
+    in property <float> to;
+    callback turn();
+    callback order();
+    callback ask(string);               // "now", "not", "stay", "ahead"
+    callback meet(int);                 // how a song meets the next one
+    callback widened(float);
+}
+
+// How two songs meet, set by hand and heard beforehand. Places in its picture are shares of
+// its width.
+export global Meet {
+    in-out property <bool> shown;
+    in property <string> old-title;
+    in property <string> old-place;     // "Goes out at 3:26"
+    in property <string> old-bpm;
+    in property <string> old-key;
+    in property <image> old-cover;
+    in property <bool> old-has-cover;
+    in property <string> new-title;
+    in property <string> new-place;
+    in property <string> new-bpm;
+    in property <string> new-key;
+    in property <image> new-cover;
+    in property <bool> new-has-cover;
+    in property <image> old-wave;
+    in property <image> new-wave;
+    in property <image> grid;
+    in property <float> from;
+    in property <float> to;
+    in property <float> at;             // while it is listened to
+    in property <int> style;
+    in property <int> length;           // 4, 8, 16 or 32 beats; -1 when it is none of them
+    in property <string> says;
+    in property <string> trouble;
+    in property <bool> by-hand;
+    in property <bool> busy;
+    in property <bool> sounds;
+    in property <bool> saving;
+    callback sized(float, float);       // how large the picture is
+    callback choose(string, int);
+    callback pull(string, float, bool); // a handle or a song, how far, and whether it is let go
+    callback step(string, float);       // the same by beats
+    callback hear();
+    callback keep();
+    callback free();
+    callback decks();
+    callback shut();
+}
+
+// A mark in a song on a deck: found in it, or set by the listener.
+export struct DeckMark { name: string, time: string, own: bool }
+export struct DeckSide {
+    on: bool,           // there is a song on it
+    loading: bool,
+    playing: bool,
+    title: string,
+    artist: string,
+    cover: image,
+    has-cover: bool,
+    bpm: string,        // "118.0", as it is heard
+    own: string,        // "BPM, own 118"
+    key: string,
+    ring: image,        // its loudness round the disc
+    place: string,      // "1:24 of 3:42"
+    marks: [DeckMark],
+    step: bool,
+    can-step: bool,
+    why-step: string,
+}
+export struct DeckKnob { value: float, hand: image, says: string }
+export struct DeckSong { title: string, artist: string, cover: image, has-cover: bool, why: string, bpm: string, key: string, may: bool }
+
+// Two decks. What moves with the music has lists of its own, so that nothing else is looked at.
+export global Decks {
+    in property <[DeckSide]> sides;     // the left one and the right one
+    in property <[image]> lit;          // how much of each ring has been heard
+    in property <[float]> beat;         // how strongly the beat is lit; 0 without effects
+    in property <[DeckKnob]> knobs;     // high, middle and bass of the left one, then of the right; then Listen ahead's
+    in property <float> cover: 240;     // how large the covers are, as they are decoded
+    in property <float> fade;           // -1 left only, 1 right only
+    in property <string> fade-says;
+    in property <bool> mixing;
+    in property <bool> can-mix;
+    in property <string> plan;
+    in property <string> ahead;         // the second sound card, or nothing
+    in property <bool> opening;         // the output is not there yet
+    in property <string> trouble;       // why the decks are not open
+    in property <string> pulled;        // where a ring is pulled to
+    in-out property <bool> asking;
+    // Below: what fits, or what was found.
+    in property <string> heading;
+    in property <string> note;
+    in property <[DeckSong]> songs;
+    in property <string> into;          // "Load on the right deck"
+    in property <int> fresh;            // another list: it begins at its top
+    in-out property <string> query;
+    in-out property <int> finds;        // the field is asked for
+    callback sized(string, float);      // "disc" or "knob", as they are drawn
+    callback play(int);                 // -1: the one that is heard
+    callback pull(int, float, float, int); // from the middle; taken, moved, let go of, or not meant
+    callback nudge(int, float);         // by bars
+    callback end(int, bool);
+    callback cue(int, int);
+    callback set-mark(int);
+    callback unmark(int, int);
+    callback step(int);
+    callback tempo(int, float);         // by tenths of a beat a minute
+    callback own-tempo(int);
+    callback turn(int, float);          // a knob, by steps
+    callback set-knob(int, float);
+    callback knob-back(int);            // to its middle, or to where it began
+    callback slide(float);
+    callback set-fade(float);
+    callback mix();
+    callback listen();
+    callback load(int);
+    callback more(int);
+    callback find(string);
+    callback again();                   // open them once more
+    callback leave();                   // asks first while something plays
+    callback go();
+    callback both(string, int);         // open with the song of a list and the one below it
+    callback key(string, bool, bool, bool) -> bool; // with Ctrl, Shift, Alt; whether it was one of the decks'
 }
 
 // A menu: of a song, a playlist, an album or an artist.
@@ -427,8 +669,6 @@ export global Lists {
     in property <string> page-key;
     // A page of the listener's TIDAL: played, never saved or downloaded.
     in property <bool> page-tidal;
-    // Its songs may be kept: not TIDAL's, or TIDAL's for a subscriber while it gives whole songs.
-    in property <bool> page-keeps: true;
     // What a TIDAL page says under its buttons: a TIDAL service, not a local copy.
     in property <string> tidal-about;
     in-out property <string> find;
@@ -503,7 +743,18 @@ export struct ThemeCard {
     on: bool,
 }
 
+// Where the page stands, so that going back finds it as it was left. The program keeps `now`
+// for the page that is left, and says where the one that comes starts.
+export global Scrolled {
+    in-out property <length> now;
+    in property <length> to;
+    in-out property <int> turns;     // another page is open, perhaps in the same view
+    in-out property <int> settles;   // it is laid out: a list that has become shorter ends where it ends
+}
+
 export global Prefs {
+    // Asks the field that looks through the settings to take the keyboard.
+    in-out property <int> look;
     in property <[PrefGroup]> groups;
     in property <int> tab;
     in property <bool> more;
@@ -520,11 +771,20 @@ export global Prefs {
     in property <string> accent;
     in property <string> corners;
     in property <string> density;
+    // What was typed into the TIDAL row's box. The program empties it when a sign-in is over;
+    // the box itself hands it back to the program, so nothing here needs to read it.
+    in-out property <string> tidal-paste;
+    // The TIDAL client ID as it stands in its box, typed and not saved yet. The program puts
+    // back what is saved when Settings open; a refused one stays, to be put right.
+    in-out property <string> tidal-client;
 
     callback set(string /* key */, string /* value */);
     callback turn(int);
     callback search(string);
     callback server(string, string, string);
+    // TIDAL: "in", "out", "again", "open" and "paste", what the row's buttons mean, and the
+    // address from the browser that goes with them when one is being finished by hand.
+    callback tidal(string, string);
 }
 
 // The import window.
@@ -680,8 +940,6 @@ export global Pair {
 export global Welcome {
     in-out property <bool> shown;
     in-out property <bool> news;
-    // Whether this build offers TIDAL, and so tells of it in What is new.
-    in property <bool> tidal;
     in property <int> step;
     in-out property <string> query;
     in property <[Tile]> artists;
@@ -692,6 +950,37 @@ export global Welcome {
     callback search(string);
     callback pick(int);
     callback wants(string);
+}
+
+// What is said of an artist, and their work year by year, on the artist page. Filled in
+// after the page is up, from MusicBrainz (the facts, CC0) and Wikipedia (the words, CC BY-SA).
+export struct AboutWork {
+    title: string,
+    year: string,       // "1991", or the same as the one before when a year has more than one
+    form: string,       // "Album", "EP", "Single"
+    album: bool,        // an album, which stands out; an EP or single is lighter
+    year-start: bool,   // the first of its year: the year is written over it
+    id: string,         // MusicBrainz's release group, for telling two of a name apart
+}
+export global About {
+    // Whether there is anything to show. No section at all when not.
+    in property <bool> shown;
+    // The facts MusicBrainz keeps, and the group's members, and where the facts are from.
+    in property <string> facts;
+    in property <string> members;
+    in property <string> source;        // MusicBrainz's page of the artist
+    // Wikipedia's words: the whole of them, the first sentences, and where they are from.
+    in property <string> text;
+    in property <string> brief;          // empty when the text is short enough to show at once
+    in-out property <bool> more;         // whether the whole text is shown
+    in property <string> article;        // the Wikipedia page
+    in property <string> licence;        // the licence the words are under
+    in property <string> licence-name;   // "CC BY-SA 4.0"
+    // On a TIDAL page a mark stands beside the words, and no artwork but text is shown.
+    in property <bool> tidal;
+    in property <[AboutWork]> works;      // the line of time
+    callback link(string /* url */);      // open an address in the browser
+    callback work(string /* title */);    // open a release the way the page's albums open
 }
 
 // Where the music can come out.

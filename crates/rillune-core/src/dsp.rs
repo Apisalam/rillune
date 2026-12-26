@@ -76,6 +76,9 @@ pub struct Clock {
     wanted: Arc<std::sync::atomic::AtomicU64>,
     /// Why the last such move could not be made.
     failed: Arc<Mutex<Option<String>>>,
+    /// How much further on the song is than what has come out of it says, in seconds: during
+    /// a mix it may play at another tempo, or have begun elsewhere than at its start.
+    ahead: Arc<std::sync::atomic::AtomicU64>,
 }
 impl Clock {
     /// Move the song to a place, as soon as its sound is next taken. Its place is said to
@@ -100,6 +103,14 @@ impl Clock {
     }
     pub fn silent(&self) -> u64 {
         self.silent.load(std::sync::atomic::Ordering::Relaxed)
+    }
+    /// Such a frame was thrown away before anybody heard it.
+    pub(crate) fn unheard(&self) {
+        // Only the thread of the output ever changes it.
+        self.silent.store(self.silent().saturating_sub(1), std::sync::atomic::Ordering::Relaxed);
+    }
+    pub(crate) fn shift(&self, seconds: f64) {
+        self.ahead.store(seconds.to_bits(), std::sync::atomic::Ordering::Relaxed);
     }
 }
 
@@ -128,7 +139,7 @@ impl Fade {
 
 /// Keeps the loudest moments under full scale. It turns the sound down just before they
 /// come and lets go slowly, so a boost is heard as louder and not as broken.
-struct Limiter {
+pub(crate) struct Limiter {
     channels: usize,
     held: Vec<f32>,
     at: usize,
@@ -140,19 +151,24 @@ struct Limiter {
     age: usize,
     /// Frames of silence still to push through at the end.
     drain: usize,
+    /// Not watching, it only hands the sound on, as much later.
+    watching: bool,
 }
 impl Limiter {
     const CEILING: f32 = 0.985;
-    fn new(channels: usize, rate: u32) -> Self {
+    pub(crate) fn new(channels: usize, rate: u32) -> Self {
         let ahead = (rate as usize / 200).max(8);
-        Self { channels, held: vec![0.; ahead * channels], at: 0, ahead, gain: 1., release: 1. - (-1. / (0.12 * rate as f32)).exp(), peak: 0., age: 0, drain: ahead * channels }
+        Self { channels, held: vec![0.; ahead * channels], at: 0, ahead, gain: 1., release: 1. - (-1. / (0.12 * rate as f32)).exp(), peak: 0., age: 0, drain: ahead * channels, watching: true }
     }
     fn reset(&mut self) {
         self.held.fill(0.);
         (self.at, self.gain, self.peak, self.age, self.drain) = (0, 1., 0., 0, self.ahead * self.channels);
     }
+    pub(crate) fn watch(&mut self, on: bool) {
+        self.watching = on;
+    }
     /// One sample in, the one from `ahead` frames ago out.
-    fn push(&mut self, sample: f32, channel: usize) -> f32 {
+    pub(crate) fn push(&mut self, sample: f32, channel: usize) -> f32 {
         let out = std::mem::replace(&mut self.held[self.at], sample);
         self.at = (self.at + 1) % self.held.len();
         let loud = sample.abs();
@@ -166,12 +182,15 @@ impl Limiter {
                 self.peak = self.held.iter().fold(0f32, |m, v| m.max(v.abs()));
                 self.age = 0;
             }
-            let want = if self.peak > Self::CEILING { Self::CEILING / self.peak } else { 1. };
+            let want = if self.watching && self.peak > Self::CEILING { Self::CEILING / self.peak } else { 1. };
             if want < self.gain {
                 // Down within the look-ahead, up again over a tenth of a second.
                 self.gain += (want - self.gain) * (6. / self.ahead as f32).min(1.);
             } else {
                 self.gain += (want - self.gain) * self.release;
+                if !self.watching && self.gain > 0.9999 {
+                    self.gain = 1.;
+                }
             }
         }
         (out * self.gain).clamp(-1., 1.)
@@ -539,6 +558,68 @@ impl Biquad {
         }
     }
 }
+/// A transition's hand on the sound of one song, after everything else: how loud it is, and
+/// how much bass it has. It comes as late as the shifter makes the song.
+#[derive(Default)]
+struct Hand {
+    turn: crate::mix::Turn,
+    /// The song waits for its turn: nothing of it is heard, and nothing is counted.
+    waiting: bool,
+    on: bool,
+    late: std::collections::VecDeque<(f32, f32)>,
+    gain: f32,
+    bass: f32,
+    b: [f32; 3],
+    a: [f32; 2],
+    z: Vec<[f32; 2]>,
+    tick: u32,
+}
+impl Hand {
+    const HZ: f32 = 180.;
+    /// Before every frame.
+    fn look(&mut self, rate: f32, channels: usize, late: usize) {
+        let now = self.turn.shape();
+        if now.is_none() && !self.on {
+            return;
+        }
+        if !self.on {
+            self.on = true;
+            self.z = vec![[0.; 2]; channels];
+            (self.bass, self.tick) = (f32::NAN, 0);
+        }
+        self.late.push_back(now.unwrap_or((1., 0.)));
+        while self.late.len() > late + 1 {
+            self.late.pop_front();
+        }
+        let (gain, bass) = if self.late.len() > late { self.late[0] } else { (1., 0.) };
+        self.gain = gain;
+        if self.tick.is_multiple_of(32) && bass != self.bass {
+            self.shelf(rate, bass);
+        }
+        self.tick = self.tick.wrapping_add(1);
+        // As it was, and the filter has nothing left to say.
+        if now.is_none() && gain == 1. && self.bass == 0. && self.late.iter().all(|v| *v == (1., 0.)) && self.z.iter().flatten().all(|v| v.abs() < 1e-6) {
+            self.on = false;
+            self.late.clear();
+        }
+    }
+    fn shelf(&mut self, rate: f32, db: f32) {
+        self.bass = db;
+        let a = 10f32.powf(db / 40.);
+        let (sin, cos) = (std::f32::consts::TAU * Self::HZ / rate).sin_cos();
+        let k = 2. * a.sqrt() * sin * std::f32::consts::FRAC_1_SQRT_2;
+        let n = (a + 1.) + (a - 1.) * cos + k;
+        self.b = [a * ((a + 1.) - (a - 1.) * cos + k) / n, 2. * a * ((a - 1.) - (a + 1.) * cos) / n, a * ((a + 1.) - (a - 1.) * cos - k) / n];
+        self.a = [-2. * ((a - 1.) + (a + 1.) * cos) / n, ((a + 1.) + (a - 1.) * cos - k) / n];
+    }
+    fn apply(&mut self, x: f32, channel: usize) -> f32 {
+        let z = &mut self.z[channel];
+        let y = self.b[0] * x + z[0];
+        z[0] = self.b[1] * x - self.a[0] * y + z[1];
+        z[1] = self.b[2] * x - self.a[1] * y;
+        y * self.gain
+    }
+}
 /// One filter of the second order, with what it remembers of one channel.
 #[derive(Clone, Copy, Default)]
 struct Second {
@@ -675,6 +756,7 @@ pub struct Effects<S> {
     /// The fade being done: what it is, how many frames it has, and how far it is.
     fading: (u32, f32, f32),
     fade_gain: f32,
+    hand: Hand,
     heard: usize,
     /// Whether any bars are on screen, looked up every 1024 samples.
     watched: bool,
@@ -729,6 +811,7 @@ impl<S: Source> Effects<S> {
             fade: Fade::default(),
             fading: (0, 0., 0.),
             fade_gain: 1.,
+            hand: Hand::default(),
             heard: 0,
             watched: crate::spectrum::watched(),
         }
@@ -740,6 +823,11 @@ impl<S: Source> Effects<S> {
     }
     pub fn with_fade(mut self, fade: Fade) -> Self {
         self.fade = fade;
+        self
+    }
+    /// The part this song has in a transition.
+    pub fn with_turn(mut self, turn: crate::mix::Turn) -> Self {
+        self.hand.turn = turn;
         self
     }
     /// The flag that goes up with the song's first sample.
@@ -790,7 +878,7 @@ impl<S: Source> Effects<S> {
         } else {
             0.
         };
-        self.clock.set(((self.varispeed.taken as f64 - held - self.clock.silent() as f64) / rate).max(0.));
+        self.clock.set(((self.varispeed.taken as f64 - held - self.clock.silent() as f64) / rate + f64::from_bits(self.clock.ahead.load(std::sync::atomic::Ordering::Relaxed))).max(0.));
     }
     /// Hand the analyser one sample of what is actually being sent to the device,
     /// and publish a reading every eighth window: about forty times a second at
@@ -816,6 +904,14 @@ impl<S: Source> Effects<S> {
 impl<S: Source> Iterator for Effects<S> {
     type Item = f32;
     fn next(&mut self) -> Option<f32> {
+        let channel = self.heard % self.history.len();
+        if channel == 0 {
+            self.hand.waiting = self.hand.turn.waits();
+        }
+        if self.hand.waiting {
+            self.heard = self.heard.wrapping_add(1);
+            return self.inner.next().map(|_| 0.);
+        }
         self.started.store(true, std::sync::atomic::Ordering::Release);
         let wanted = self.clock.wanted.swap(0, std::sync::atomic::Ordering::AcqRel);
         if wanted != 0
@@ -823,8 +919,14 @@ impl<S: Source> Iterator for Effects<S> {
         {
             *self.clock.failed.lock().unwrap_or_else(|p| p.into_inner()) = Some(e.to_string());
         }
-        let sample = self.shape()?;
-        let channel = self.heard % self.history.len();
+        let mut sample = self.shape()?;
+        if channel == 0 {
+            let late = if self.shifter.active() { self.shifter.latency() } else { 0 };
+            self.hand.look(self.inner.sample_rate().get() as f32, self.history.len(), late);
+        }
+        if self.hand.on {
+            sample = self.hand.apply(sample, channel);
+        }
         let mut gain = self.faded()?;
         // The side turned away from grows quieter; the other stays as it is.
         let balance = self.settings.balance;
@@ -977,6 +1079,8 @@ impl<S: Source> Source for Effects<S> {
         self.limiter.reset();
         self.limiting = false;
         self.shifter.reset();
+        self.hand.on = false;
+        self.hand.late.clear();
         if let Some(room) = &mut self.reverb {
             room.clear();
         }

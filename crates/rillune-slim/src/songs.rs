@@ -61,18 +61,26 @@ impl SongModel {
     }
 
     pub fn set(&self, tracks: Vec<Track>) {
-        // The same songs again (a cover has come) keep what is chosen of them.
+        // The same songs again (a cover has come) keep what is chosen of them, and only the rows
+        // that are different are made again.
         let same = {
             let old = self.tracks.borrow();
             old.len() == tracks.len() && old.iter().zip(&tracks).all(|(a, b)| a.id == b.id)
         };
+        let top = tracks.iter().map(|t| t.plays).max().unwrap_or(0);
+        let shares = self.top.replace(top) != top;
+        let old = self.tracks.replace(tracks);
+        let had = !std::mem::take(&mut *self.have.borrow_mut()).is_empty();
         if !same {
             self.chosen.borrow_mut().clear();
+            self.notify.reset();
+            return;
         }
-        self.top.set(tracks.iter().map(|t| t.plays).max().unwrap_or(0));
-        *self.tracks.borrow_mut() = tracks;
-        self.have.borrow_mut().clear();
-        self.notify.reset();
+        // A song without a cover may have one by now, which it does not say itself.
+        let other: Vec<usize> = self.tracks.borrow().iter().zip(&old).enumerate().filter(|(_, (new, old))| shares || had || new.cover.is_none() || new != old).map(|(i, _)| i).collect();
+        for row in other {
+            self.notify.row_changed(row);
+        }
     }
 
     pub fn chosen(&self) -> Vec<usize> {
@@ -89,6 +97,14 @@ impl SongModel {
                 self.notify.row_changed(*row);
             }
         }
+    }
+
+    /// Which songs, in which order, as one number.
+    pub fn stamp(&self) -> u64 {
+        use std::hash::{DefaultHasher, Hash, Hasher};
+        let mut all = DefaultHasher::new();
+        self.tracks.borrow().iter().for_each(|t| t.id.hash(&mut all));
+        all.finish()
     }
 
     pub fn tracks(&self) -> Vec<Track> {
@@ -240,6 +256,40 @@ mod tests {
         assert!(model.row_data(2).unwrap().chosen);
         model.set(vec![track("b"), track("a"), track("c")]);
         assert!(model.chosen().is_empty());
+    }
+
+    /// What a list is told while it is on screen.
+    #[derive(Default)]
+    struct Told {
+        rows: RefCell<Vec<usize>>,
+        whole: Cell<u32>,
+    }
+    impl slint::private_unstable_api::re_exports::ModelChangeListener for Told {
+        fn row_changed(self: std::pin::Pin<&Self>, row: usize) {
+            self.rows.borrow_mut().push(row);
+        }
+        fn row_added(self: std::pin::Pin<&Self>, _: usize, _: usize) {}
+        fn row_removed(self: std::pin::Pin<&Self>, _: usize, _: usize) {}
+        fn reset(self: std::pin::Pin<&Self>) {
+            self.whole.set(self.whole.get() + 1);
+        }
+    }
+
+    #[test]
+    fn the_same_songs_again_make_only_what_is_different_again() {
+        use slint::private_unstable_api::re_exports::ModelChangeListenerContainer;
+        let model = SongModel::new(Rc::new(RefCell::new(Covers::default())), crate::covers::ROW);
+        let with = |id: &str| Track { cover: Some("there.jpg".into()), ..track(id) };
+        let told = Box::pin(ModelChangeListenerContainer::<Told>::default());
+        model.model_tracker().attach_peer(told.as_ref().model_peer());
+        model.set(vec![with("a"), with("b"), with("c")]);
+        assert_eq!((told.whole.get(), told.rows.borrow().len()), (1, 0), "other songs are a new list");
+        model.set(vec![with("a"), Track { liked: true, ..with("b") }, with("c")]);
+        assert_eq!((told.whole.get(), told.rows.take()), (1, vec![1]), "a like is one row");
+        model.set(vec![with("a"), Track { liked: true, ..with("b") }, with("c")]);
+        assert_eq!((told.whole.get(), told.rows.take()), (1, vec![]), "the same is nothing");
+        model.set(vec![with("b"), with("a"), with("c")]);
+        assert_eq!(told.whole.get(), 2, "another order is a new list");
     }
 
     #[test]

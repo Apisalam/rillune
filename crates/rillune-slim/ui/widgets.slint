@@ -3,16 +3,15 @@
 // ring when it holds keyboard focus (focus arrives by Tab, never by click, so the
 // ring only shows for keyboard users).
 
-import { Theme, Type, Metrics } from "theme.slint";
+import { Theme, Type, Metrics, Reach, Reached } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Song, Tile, Tip, Menu, Lists, Player, Nav } from "state.slint";
+import { Song, Tile, Tip, Menu, Lists, Player, Nav, MixRow } from "state.slint";
 
-// The design system's focus ring: 2 px of accent, 2 px outside the control.
-component FocusRing inherits Rectangle {
-    in property <bool> shown;
-    background: transparent;
-    border-width: shown ? 2px : 0px;
-    border-color: Theme.accent;
+component ShadowPicture inherits Image {
+    in property <float> strength: 1;
+    // Stretched from its middle: what is smaller than its corners has a smaller one.
+    source: min(self.width, self.height) < 100px ? @image-url("icons/shadow-small.png", nine-slice(24)) : @image-url("icons/shadow.png", nine-slice(48));
+    opacity: self.strength * (Theme.dark ? 0.95 : 0.5);
 }
 
 // The soft shadow something raised throws. It goes first in what it is the shadow of,
@@ -21,47 +20,157 @@ export component Shadow inherits Rectangle {
     in property <length> reach: 24px;
     in property <length> lift: 8px;
     in property <float> strength: 1;
-    Image {
+    // Between these two heights something solid lies over it from side to side. The software
+    // renderer paints what is hidden too, so the middle of a large one is left out.
+    in property <length> hidden-from;
+    in property <length> hidden-to;
+    property <bool> hollow: root.hidden-to > root.hidden-from;
+    property <length> wide: root.width + 2 * root.reach;
+    property <length> tall: root.height + 2 * root.reach;
+    property <length> top: -root.reach + root.lift;
+    // How far under the sides of what lies over it the two side parts go.
+    property <length> under: 2px;
+    if !root.hollow: ShadowPicture {
         x: -root.reach;
-        y: -root.reach + root.lift;
-        width: root.width + 2 * root.reach;
-        height: root.height + 2 * root.reach;
-        // Stretched from its middle: what is smaller than its corners has a smaller one.
-        source: min(self.width, self.height) < 100px ? @image-url("icons/shadow-small.png", nine-slice(24)) : @image-url("icons/shadow.png", nine-slice(48));
-        opacity: root.strength * (Theme.dark ? 0.95 : 0.5);
+        y: root.top;
+        width: root.wide;
+        height: root.tall;
+        strength: root.strength;
+    }
+    // The same picture four times, each time only the part along one side.
+    if root.hollow: Rectangle {
+        x: -root.reach;
+        y: root.top;
+        width: root.wide;
+        height: root.hidden-from - root.top;
+        clip: true;
+        ShadowPicture { x: 0; y: 0; width: root.wide; height: root.tall; strength: root.strength; }
+    }
+    if root.hollow: Rectangle {
+        x: -root.reach;
+        y: root.hidden-from;
+        width: root.reach + root.under;
+        height: root.hidden-to - root.hidden-from;
+        clip: true;
+        ShadowPicture { x: 0; y: root.top - root.hidden-from; width: root.wide; height: root.tall; strength: root.strength; }
+    }
+    if root.hollow: Rectangle {
+        x: root.width - root.under;
+        y: root.hidden-from;
+        width: root.reach + root.under;
+        height: root.hidden-to - root.hidden-from;
+        clip: true;
+        ShadowPicture { x: -root.reach - parent.x; y: root.top - root.hidden-from; width: root.wide; height: root.tall; strength: root.strength; }
+    }
+    if root.hollow: Rectangle {
+        x: -root.reach;
+        y: root.hidden-to;
+        width: root.wide;
+        height: root.top + root.tall - root.hidden-to;
+        clip: true;
+        ShadowPicture { x: 0; y: root.top - root.hidden-to; width: root.wide; height: root.tall; strength: root.strength; }
+    }
+}
+
+// Keeps a layer that has closed for the moment it takes to fade away. What asks whether the
+// layer is open hears at once that it is not: only its picture stays, and nothing in it
+// answers the pointer or the keyboard any more. In performance mode, and with reduced motion,
+// it goes at once.
+export component Fading inherits Rectangle {
+    in property <bool> open;
+    out property <bool> held;
+    width: 0px;
+    height: 0px;
+    changed open => { if (self.open) { self.held = Theme.t-leave > 0ms; } }
+    Timer {
+        interval: 120ms;
+        running: root.held && !root.open;
+        triggered => { root.held = false; }
     }
 }
 
 // Dims what is behind a window of the app's own, coming up with it.
 export component Scrim inherits Rectangle {
+    in property <bool> leaving;
+    // A part that something solid lies over and that is not painted, so that what scrolls
+    // there does not have the whole window's shade mixed under it each time. Whole pixels,
+    // so that the parts round it meet.
+    in property <length> hole-x;
+    in property <length> hole-y;
+    in property <length> hole-width;
+    in property <length> hole-height;
+    property <bool> hole: root.hole-width > 0px && root.hole-height > 0px;
     property <bool> here: !Theme.rich;
-    background: root.here ? #00000085 : #00000000;
-    animate background { duration: Theme.t-normal; }
-    Timer {
-        interval: 16ms;
-        running: !root.here;
-        triggered => { root.here = true; }
-    }
-}
-
-// A window, menu or card over the page: it rises into place on a shadow of its own.
-export component Sheet inherits Rectangle {
-    in property <color> fill: Theme.panel;
-    in property <length> radius: 20px * Theme.corner;
-    in property <length> rise: 10px;
-    property <bool> here: !Theme.rich;
-    opacity: root.here ? 1 : 0;
-    animate opacity { duration: Theme.t-fast; easing: ease-out; }
+    property <color> shade: root.here && !root.leaving ? #00000085 : #00000000;
+    animate shade { duration: root.leaving ? Theme.t-leave : Theme.t-normal; }
     Timer {
         interval: 16ms;
         running: !root.here;
         triggered => { root.here = true; }
     }
     Rectangle {
+        x: 0;
+        y: 0;
+        width: root.width;
+        height: root.hole ? root.hole-y : root.height;
+        background: root.shade;
+    }
+    if root.hole: Rectangle {
+        x: 0;
+        y: root.hole-y;
+        width: root.hole-x;
+        height: root.hole-height;
+        background: root.shade;
+    }
+    if root.hole: Rectangle {
+        x: root.hole-x + root.hole-width;
+        y: root.hole-y;
+        width: root.width - self.x;
+        height: root.hole-height;
+        background: root.shade;
+    }
+    if root.hole: Rectangle {
+        x: 0;
+        y: root.hole-y + root.hole-height;
+        width: root.width;
+        height: root.height - self.y;
+        background: root.shade;
+    }
+}
+
+// A window, menu or card over the page: it rises into place on a shadow of its own.
+export component Sheet inherits Rectangle {
+    in property <bool> leaving;
+    in property <color> fill: Theme.panel;
+    in property <length> radius: 20px * Theme.corner;
+    in property <length> rise: 10px;
+    // Leaves out the middle of its shadow, which it hides as soon as it is not seen through any
+    // more: the shadow moves with it. Only what can be seen through at rest needs it whole.
+    in property <bool> hollow: true;
+    property <bool> solid: root.hollow && root.opacity >= 1;
+    // It has risen into place, and nothing is seen through it but at its round corners.
+    out property <bool> still: root.opacity >= 1 && face.y <= 0px;
+    // Between these two heights it is solid from side to side.
+    out property <length> solid-from: ceil(root.radius / 1px) * 1px;
+    out property <length> solid-to: floor((root.height - root.radius) / 1px) * 1px;
+    property <bool> here: !Theme.rich;
+    opacity: root.here && !root.leaving ? 1 : 0;
+    animate opacity { duration: root.leaving ? Theme.t-leave : Theme.t-fast; easing: ease-out; }
+    Timer {
+        interval: 16ms;
+        running: !root.here;
+        triggered => { root.here = true; }
+    }
+    face := Rectangle {
         y: root.here ? 0px : root.rise;
         height: parent.height;
         animate y { duration: Theme.t-normal; easing: cubic-bezier(0.2, 0, 0, 1); }
-        if Theme.rich: Shadow { reach: 28px; lift: 12px; }
+        if Theme.rich: Shadow {
+            reach: 28px;
+            lift: 12px;
+            hidden-from: root.solid ? root.solid-from : 0px;
+            hidden-to: root.solid ? root.solid-to : 0px;
+        }
         Rectangle {
             width: parent.width;
             height: parent.height;
@@ -71,6 +180,8 @@ export component Sheet inherits Rectangle {
             border-color: Theme.border.transparentize(Theme.dark ? 0.4 : 0.55);
             clip: true;
             @children
+            // The second press of a double click does not press the button a second time.
+            if root.leaving: TouchArea { }
         }
     }
 }
@@ -100,6 +211,9 @@ export component IconButton inherits Rectangle {
     in property <bool> enabled: true;
     in property <bool> filled;
     in property <string> label;
+    // The keys that do the same, said with it in its tip.
+    in property <string> keys;
+    property <string> tip: Tip.with(root.label, root.keys);
     in property <bool> dot;
     out property <bool> hot: ta.has-hover;
     callback clicked;
@@ -133,9 +247,10 @@ export component IconButton inherits Rectangle {
     }
     accessible-role: button;
     accessible-label: label;
+    accessible-enabled: enabled;
     // Pressing it can change what it says; the tip under the pointer says it too.
-    changed label => { if (ta.has-hover) { Tip.text = root.label; } }
-    accessible-action-default => { clicked(); }
+    changed tip => { if (ta.has-hover) { Tip.text = root.tip; } }
+    accessible-action-default => { if (root.enabled) { clicked(); } }
     background: filled ? (!root.enabled ? Theme.highest : ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
         : ta.pressed ? Theme.pressed : ta.has-hover && enabled ? Theme.foreground.transparentize(root.seat ? 0.84 : 0.92) : root.seat ? Theme.foreground.transparentize(0.93) : transparent;
     animate background { duration: Theme.t-hover; }
@@ -150,26 +265,12 @@ export component IconButton inherits Rectangle {
         enabled: root.enabled;
         mouse-cursor: pointer;
         changed has-hover => {
-            if (self.has-hover) {
-                Tip.x = root.absolute-position.x + root.width / 2;
-                Tip.y = root.absolute-position.y;
-                Tip.tall = root.height;
-                Tip.text = root.label;
-            } else if (Tip.text == root.label) {
-                Tip.text = "";
-            }
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.tip); }
+            else { Tip.gone(root.tip); }
         }
         clicked => { root.clicked(); }
     }
-    fs := FocusScope {
-        focus-on-click: false;
-        enabled: root.enabled;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
-            reject
-        }
-    }
-    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+    Reach { radius: root.border-radius; away: 4px; enabled: root.enabled; says: root.tip; used => { root.clicked(); } }
 }
 
 // A pill button with a label and an optional icon. `primary` is the accent fill.
@@ -187,8 +288,9 @@ export component Button inherits Rectangle {
     border-radius: min(self.height / 2, Theme.r-xl);
     accessible-role: button;
     accessible-label: text;
-    accessible-action-default => { clicked(); }
-    background: primary ? (ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
+    accessible-action-default => { if (root.enabled) { clicked(); } }
+    accessible-enabled: root.enabled;
+    background: !root.enabled ? (root.ghost ? transparent : Theme.raised) : primary ? (ta.pressed ? Theme.accent.darker(15%) : ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent)
         : ghost ? (ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent)
         : (ta.pressed ? Theme.highest : ta.has-hover ? Theme.highest.mix(Theme.raised, 50%) : Theme.raised);
     animate background { duration: Theme.t-hover; }
@@ -202,7 +304,7 @@ export component Button inherits Rectangle {
             source: root.icon;
             width: 18px;
             height: 18px;
-            colorize: root.primary ? Theme.on-accent : Theme.foreground;
+            colorize: !root.enabled ? Theme.muted.transparentize(0.4) : root.primary ? Theme.on-accent : Theme.foreground;
         }
         Text {
             text: root.text;
@@ -217,14 +319,7 @@ export component Button inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    fs := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
-            reject
-        }
-    }
-    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+    Reach { radius: root.border-radius; away: 4px; enabled: root.enabled; name: root.text; used => { root.clicked(); } }
 }
 
 // A filter chip, Riff's search chips: 32 high, 14 padding, 16 radius.
@@ -255,14 +350,7 @@ export component Chip inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    fs := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
-            reject
-        }
-    }
-    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+    Reach { radius: root.border-radius; away: 4px; used => { root.clicked(); } }
 }
 
 // The Material switch: 52 x 32 track, the knob grows when on.
@@ -292,14 +380,7 @@ export component Switch inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.toggled(); }
     }
-    fs := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == "\n") { root.toggled(); return accept; }
-            reject
-        }
-    }
-    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: 20px; shown: fs.has-focus; }
+    Reach { radius: root.border-radius; away: 4px; used => { root.toggled(); } }
 }
 
 // A thin bar slider: the play bar's seek and volume. The value is only reported on
@@ -410,6 +491,9 @@ component Playing inherits Rectangle {
 // heart and the length. Riff's rows: 18 x 10 padding, 10 radius.
 export component SongRow inherits Rectangle {
     in property <Song> song;
+    // The pointer is on the row, or on what the row shows only then: that would go from under
+    // it if only the row's own ground counted.
+    property <bool> over: ta.has-hover || heart-cell.has-hover;
     in property <int> index;
     in property <bool> show-index;
     in property <bool> wide;
@@ -425,7 +509,7 @@ export component SongRow inherits Rectangle {
     accessible-label: song.title + ", " + song.artist;
     accessible-action-default => { play(); }
     // The playing row sits on accent-container with its marker (design system).
-    background: song.playing ? Theme.accent.transparentize(0.86) : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    background: song.playing ? Theme.accent.transparentize(0.86) : ta.pressed ? Theme.pressed : root.over ? Theme.hover : transparent;
     animate background { duration: Theme.t-hover; }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -465,15 +549,15 @@ export component SongRow inherits Rectangle {
         spacing: 14px;
         if root.show-index: Rectangle {
             width: 24px;
-            if !root.song.playing && !ta.has-hover: Text {
+            if !root.song.playing && !root.over: Text {
                 text: root.index + 1;
                 color: Theme.muted;
                 font-size: Type.small;
                 horizontal-alignment: center;
                 vertical-alignment: center;
             }
-            if root.song.playing && !ta.has-hover: Playing { ink: Theme.lit; }
-            if ta.has-hover: Image {
+            if root.song.playing && !root.over: Playing { ink: Theme.lit; }
+            if root.over: Image {
                 source: Icons.play-solid;
                 width: 16px;
                 height: 16px;
@@ -489,7 +573,7 @@ export component SongRow inherits Rectangle {
                 has-cover: root.song.has-cover;
                 border-radius: Theme.r-sm;
             }
-            if !root.show-index && ta.has-hover: Rectangle {
+            if !root.show-index && root.over: Rectangle {
                 width: Metrics.row-thumb;
                 height: Metrics.row-thumb;
                 border-radius: Theme.r-sm;
@@ -532,6 +616,8 @@ export component SongRow inherits Rectangle {
             spacing: 8px;
             alignment: center;
             if root.song.badge != "": Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 20px;
                 background: root.song.badge == "HI-RES" ? Theme.accent-container : Theme.raised;
                 border-radius: 7px;
                 HorizontalLayout {
@@ -548,6 +634,7 @@ export component SongRow inherits Rectangle {
                 }
             }
             if root.song.have == "yes": Image {
+                y: (parent.height - self.height) / 2;
                 source: Icons.check;
                 colorize: Theme.accent;
                 width: 15px;
@@ -563,15 +650,15 @@ export component SongRow inherits Rectangle {
                 accessible-label: "TIDAL has it in better quality";
             }
         }
-        Rectangle {
+        heart-cell := TouchArea {
             width: 36px;
-            if root.song.liked || ta.has-hover: IconButton {
+            if root.song.liked || root.over: IconButton {
                 icon: root.song.liked ? Icons.liked : Icons.like;
                 active: root.song.liked;
                 tint: Theme.muted;
                 size: 32px;
                 glyph: 18px;
-                label: root.song.liked ? "Remove from liked songs" : "Add to liked songs";
+                label: root.song.liked ? "Remove from Liked Songs" : "Save to Liked Songs";
                 clicked => { root.like(); }
             }
         }
@@ -719,6 +806,9 @@ export component BackTile inherits Rectangle {
 // accent-container with its number and title in the accent.
 export component TrackRow inherits Rectangle {
     in property <Song> song;
+    // The pointer is on the row, or on what the row shows only then: that would go from under
+    // it if only the row's own ground counted.
+    property <bool> over: ta.has-hover || heart-cell.has-hover || dots-cell.has-hover;
     in property <int> index;
     in property <bool> wide;
     in property <string> list: "songs";
@@ -726,6 +816,15 @@ export component TrackRow inherits Rectangle {
     in property <bool> movable;
     in property <bool> covers;
     in property <bool> albums;
+    // Why it is in a playlist that fills itself: "14 months ago".
+    in property <bool> why;
+    in property <string> reason;
+    // A list that is mixed says how fast a song is and in which key, or why it does not.
+    in property <bool> mixed;
+    in property <bool> units: true;
+    in property <MixRow> mix;
+    // From one row to the next, where there is something between them.
+    in property <length> pitch: 56px;
     callback play();
     callback like();
     callback more();
@@ -734,7 +833,7 @@ export component TrackRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: song.title + ", " + song.artist;
     accessible-action-default => { play(); }
-    background: song.playing ? Theme.accent.transparentize(0.86) : song.chosen ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    background: song.playing ? Theme.accent.transparentize(0.86) : song.chosen ? Theme.pressed : root.over ? Theme.hover : transparent;
     opacity: Nav.arriving && root.index < 16 ? 0 : Lists.dragging && Lists.drag-from == root.index && Lists.drag-list == root.list ? 0.5 : 1;
     animate opacity { delay: Nav.arriving || root.index > 15 ? 0ms : root.index * 22ms; duration: Nav.arriving || root.index > 15 ? 0ms : 180ms; easing: ease-out; }
     ta := TouchArea {
@@ -747,7 +846,7 @@ export component TrackRow inherits Rectangle {
                 Lists.drag-words = root.song.chosen && Lists.chosen > 1 ? Lists.chosen + " songs" : root.song.title;
                 Lists.drag-x = self.absolute-position.x + self.mouse-x;
                 Lists.drag-y = self.absolute-position.y + self.mouse-y;
-                Lists.drag-to = root.movable && Lists.drag-onto == "" && self.mouse-x > 0 && self.mouse-x < self.width ? clamp(root.index + round(self.mouse-y / self.height), 0, root.count) : -1;
+                Lists.drag-to = root.movable && Lists.drag-onto == "" && self.mouse-x > 0 && self.mouse-x < self.width ? clamp(root.index + round(self.mouse-y / root.pitch), 0, root.count) : -1;
             }
         }
         pointer-event(e) => {
@@ -789,15 +888,15 @@ export component TrackRow inherits Rectangle {
         spacing: 16px;
         Rectangle {
             width: 28px;
-            if root.song.playing && !ta.has-hover: Playing { x: 0; ink: Theme.lit; }
-            if !root.song.playing && !ta.has-hover: Text {
+            if root.song.playing && !root.over: Playing { x: 0; ink: Theme.lit; }
+            if !root.song.playing && !root.over: Text {
                 x: 0;
                 text: root.index + 1;
                 font-size: 14px;
                 color: Theme.muted;
                 vertical-alignment: center;
             }
-            if ta.has-hover: Image {
+            if root.over: Image {
                 x: 0;
                 source: Icons.play-solid;
                 width: 14px;
@@ -839,6 +938,14 @@ export component TrackRow inherits Rectangle {
             overflow: elide;
             vertical-alignment: center;
         }
+        if root.why: Text {
+            width: 120px;
+            text: root.reason;
+            font-size: 13px;
+            color: Theme.muted;
+            overflow: elide;
+            vertical-alignment: center;
+        }
         if root.wide: Text {
             width: 140px;
             text: root.song.plays;
@@ -851,6 +958,8 @@ export component TrackRow inherits Rectangle {
             spacing: 8px;
             alignment: center;
             if root.song.badge != "": Rectangle {
+                y: (parent.height - self.height) / 2;
+                height: 20px;
                 background: root.song.badge == "HI-RES" ? Theme.accent-container : Theme.raised;
                 border-radius: 7px;
                 HorizontalLayout {
@@ -867,6 +976,7 @@ export component TrackRow inherits Rectangle {
                 }
             }
             if root.song.have == "yes": Image {
+                y: (parent.height - self.height) / 2;
                 source: Icons.check;
                 colorize: Theme.accent;
                 width: 15px;
@@ -882,9 +992,15 @@ export component TrackRow inherits Rectangle {
                 accessible-label: "TIDAL has it in better quality";
             }
         }
-        Rectangle {
+        if root.mixed: Rectangle {
+            width: root.units ? 134px : 92px;
+            if root.mix.word != "": Text { width: 100%; text: root.mix.word; font-size: 13px; color: Theme.muted; horizontal-alignment: right; vertical-alignment: center; overflow: elide; }
+            if root.mix.word == "" && root.mix.bpm != "": Text { x: 0; width: parent.width - 60px; text: root.mix.bpm + (root.units ? " BPM" : ""); font-size: 14px; color: Theme.muted; horizontal-alignment: right; vertical-alignment: center; }
+            if root.mix.word == "": Text { x: parent.width - 44px; width: 44px; text: root.mix.key; font-size: 14px; font-weight: 700; color: Theme.lit; horizontal-alignment: right; vertical-alignment: center; }
+        }
+        heart-cell := TouchArea {
             width: 32px;
-            if root.song.liked || ta.has-hover: IconButton {
+            if root.song.liked || root.over: IconButton {
                 icon: root.song.liked ? Icons.liked : Icons.like;
                 active: root.song.liked;
                 pops: true;
@@ -902,10 +1018,10 @@ export component TrackRow inherits Rectangle {
             color: Theme.muted;
             vertical-alignment: center;
         }
-        Rectangle {
+        dots-cell := TouchArea {
             width: 32px;
             dots := IconButton {
-                visible: ta.has-hover;
+                visible: root.over;
                 icon: Icons.more;
                 size: 32px;
                 glyph: 18px;
@@ -1155,7 +1271,7 @@ export component SearchField inherits Rectangle {
     border-radius: min(self.height / 2, self.height / 2 * Theme.corner + 4px);
     background: input.has-focus ? Theme.raised : ta.has-hover ? Theme.raised.mix(Theme.panel, 50%) : Theme.panel;
     border-width: input.has-focus ? 2px : 0px;
-    border-color: Theme.accent;
+    border-color: Theme.lit;
     animate background { duration: Theme.t-hover; }
     ta := TouchArea {
         mouse-cursor: MouseCursor.text;
@@ -1191,7 +1307,10 @@ export component SearchField inherits Rectangle {
                 single-line: true;
                 edited => { root.edited(self.text); }
                 accepted => { root.accepted(self.text); }
-                changed has-focus => { if (self.has-focus) { root.focused(); } }
+                changed has-focus => {
+                    Nav.typing = self.has-focus;
+                    if (self.has-focus) { root.focused(); }
+                }
             }
         }
         if root.text == "" && root.hint != "": Rectangle {
@@ -1335,14 +1454,7 @@ export component Segment inherits Rectangle {
         mouse-cursor: pointer;
         clicked => { root.clicked(); }
     }
-    fs := FocusScope {
-        focus-on-click: false;
-        key-pressed(e) => {
-            if (e.text == " " || e.text == "\n") { root.clicked(); return accept; }
-            reject
-        }
-    }
-    FocusRing { x: -4px; y: -4px; width: root.width + 8px; height: root.height + 8px; border-radius: root.border-radius + 4px; shown: fs.has-focus; }
+    Reach { radius: root.border-radius; away: 4px; used => { root.clicked(); } }
 }
 
 // A single-line text field for settings (application ID, colours).
@@ -1359,7 +1471,7 @@ export component Field inherits Rectangle {
     border-radius: Theme.r-sm;
     background: Theme.background;
     border-width: input.has-focus ? 2px : 1px;
-    border-color: input.has-focus ? Theme.accent : Theme.border;
+    border-color: input.has-focus ? Theme.lit : Theme.border;
     if root.text == "": Text {
         x: max(12px, root.border-radius * 0.8);
         width: parent.width - 2 * self.x;
@@ -1380,7 +1492,14 @@ export component Field inherits Rectangle {
         selection-background-color: Theme.accent.transparentize(0.6);
         accepted => { root.accepted(self.text); root.done(); }
         edited => { root.edited(self.text); }
-        changed has-focus => { if (!self.has-focus) { root.accepted(self.text); } }
+        changed has-focus => {
+            if (!self.has-focus) { root.accepted(self.text); return; }
+            // What scrolls follows the keyboard here as it does to a button.
+            Reached.left = self.absolute-position.x;
+            Reached.top = self.absolute-position.y;
+            Reached.tall = self.height;
+            Reached.times += 1;
+        }
     }
 }
 

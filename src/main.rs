@@ -19,9 +19,21 @@ fn main() {
     // frame the app builds.
     app::START.set(std::time::Instant::now()).ok();
     if let Err(error) = run() {
-        eprintln!("Rillune: {error:#}");
+        rillune_core::secret::log(format_args!("Rillune: {error:#}"));
+        not_open(&error);
         std::process::exit(1)
     }
+}
+/// A player that cannot open says why, instead of only not being there.
+fn not_open(error: &anyhow::Error) {
+    if std::env::var_os("RILLUNE_NO_SYSTEM").is_some() || std::env::args().any(|a| a.starts_with("--verify-") || a == "--update") {
+        return;
+    }
+    rfd::MessageDialog::new()
+        .set_level(rfd::MessageLevel::Error)
+        .set_title("Rillune")
+        .set_description(format!("Rillune could not open. {error}.\n\nYour library and your music are as they were."))
+        .show();
 }
 /// The player's window is on screen; from then on a failure is not about opening it.
 pub static OPENED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
@@ -92,24 +104,38 @@ fn run() -> anyhow::Result<()> {
     }
     rillune_plugins::register();
     let resume = args.iter().any(|a| a == "--resume");
+    #[cfg(target_os = "linux")]
+    store::keep_private(&store::data_dir());
     let instance = single_instance(resume);
+    #[cfg(target_os = "linux")]
+    if instance.is_some() {
+        let _ = integrations::front::listen(&store::data_dir());
+    }
     // The lean edition (performance mode), drawn with Slint.
-    let kept = store::Store::open(&store::data_dir().join("library.sqlite"))
-        .and_then(|s| s.state::<model::Settings>("settings"))
-        .unwrap_or_default();
-    // Said in so many words, or the one it was closed in.
+    // Only looked at here: whoever opens the library waits for it and mends it.
+    let library = store::data_dir().join("library.sqlite");
+    let read = store::Store::to_read(&library).and_then(|s| s.state::<model::Settings>("settings"));
+    // Settings that could not be read are not written over with those of a new listener.
+    let known = read.is_ok() || !library.exists();
+    let kept = read.unwrap_or_default();
+    // Said in so many words, or the design it was closed in.
     let asked = ["--slim", "--lite", "--full"].into_iter().find(|e| args.iter().any(|a| a == e));
-    // The window is this one. Classic and Columns are designs of their own, and the old
-    // full window is only there to draw Columns.
+    // The window is this one, Columns included. Classic is a design of its own, and the old
+    // full window draws Columns only when it is asked for with `--full`.
     let skin = theme::skin(&kept.theme);
     let slim = asked == Some("--slim")
         || asked != Some("--lite") && skin == theme::Skin::Rillune
-        || asked.is_none() && skin == theme::Skin::Columns && kept.edition == "slim";
+        || asked.is_none() && skin == theme::Skin::Columns;
     if slim {
+        let files = integrations::front::files(std::env::args_os().skip(1));
+        if !files.is_empty() {
+            integrations::front::ask(files);
+        }
         let result = rillune_slim::run();
         drop(instance);
         if let Err(error) = &result {
-            eprintln!("Rillune: {error:#}");
+            rillune_core::secret::log(format_args!("Rillune: {error:#}"));
+            not_open(error);
         }
         std::process::exit(if result.is_ok() { 0 } else { 1 });
     }
@@ -128,8 +154,9 @@ fn run() -> anyhow::Result<()> {
     #[cfg(target_os = "linux")]
     open_without_a_driver();
     // Opened here, it opens here the next time.
-    if kept.edition != "full"
-        && let Ok(store) = store::Store::open(&store::data_dir().join("library.sqlite"))
+    if known
+        && kept.edition != "full"
+        && let Ok(store) = store::Store::open(&library)
     {
         let _ = store.save_state("settings", &model::Settings { edition: "full".into(), ..kept });
     }
@@ -139,7 +166,7 @@ fn run() -> anyhow::Result<()> {
     // the classic window, must not leave a process behind.
     drop(instance);
     if let Err(error) = &result {
-        eprintln!("Rillune: {error:#}");
+        rillune_core::secret::log(format_args!("Rillune: {error:#}"));
     }
     std::process::exit(if result.is_ok() { 0 } else { 1 })
 }
@@ -245,7 +272,15 @@ fn bring_forward() {
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "linux")]
+fn bring_forward() {
+    let files = integrations::front::files(std::env::args_os().skip(1));
+    if integrations::front::knock(&store::data_dir(), &files).is_err() {
+        eprintln!("Rillune is already running.");
+    }
+}
+
+#[cfg(not(any(windows, target_os = "linux")))]
 fn bring_forward() {
     eprintln!("Rillune is already running.");
 }

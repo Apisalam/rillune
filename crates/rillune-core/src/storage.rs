@@ -137,6 +137,7 @@ pub fn tidy(data: &Path, songs_mib: u64) {
             let _ = std::fs::remove_file(path);
         }
     }
+    crate::source::tidal_kept::clear_leftovers(data);
     // An update that was installed, or that nobody wanted for a week.
     for (path, _) in files(data, Kind::Updates) {
         if age(&path) > Duration::from_secs(7 * 24 * 3600) {

@@ -7,12 +7,15 @@ import 'app_state.dart';
 import 'parts.dart';
 import 'player.dart';
 import 'settings.dart';
+import 'share_words.dart';
 import 'songs.dart';
 import 'tone.dart';
 
 /// The words of a song, with their times if they have any.
 class Words {
-  const Words(this.lines, {this.synced = false, this.offset = 0, this.parts = const [], this.second, this.state = '', this.instrumental = false, this.credit = ''});
+  const Words(this.lines, {this.synced = false, this.offset = 0, this.parts = const [], this.second, this.state = '', this.instrumental = false, this.credit = '', this.why = ''});
+  /// Why they could not be asked for, which is another thing than there being none.
+  final String why;
   static const none = Words([]), waiting = Words([], state: 'waiting'), nothing = Words([], state: 'none');
 
   factory Words.of(Map m) {
@@ -119,6 +122,7 @@ class _LyricsViewState extends State<LyricsView> {
   @override
   void dispose() {
     back?.cancel();
+    next?.cancel();
     App.it.playing.removeListener(check);
     Now.it.removeListener(fresh);
     scroll.dispose();
@@ -150,7 +154,7 @@ class _LyricsViewState extends State<LyricsView> {
       if (!mine) centre();
     }
     if (p.playing && now + 1 < w.lines.length) {
-      final wait = w.lines[now + 1].$1 - w.offset - p.position;
+      final wait = (w.lines[now + 1].$1 - w.offset - p.position) / p.speed;
       if (wait < 30) next = Timer(Duration(milliseconds: math.max(16, (wait * 1000).round() + 12)), () => mounted ? check() : null);
     }
   }
@@ -165,8 +169,9 @@ class _LyricsViewState extends State<LyricsView> {
   Widget build(BuildContext context) {
     final t = context.tone, w = Now.it.words;
     if (w.state == 'waiting') return const Waiting();
+    if (w.why.isNotEmpty) return Center(child: SingleChildScrollView(child: Nothing('The lyrics did not come', w.why, icon: widget.compact && low(context) ? null : 'lyrics', small: true, action: 'Try again', onTap: Now.it.wordsAgain)));
     if (w.lines.isEmpty) {
-      return Center(child: SingleChildScrollView(child: Nothing(w.instrumental ? 'Nobody sings here' : 'No lyrics', w.instrumental ? 'This one is for listening.' : 'None of the services has the words of this song.', icon: 'lyrics', small: true)));
+      return Center(child: SingleChildScrollView(child: Nothing(w.instrumental ? 'Nobody sings here' : 'No lyrics', w.instrumental ? 'This one is for listening.' : 'None of the services has the words of this song.', icon: widget.compact && low(context) ? null : 'lyrics', small: true)));
     }
     final factor = (App.it.phone['words_size'] as num? ?? 1).toDouble();
     final size = (widget.size ?? (widget.compact ? 26 : 34)) * factor;
@@ -178,9 +183,12 @@ class _LyricsViewState extends State<LyricsView> {
       final text = l.$2.isEmpty ? '♪' : l.$2;
       final dim = w.synced ? (on ? 1.0 : far == 1 ? .6 : far == 2 ? .42 : .28) : .92;
       final blur = !w.synced || on || mine || !t.moves || far < 2 ? 0.0 : math.min(2.2, (far - 1) * .55);
-      return Press(
+      // Held, a line is the first one of a picture to share.
+      void hold() => App.it.playing.track == null || l.$2.isEmpty ? null : openShareWords(context, App.it.playing.track!, w, i);
+      final seen = Press(
         key: keys.putIfAbsent(i, GlobalKey.new),
         small: .985,
+        onHold: w.synced ? hold : null,
         onTap: !w.synced
             ? null
             : () {
@@ -215,6 +223,8 @@ class _LyricsViewState extends State<LyricsView> {
           ),
         ),
       );
+      // Without times a line is only read, and is told as nothing that can be pressed.
+      return w.synced ? seen : GestureDetector(excludeFromSemantics: true, onLongPress: hold, child: seen);
     }
 
     return Stack(children: [
@@ -266,6 +276,8 @@ class LyricsScreen extends StatefulWidget {
 }
 
 class _LyricsScreenState extends State<LyricsScreen> {
+  final _heard = Listenable.merge([App.it.playing.turned, Now.it, App.it]);
+
   @override
   void initState() {
     super.initState();
@@ -291,7 +303,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
   Widget build(BuildContext context) {
     final t = context.tone;
     return ListenableBuilder(
-      listenable: Listenable.merge([App.it.playing, Now.it, App.it]),
+      listenable: _heard,
       builder: (context, _) {
         final p = App.it.playing, s = p.track, w = Now.it.words;
         if (s == null) return Material(color: t.page);
@@ -314,6 +326,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
                     if (w.lines.isNotEmpty) Tap('translate', 'Translation', translate, on: translated),
                     Tap('more', 'More', () => sheet<void>(context, title: 'Lyrics', (c) => acts([
                           if (w.synced) Act('sync', 'Words early or late', () => setState(() => moving = !moving), note: w.offset.abs() < .05 ? '' : '${w.offset > 0 ? 'earlier' : 'later'} by ${w.offset.abs().toStringAsFixed(1)} s'),
+                          if (w.lines.any((l) => l.$2.isNotEmpty)) Act('share', 'Share these words', () => openShareWords(context, s, w, math.max(0, w.at(p.position)))),
                           Act('words', 'Size, typeface, language', () => Navigator.of(context).push(page(const LyricsSettings()))),
                           Act('info', 'Song', () => songMenu(context, s, playing: true)),
                         ]))),
@@ -341,7 +354,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
                     Tap('add', 'Words earlier', () => Now.it.nudge(.2), fill: t.tile, size: 18, box: 44),
                   ]),
                 Row(spacing: 16, children: [
-                  Expanded(child: Moving((_) => Tide(levels: Now.it.outline, share: () => p.share, height: 40, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), label: (v) => clock(v * p.duration)), fps: 10)),
+                  Expanded(child: Moving.drawn((_, tick) => Tide(levels: Now.it.outline, share: () => p.share, tick: tick, height: 40, onSeek: (v) => App.it.act('seek', {'to': v * p.duration}), label: (v) => clock(v * p.duration)), fps: 10)),
                   Go(p.playing ? 'pause' : 'play-solid', p.playing ? 'Pause' : 'Play', () => App.it.act('toggle'), box: 60, size: 26, shadow: false),
                 ]),
               ]),
@@ -365,12 +378,12 @@ class Spectrum extends StatefulWidget {
 
 class _SpectrumState extends State<Spectrum> {
   final bars = ValueNotifier<List<double>>(List.filled(40, 0));
-  Timer? beat;
+  Beat? beat;
   bool asking = false;
   @override
   void initState() {
     super.initState();
-    beat = Timer.periodic(const Duration(milliseconds: 50), (_) async {
+    beat = Beat(const Duration(milliseconds: 50), () async {
       final still = bars.value.every((b) => b < .01);
       if (asking || !App.it.playing.playing && still || !TickerMode.valuesOf(context).enabled) return;
       asking = true;
@@ -384,7 +397,7 @@ class _SpectrumState extends State<Spectrum> {
 
   @override
   void dispose() {
-    beat?.cancel();
+    beat?.end();
     bars.dispose();
     super.dispose();
   }

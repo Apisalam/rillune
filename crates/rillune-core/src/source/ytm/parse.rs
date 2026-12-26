@@ -1140,6 +1140,51 @@ mod tests {
         assert!(formats(&refused).unwrap_err().contains("signed-in"));
     }
 
+    /// Every answer, with something in it exchanged for something else, and broken as text.
+    #[test]
+    fn a_broken_answer_is_read_as_far_as_it_goes() {
+        let read = |v: &Value| {
+            let songs = [search(v).tracks, radio(v), page(v, "MPREb_x").tracks].concat();
+            assert!(songs.iter().all(|t| crate::outside::seconds(t.duration) == t.duration));
+            drop((home(v), shelves(v), continuation(v), lyrics(v), lyrics_id(v), formats(v)));
+        };
+        let whole: Vec<Value> = ["album.json", "next.json", "search_songs.json", "home.json"].map(fixture).into();
+        fn places(v: &mut Value, n: &mut usize, with: &Value) -> bool {
+            if *n == 0 {
+                *v = with.clone();
+                return true;
+            }
+            *n -= 1;
+            match v {
+                Value::Array(a) => a.iter_mut().any(|x| places(x, n, with)),
+                Value::Object(o) => o.values_mut().any(|x| places(x, n, with)),
+                _ => false,
+            }
+        }
+        let odd = [Value::Null, serde_json::json!([]), serde_json::json!({}), serde_json::json!(-1), serde_json::json!(1e300), serde_json::json!("999:999:999:999:999"), serde_json::json!("\u{130}=w\u{1F3B5}-h")];
+        let mut rng = fastrand::Rng::with_seed(5);
+        for i in 0..60 {
+            let mut v = whole[i % whole.len()].clone();
+            for _ in 0..12 {
+                let mut n = rng.usize(..6000);
+                places(&mut v, &mut n, &odd[rng.usize(..odd.len())]);
+            }
+            read(&v);
+        }
+        let player = br#"{"playabilityStatus":{"status":"OK"},"streamingData":{"expiresInSeconds":"21540","adaptiveFormats":[{"itag":140,"url":"https://x/a","mimeType":"audio/mp4; codecs=\"mp4a.40.2\"","bitrate":130000,"contentLength":"3400000","audioSampleRate":"44100","approxDurationMs":"212091"}]}}"#;
+        crate::outside::broken::all("youtube", 6000, &[player], |b| {
+            if let Ok(v) = serde_json::from_slice::<Value>(b) {
+                read(&v);
+                if let Ok((all, _)) = formats(&v) {
+                    choose(&all, crate::source::Quality::High);
+                }
+            }
+        });
+        for text in ["\u{130}\u{130}=w544", "=w", "=s", "\u{1F3B5}=w1-h1"] {
+            let _ = (sized(text), duration(text));
+        }
+    }
+
     #[test]
     fn a_damaged_answer_gives_nothing_rather_than_failing() {
         let junk = serde_json::json!({"contents": {"x": [1, 2, {"musicShelfRenderer": {"contents": [{"musicResponsiveListItemRenderer": {}}]}}]}});

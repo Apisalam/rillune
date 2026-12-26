@@ -74,7 +74,8 @@ struct Inner {
     place: Place,
     next: u64,
     running: usize,
-    file: PathBuf,
+    /// How often the list has changed.
+    changes: u64,
     /// Something has finished that the window has not been told of.
     news: Vec<(Item, bool)>,
 }
@@ -82,13 +83,16 @@ struct Inner {
 #[derive(Clone)]
 pub struct Transfers {
     inner: Arc<Mutex<Inner>>,
+    /// Where the list is kept, and which change of it was written last. The list itself is free
+    /// while the disk is busy.
+    disk: Arc<Mutex<(PathBuf, u64)>>,
     wake: fn(),
 }
 
 impl Transfers {
     pub fn open(data: &Path, place: Place, wake: fn()) -> Self {
         let file = data.join("downloads.json");
-        let mut items: Vec<Item> = std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+        let mut items = saved(&file);
         for i in &mut items {
             // What was under way when the program ended begins again.
             if i.stage == Stage::Running {
@@ -96,13 +100,29 @@ impl Transfers {
             }
             (i.done, i.left) = (if i.stage == Stage::Done { 1. } else { 0. }, None);
         }
-        let next = items.iter().map(|i| i.id).max().unwrap_or(0) + 1;
-        let it = Self { inner: Arc::new(Mutex::new(Inner { items, stops: HashMap::new(), place, next, running: 0, file, news: Vec::new() })), wake };
+        let next = items.iter().map(|i| i.id).max().unwrap_or(0).wrapping_add(1);
+        let it = Self { inner: Arc::new(Mutex::new(Inner { items, stops: HashMap::new(), place, next, running: 0, changes: 0, news: Vec::new() })), disk: Arc::new(Mutex::new((file, 0))), wake };
         it.work();
         it
     }
     fn lock(&self) -> std::sync::MutexGuard<'_, Inner> {
         self.inner.lock().unwrap_or_else(|p| p.into_inner())
+    }
+    /// Keeps the list for the next time Rillune is opened.
+    fn save(&self) {
+        let (bytes, now) = {
+            let mut l = self.lock();
+            l.changes += 1;
+            (serde_json::to_vec(&l.items), l.changes)
+        };
+        let mut disk = self.disk.lock().unwrap_or_else(|p| p.into_inner());
+        // Another change may have been here in between, with a newer list.
+        if let Ok(bytes) = bytes
+            && disk.1 < now
+            && crate::outside::write(&disk.0, &bytes, false).is_ok()
+        {
+            disk.1 = now;
+        }
     }
     pub fn configure(&self, place: Place) {
         self.lock().place = place;
@@ -143,7 +163,7 @@ impl Transfers {
                     continue;
                 }
                 let id = l.next;
-                l.next += 1;
+                l.next = l.next.wrapping_add(1);
                 let mut track = t.clone();
                 track.stream = None;
                 l.items.push(Item { id, track, options: options.clone(), at: crate::integrations::unix_now(), ..Item::default() });
@@ -156,8 +176,8 @@ impl Transfers {
                 over -= usize::from(go);
                 !go
             });
-            save(&l);
         }
+        self.save();
         self.work();
         (n, why)
     }
@@ -177,8 +197,8 @@ impl Transfers {
                     s.store(true, Ordering::Release);
                 }
             }
-            save(&l);
         }
+        self.save();
         self.work();
         (self.wake)();
     }
@@ -199,15 +219,14 @@ impl Transfers {
                 s.store(true, Ordering::Release);
             }
             l.items.retain(|i| i.id != id);
-            save(&l);
         }
+        self.save();
         self.work();
         (self.wake)();
     }
     pub fn forget_finished(&self) {
-        let mut l = self.lock();
-        l.items.retain(|i| i.stage != Stage::Done);
-        save(&l);
+        self.lock().items.retain(|i| i.stage != Stage::Done);
+        self.save();
     }
 
     /// Start as many as may run.
@@ -228,11 +247,17 @@ impl Transfers {
             drop(l);
             let me = self.clone();
             let started = std::thread::Builder::new().name("rillune-download".into()).spawn(move || {
-                let result = me.one(&item, &place, &stop);
+                // One that falls over leaves its place to the next.
+                let result = crate::outside::guarded("The file could not be made. Try again.", || me.one(&item, &place, &stop));
                 me.end(id, &stop, result);
             });
             if started.is_err() {
-                self.lock().running -= 1;
+                let mut l = self.lock();
+                l.running -= 1;
+                l.stops.remove(&id);
+                if let Some(i) = l.items.iter_mut().find(|i| i.id == id) {
+                    (i.stage, i.error) = (Stage::Failed, "This computer is too busy to begin. Try again.".into());
+                }
                 return;
             }
         }
@@ -285,13 +310,6 @@ impl Transfers {
         say(0.7, "Making the file", (0, 0));
         let folder = if item.options.folder.trim().is_empty() { place.folder.clone() } else { PathBuf::from(item.options.folder.trim()) };
         let files = render::make(&place.tools.ffmpeg, &file, &track, &item.options, &folder, &extras, &canceled, &mut |p| say(0.7 + p * 0.3, "Making the file", (0, 0)));
-        // What was fetched from TIDAL is only the way to the file the listener keeps.
-        if crate::source::tidal::is_tidal(&item.track) {
-            let _ = std::fs::remove_file(&file);
-            if files.is_ok() {
-                crate::source::tidal_kept::kept(&crate::store::data_dir(), &item.track.source_id);
-            }
-        }
         Ok((files?, track))
     }
     fn end(&self, id: u64, stop: &Arc<AtomicBool>, result: anyhow::Result<(Vec<PathBuf>, Track)>) {
@@ -328,25 +346,28 @@ impl Transfers {
                     }
                     Err(_) if stopped => i.stage = Stage::Paused,
                     Err(e) => {
-                        (i.stage, i.left, i.error) = (Stage::Failed, None, e.to_string());
+                        (i.stage, i.left, i.error) = (Stage::Failed, None, crate::outside::said(&e));
                         news = Some((i.clone(), false));
                     }
                 }
             }
             l.news.extend(news);
-            save(&l);
         }
+        self.save();
         self.work();
         (self.wake)();
     }
 }
 
-/// Written beside and put in its place, so that a crash leaves the old list or the new.
-fn save(l: &Inner) {
-    if let Ok(bytes) = serde_json::to_vec(&l.items) {
-        let part = l.file.with_extension("json.part");
-        if std::fs::write(&part, bytes).is_ok() {
-            let _ = std::fs::rename(&part, &l.file);
+/// The list of the last time. One that cannot be read is put aside, and one download in it
+/// that cannot is left out.
+fn saved(file: &Path) -> Vec<Item> {
+    let Ok(bytes) = std::fs::read(file) else { return Vec::new() };
+    match serde_json::from_slice::<Vec<serde_json::Value>>(&bytes) {
+        Ok(all) => all.into_iter().filter_map(|v| serde_json::from_value(v).ok()).collect(),
+        Err(_) => {
+            crate::outside::set_aside(file);
+            Vec::new()
         }
     }
 }
@@ -404,6 +425,46 @@ mod tests {
             std::thread::sleep(Duration::from_millis(20));
         }
         panic!("{:?}", t.list());
+    }
+
+    #[test]
+    fn a_torn_list_is_put_aside_and_a_strange_entry_left_out() {
+        let dir = std::env::temp_dir().join(format!("rillune-transfers-torn-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("downloads.json");
+        std::fs::write(&file, br#"[{"id":18446744073709551615,"stage":"Paused"},{"id":"x"},7,{"id":2,"stage":"Later"}]"#).unwrap();
+        let all = saved(&file);
+        assert_eq!((all.len(), all[0].stage), (1, Stage::Paused));
+        std::fs::write(&file, b"[{\"id\":1,").unwrap();
+        assert!(saved(&file).is_empty());
+        assert_eq!(std::fs::read(dir.join("downloads.json.unreadable")).unwrap(), b"[{\"id\":1,");
+        assert!(!file.exists());
+        crate::outside::broken::all("downloads.json", 4000, &[serde_json::to_string(&[Item::default()]).unwrap().as_bytes()], |b| {
+            if let Ok(all) = serde_json::from_slice::<Vec<serde_json::Value>>(b) {
+                all.into_iter().for_each(|v| drop(serde_json::from_value::<Item>(v)));
+            }
+        });
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    /// A TIDAL song an earlier build still had waiting is not fetched when Rillune opens, nor
+    /// when it is tried again: it says why, and no file or folder is made for it.
+    #[test]
+    fn a_tidal_song_left_waiting_by_an_earlier_build_is_refused() {
+        let Some(b) = bench("tidal") else { return };
+        let theirs = Track { id: "tidal:1".into(), source_id: "1".into(), title: "Theirs".into(), source: "TIDAL".into(), location: "https://tidal.com/browse/track/1".into(), ..Track::default() };
+        let item = Item { id: 1, track: theirs.clone(), options: b.options(), ..Item::default() };
+        std::fs::write(b.dir.join("downloads.json"), serde_json::to_vec(&[item]).unwrap()).unwrap();
+        let t = b.open();
+        for _ in 0..2 {
+            let l = until(&t, |l| l[0].stage == Stage::Failed);
+            assert_eq!(l[0].error, crate::source::tidal::NOT_KEPT);
+            t.again(None);
+        }
+        until(&t, |l| l[0].stage == Stage::Failed);
+        assert_eq!(t.add(&[theirs], &b.options()), (0, Some(crate::source::tidal::NOT_KEPT)));
+        assert!(!b.place.folder.exists() && !b.place.cache.exists());
+        let _ = std::fs::remove_dir_all(&b.dir);
     }
 
     #[test]

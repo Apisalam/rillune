@@ -91,7 +91,7 @@ impl PlayerApp {
                     self.library.covers = covers;
                     self.request_group_art();
                 }
-                Err(error) => eprintln!("Rillune library list: {error}"),
+                Err(error) => rillune_core::secret::log(format_args!("Rillune library list: {error}")),
             }
             changed = true;
         }
@@ -214,7 +214,7 @@ impl PlayerApp {
         if self.writable
             && let Err(error) = self.store.save_state(super::desktop::KEY, &self.desktop)
         {
-            eprintln!("Rillune persistence: {error}");
+            rillune_core::secret::log(format_args!("Rillune persistence: {error}"));
         }
     }
     pub(super) fn toggle_sidebar(&mut self, cx: &mut Context<Self>) {

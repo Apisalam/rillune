@@ -179,6 +179,9 @@ pub fn as_text(name: &str, tracks: &[Track]) -> String {
 /// What other players read. `kind` is the file's extension.
 pub fn as_file(kind: &str, name: &str, tracks: &[Track]) -> String {
     let one = |s: &str| s.replace(['\r', '\n'], " ");
+    // Another player needs to know where a file lies, and gets that in an M3U. In a table that
+    // is shown to others it only says what the listener is called on this computer.
+    let place = |t: &'_ Track| if t.is_local() { String::new() } else { t.location.clone() };
     match kind {
         "csv" => {
             let cell = |s: &str| {
@@ -188,14 +191,14 @@ pub fn as_file(kind: &str, name: &str, tracks: &[Track]) -> String {
             };
             let mut out = "Title,Artist,Album,Seconds,Source,Location\n".to_owned();
             for t in tracks {
-                let _ = writeln!(out, "{},{},{},{},{},{}", cell(&t.title), cell(&t.artist), cell(&t.album), t.duration.round() as u64, cell(&t.source), cell(&t.location));
+                let _ = writeln!(out, "{},{},{},{},{},{}", cell(&t.title), cell(&t.artist), cell(&t.album), t.duration.round() as u64, cell(&t.source), cell(&place(t)));
             }
             out
         }
         "json" => {
             let songs: Vec<serde_json::Value> = tracks
                 .iter()
-                .map(|t| serde_json::json!({"title": t.title, "artist": t.artist, "album": t.album, "duration": t.duration, "source": t.source, "location": t.location}))
+                .map(|t| serde_json::json!({"title": t.title, "artist": t.artist, "album": t.album, "duration": t.duration, "source": t.source, "location": place(t)}))
                 .collect();
             serde_json::to_string_pretty(&serde_json::json!({"name": name, "tracks": songs})).unwrap_or_default()
         }
@@ -315,6 +318,8 @@ mod tests {
         let m3u = as_file("m3u8", "Night", &songs());
         assert!(m3u.starts_with("#EXTM3U\n#PLAYLIST:Night\n#EXTINF:61,=cmd - A \"b\"\nhttps://"));
         let json: serde_json::Value = serde_json::from_str(&as_file("json", "Night", &songs())).unwrap();
+        assert!(!csv.contains("music\\a.flac") && !json.to_string().contains("a.flac"), "where a file lies stays here");
+        assert!(m3u.contains("C:\\music\\a.flac"), "another player here has to find it");
         assert_eq!((json["name"].as_str(), json["tracks"].as_array().map(Vec::len)), (Some("Night"), Some(2)));
     }
 

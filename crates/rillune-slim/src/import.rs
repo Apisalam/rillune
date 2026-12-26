@@ -38,7 +38,7 @@ pub(crate) fn step(app: &mut App) {
     if paths.is_empty() {
         return;
     }
-    let (database, covers) = (app.data.join("library.sqlite"), app.data.join("covers"));
+    let (database, covers) = (app.library(), app.data.join("covers"));
     app.prefs.away(move || {
         let found = rillune_core::library::scan(rillune_core::library::Scan { paths, database, covers }, &Ticket::detached()).map_or(0, |(_, new, _)| new);
         Box::new(move |ui, app| {
@@ -177,7 +177,7 @@ fn scan(app: &mut App, folder: bool) {
         return;
     }
     let (tx, rx) = std::sync::mpsc::channel();
-    let (database, covers) = (app.data.join("library.sqlite"), app.data.join("covers"));
+    let (database, covers) = (app.library(), app.data.join("covers"));
     app.imports = Some(rx);
     // The dialog and the scan both run off the window's thread.
     app.prefs.away(move || {

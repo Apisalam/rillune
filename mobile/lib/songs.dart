@@ -4,6 +4,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'dj_mix.dart';
 import 'pages.dart';
 import 'parts.dart';
 import 'saving.dart';
@@ -18,8 +19,11 @@ final current = () {
 
 /// A song in a list: press to play, hold for several, swipe to queue it.
 class SongRow extends StatelessWidget {
-  const SongRow(this.track, {super.key, required this.onTap, this.number, this.end, this.note, this.ticked, this.onHold, this.list, this.covers = true, this.swipe = true, this.size = 52});
+  const SongRow(this.track, {super.key, required this.onTap, this.number, this.end, this.note, this.ticked, this.onHold, this.list, this.covers = true, this.swipe = true, this.size = 52, this.facts = ''});
   final Track track;
+
+  /// What is said after the artist.
+  final String facts;
   final VoidCallback onTap;
   final VoidCallback? onHold;
   final int? number;
@@ -71,7 +75,7 @@ class SongRow extends StatelessWidget {
                 Row(spacing: 5, children: [
                   if (track.local) Glyph('downloaded', size: 13, color: t.lit),
                   if (track.liked && note == null) Glyph('liked', size: 12, color: t.lit),
-                  Flexible(child: Text(note ?? (track.artist.isEmpty ? 'Unknown artist' : track.artist), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
+                  Flexible(child: Text([note ?? (track.artist.isEmpty ? 'Unknown artist' : track.artist), if (facts.isNotEmpty) facts].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
                 ]),
               ]),
             ),
@@ -176,7 +180,7 @@ Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? 
                   Text([s.artist, if (s.album.isNotEmpty) s.album, if (s.album.isEmpty && s.seconds > 0) clock(s.seconds)].where((x) => x.isNotEmpty).join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(fontSize: 13.5)),
                 ]),
               ),
-              Tap('close', 'Close', () => Navigator.pop(c), size: 18, box: 40, color: t.muted, fill: t.tile),
+              Tap('close', 'Close', () => Navigator.pop(c), size: 18, box: 44, color: t.muted, fill: t.tile),
             ]),
           ),
           // What is pressed most, one press away.
@@ -186,7 +190,8 @@ Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? 
               _Quick('next', 'Play next', () => queueNext([s])),
               _Quick('queue', 'Queue', () => queueLast([s])),
               _Quick(s.liked ? 'liked' : 'like', s.liked ? 'Liked' : 'Like', () => App.it.like(s), on: s.liked),
-              if (!s.local) _Quick('download', 'Download', () => saveSheet(at, s)),
+              // TIDAL's songs are played, and not saved: only previews come for now.
+              if (s.savable) _Quick('download', 'Download', () => saveSheet(at, s)),
             ]),
           ),
           Divider(height: 1, thickness: 1, indent: 18, endIndent: 18, color: t.edge),
@@ -195,8 +200,9 @@ Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? 
           if (!s.local && App.it.settings['offline'] != true) Act('radio', 'Start radio', () => startRadio(s)),
           if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(s.artistPage.isNotEmpty ? Place.remote(s.artistPage, s.artist.split(', ').first, round: true) : Place.artist(s.artist.split(', ').first))),
           // The whole song plays in TIDAL's own app, with the listener's plan.
-          if (s.source == 'TIDAL' && '${s['location'] ?? ''}'.startsWith('https://tidal.com/')) Act('tidal', 'Open in TIDAL', () => App.it.here('open', '${s['location']}')),
+          if (s.source == 'TIDAL' && '${s['location'] ?? ''}'.startsWith('https://tidal.com/')) Act('tidal', 'Open in TIDAL', () => App.it.browse('${s['location']}')),
           if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(s.albumPage.isNotEmpty ? Place.remote(s.albumPage, s.album) : Place.album(s.album, s.artist))),
+          if (playing && App.it.settings['automix'] == true && current.value.$1 == s.id) Act('spark', 'The mix', () => openMix(at)),
           Act('info', 'Song details', () => details(at, s), note: s.quality),
           Act('share', 'Share', () => shareSong(s)),
           if (list != null) ...[
@@ -303,16 +309,17 @@ class Shelf extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
-    final scale = MediaQuery.textScalerOf(context).scale(100) / 100;
+    final scale = MediaQuery.textScalerOf(context).scale(14) / 14;
     return Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
       Padding(
         padding: const EdgeInsets.fromLTRB(16, 0, 6, 4),
         child: ConstrainedBox(
-          constraints: const BoxConstraints(minHeight: 44),
+          constraints: const BoxConstraints(minHeight: finger),
           child: Row(children: [
             Expanded(child: Semantics(header: true, child: Text(title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2))),
+            if (note.isNotEmpty || onMore != null) const SizedBox(width: 10),
             if (onMore != null)
-              Press(onTap: onMore, label: 'Show all of $title', child: Padding(padding: const EdgeInsets.all(12), child: Text('Show all', style: t.t2.copyWith(fontWeight: FontWeight.w600))))
+              Press(onTap: onMore, label: 'Show all of $title', child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15), child: Text('Show all', style: t.t2.copyWith(fontWeight: FontWeight.w600))))
             else if (note.isNotEmpty)
               Padding(padding: const EdgeInsets.only(right: 10), child: Text(note, style: t.t2)),
           ]),
@@ -415,6 +422,23 @@ class TidalMark extends StatelessWidget {
   Widget build(BuildContext context) => Semantics(label: 'TIDAL', child: Glyph('tidal', size: size, color: tidalInk(context.tone)));
 }
 
+/// Said over everything that is the listener's TIDAL: a TIDAL service,
+/// not a local copy. Its mark stands beside the words.
+class TidalAbout extends StatelessWidget {
+  const TidalAbout({super.key});
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(20, 6, 20, 6),
+      child: Row(crossAxisAlignment: CrossAxisAlignment.start, spacing: 9, children: [
+        const Padding(padding: EdgeInsets.only(top: 2), child: TidalMark(size: 14)),
+        Expanded(child: Text('${App.it.phone['tidal_about'] ?? ''}', style: t.t2.copyWith(fontSize: 12))),
+      ]),
+    );
+  }
+}
+
 /// TIDAL's mark is white on dark and black on light, never in another colour.
 Color tidalInk(Tone t) => t.light ? const Color(0xFF000000) : const Color(0xFFFFFFFF);
 
@@ -449,21 +473,24 @@ class AllCards extends StatelessWidget {
   final String title;
   final List<Map> cards;
   @override
-  Widget build(BuildContext context) => Sheet(slivers: [
-        one(Head(title)),
-        SliverLayoutBuilder(builder: (context, box) {
-          final n = (box.crossAxisExtent / 190).round().clamp(2, 6);
-          final w = (box.crossAxisExtent - 32 - 14 * (n - 1)) / n;
-          return SliverPadding(
-            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-            sliver: SliverGrid.builder(
-              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 14, mainAxisSpacing: 16, mainAxisExtent: w + 52 * MediaQuery.textScalerOf(context).scale(100) / 100),
-              itemCount: cards.length,
-              itemBuilder: (_, i) => serviceCard(context, cards[i], songsOf(cards), width: w),
-            ),
-          );
-        }),
-      ]);
+  Widget build(BuildContext context) {
+    final songs = songsOf(cards);
+    return Sheet(slivers: [
+      one(Head(title)),
+      SliverLayoutBuilder(builder: (context, box) {
+        final n = (box.crossAxisExtent / 190).round().clamp(2, 6);
+        final w = (box.crossAxisExtent - 32 - 14 * (n - 1)) / n;
+        return SliverPadding(
+          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+          sliver: SliverGrid.builder(
+            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 14, mainAxisSpacing: 16, mainAxisExtent: w + 52 * MediaQuery.textScalerOf(context).scale(14) / 14),
+            itemCount: cards.length,
+            itemBuilder: (_, i) => serviceCard(context, cards[i], songs, width: w),
+          ),
+        );
+      }),
+    ]);
+  }
 }
 
 /// Something is asked for, and again when it failed.

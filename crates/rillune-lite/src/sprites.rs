@@ -643,10 +643,10 @@ fn unzip(bytes: &[u8]) -> anyhow::Result<HashMap<String, Vec<u8>>> {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn bmp(w: i32, h: i32, c: [u8; 3]) -> Vec<u8> {
+    pub(crate) fn bmp(w: i32, h: i32, c: [u8; 3]) -> Vec<u8> {
         let row = ((w * 3 + 3) / 4 * 4) as usize;
         let mut b = Vec::from(*b"BM");
         b.extend((54 + row as u32 * h as u32).to_le_bytes());
@@ -664,7 +664,7 @@ mod tests {
         }
         b
     }
-    fn zip(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
+    pub(crate) fn zip(files: &[(&str, Vec<u8>)]) -> Vec<u8> {
         let (mut out, mut list) = (Vec::new(), Vec::new());
         for (name, data) in files {
             let packed = miniz_oxide::deflate::compress_to_vec(data, 6);

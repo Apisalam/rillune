@@ -2,17 +2,29 @@
 // right, under the name it will have.
 
 import { ListView } from "std-widgets.slint";
-import { Theme } from "theme.slint";
+import { Theme, Reach, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Importing, Nav, Prefs } from "state.slint";
-import { Empty, Button, Field, IconButton, Sheet, Scrim } from "widgets.slint";
+import { Empty, GhostRows, Button, Field, IconButton, Sheet, Scrim } from "widgets.slint";
 
 export component ImportLayer inherits Rectangle {
+    in property <bool> leaving;
     property <bool> narrow: self.width < 900px;
     property <length> room: min(1000px, root.width - 64px) - (root.narrow ? 76px : 300px) - 64px;
-    Scrim { }
-    TouchArea { clicked => { Importing.shown = false; } }
-    Sheet {
+    // What scrolls is all inside the card, so nothing is painted under it that it hides.
+    Scrim {
+        leaving: root.leaving;
+        property <length> from: ceil((card.y + card.solid-from) / 1px) * 1px;
+        property <length> to: floor((card.y + card.solid-to) / 1px) * 1px;
+        hole-x: ceil(card.x / 1px) * 1px + 2px;
+        hole-y: self.from;
+        hole-width: card.still ? floor((card.x + card.width) / 1px) * 1px - 2px - self.hole-x : 0px;
+        hole-height: max(0px, self.to - self.from);
+    }
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Importing.shown = false; } }
+    card := Sheet {
+        leaving: root.leaving;
         width: min(1000px, root.width - 64px);
         height: min(640px, root.height - 112px);
         radius: 28px * Theme.corner;
@@ -28,7 +40,7 @@ export component ImportLayer inherits Rectangle {
                     padding-top: 28px;
                     spacing: 6px;
                     alignment: start;
-                    if !root.narrow: Text { height: 44px; text: "  Import"; font-size: 24px; font-weight: 700; color: Theme.foreground; vertical-alignment: top; }
+                    if !root.narrow: HorizontalLayout { height: 44px; padding-left: 14px; Text { text: "Import"; font-size: 24px; font-weight: 700; color: Theme.foreground; vertical-alignment: top; } }
                     for w[i] in [
                         { icon: Icons.link, name: "Paste a link", note: "Spotify, YouTube, SoundCloud, Apple Music, Deezer" },
                         { icon: Icons.headphones, name: "From an account", note: "Your music server" },
@@ -38,8 +50,11 @@ export component ImportLayer inherits Rectangle {
                         property <bool> on: Importing.way == i;
                         height: max(56px, inside.preferred-height);
                         border-radius: 14px * Theme.corner;
-                        background: on ? Theme.accent-container : ta.has-hover ? Theme.hover : transparent;
+                        background: on ? Theme.accent-container : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+                        animate background { duration: Theme.t-hover; }
                         accessible-role: tab;
+                        accessible-description: w.note;
+                        accessible-action-default => { Importing.turn(i); }
                         accessible-label: w.name;
                         accessible-checked: on;
                         ta := TouchArea {
@@ -58,6 +73,7 @@ export component ImportLayer inherits Rectangle {
                                 Text { text: w.note; font-size: 12.5px; color: on ? Theme.on-accent-container : Theme.muted; wrap: word-wrap; min-width: 0px; }
                             }
                         }
+                        Reach { radius: parent.border-radius; away: 0px; used => { Importing.turn(i); } }
                     }
                 }
             }
@@ -72,7 +88,7 @@ export component ImportLayer inherits Rectangle {
                 if !Importing.found && Importing.way == 0: HorizontalLayout {
                     spacing: 10px;
                     link := Field { width: root.room - 120px; height: 44px; placeholder: "Paste a playlist link"; text <=> Importing.link; }
-                    look := Button { width: 110px; height: 44px; primary: true; enabled: !Importing.busy; text: Importing.busy ? "Looking" : "Look"; clicked => { Importing.look(Importing.link); } }
+                    look := Button { width: 124px; height: 44px; primary: true; enabled: !Importing.busy; text: Importing.busy ? "Looking" : "Find songs"; clicked => { Importing.look(Importing.link); } }
                 }
                 if !Importing.found && !Importing.busy && Importing.note == "" && Importing.way != 1: VerticalLayout {
                     padding-top: 84px;
@@ -105,7 +121,10 @@ export component ImportLayer inherits Rectangle {
                     for l[i] in Importing.lists: Rectangle {
                         height: 56px;
                         border-radius: 10px * Theme.corner;
-                        background: lt.has-hover ? Theme.hover : transparent;
+                        background: lt.pressed ? Theme.pressed : lt.has-hover ? Theme.hover : transparent;
+                        accessible-role: button;
+                        accessible-label: l.label + ", " + l.value;
+                        accessible-action-default => { Importing.take(i); }
                         lt := TouchArea {
                             mouse-cursor: pointer;
                             clicked => { Importing.take(i); }
@@ -123,6 +142,7 @@ export component ImportLayer inherits Rectangle {
                             }
                             Image { y: (parent.height - self.height) / 2; source: Icons.forward; width: 16px; height: 16px; colorize: Theme.muted; }
                         }
+                        Reach { radius: parent.border-radius; away: -1px; used => { Importing.take(i); } }
                     }
                 }
                 if !Importing.found && Importing.way == 2: HorizontalLayout {
@@ -138,7 +158,7 @@ export component ImportLayer inherits Rectangle {
                 if Importing.found: Field { width: root.room; height: 44px; placeholder: "Name"; text <=> Importing.name; }
                 if Importing.found: Text { text: Importing.found-note; font-size: 13px; color: Theme.muted; }
                 if Importing.found: Rectangle {
-                    height: min(640px, root.height - 112px) - 306px;
+                    height: min(640px, root.height - 112px) - (Importing.count > 200 ? 274px : 242px);
                     border-radius: 14px * Theme.corner;
                     background: Theme.lowest;
                     clip: true;
@@ -171,8 +191,11 @@ export component ImportLayer inherits Rectangle {
                     Button { primary: true; text: "Import " + Importing.count + (Importing.count == 1 ? " song" : " songs"); clicked => { Importing.save(); } }
                 }
                 if Importing.busy || (Importing.note != "" && !(Importing.way == 1 && Importing.lists.length == 0)): Text { text: Importing.busy ? "Reading the songs." : Importing.note; font-size: 13px; color: Theme.muted; wrap: word-wrap; }
+                // Songs on their way, in the shape they will have.
+                if Importing.busy && !Importing.found: Rectangle { height: 5 * 56px; clip: true; GhostRows { x: -62px; width: parent.width + 62px; rows: 5; } }
             }
         }
         IconButton { x: parent.width - self.width - 20px; y: 18px; icon: Icons.close; size: 36px; glyph: 18px; tint: Theme.muted; label: "Close"; clicked => { Importing.shown = false; } }
     }
+    KeysRound { round => { first.focus(); } }
 }

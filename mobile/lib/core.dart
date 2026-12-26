@@ -9,6 +9,7 @@ import 'dart:io';
 import 'dart:isolate';
 
 import 'package:ffi/ffi.dart';
+import 'package:flutter/foundation.dart';
 
 typedef _TextC = Pointer<Utf8> Function(Pointer<Utf8>);
 typedef _WaitC = Pointer<Utf8> Function(Uint64);
@@ -110,11 +111,13 @@ class _Lane {
   }
 
   Future<dynamic> ask(String kind, String text) {
+    final to = _to;
+    // Nothing is left waiting for an answer that cannot come: a lane counted busy for good
+    // would never be chosen again.
+    if (to == null) return Future.error(CoreError('Rillune has not started.'));
     final id = _next++;
     final answer = Completer<dynamic>();
     _waiting[id] = answer;
-    final to = _to;
-    if (to == null) return Future.error(CoreError('Rillune has not started.'));
     to.send((id, kind, text));
     return answer.future;
   }
@@ -131,7 +134,7 @@ class Core {
   final _states = StreamController<Map<String, dynamic>>.broadcast();
   Stream<Map<String, dynamic>> get states => _states.stream;
 
-  static const _network = {'search', 'find', 'around', 'home', 'mixes', 'taste', 'page', 'radio', 'lyrics', 'translate', 'import', 'server', 'scan', 'stats', 'update', 'update_get', 'cover', 'storage', 'clear', 'outline', 'playlist_ideas', 'come_back', 'front', 'songs_of', 'groups', 'computers', 'steer_open', 'steer_code', 'tidal_finish'};
+  static const _network = {'search', 'find', 'around', 'home', 'mixes', 'taste', 'page', 'radio', 'lyrics', 'translate', 'import', 'server', 'scan', 'stats', 'recap', 'recap_periods', 'recap_keep', 'words_card', 'dj_mix_rows', 'update', 'update_get', 'cover', 'storage', 'clear', 'outline', 'playlist_ideas', 'come_back', 'front', 'songs_of', 'groups', 'computers', 'steer_open', 'steer_code', 'tidal_finish'};
 
   Future<void> start(String dir) async {
     await Future.wait([_quick.open(), for (final lane in _slow) lane.open()]);
@@ -141,6 +144,11 @@ class Core {
     await Isolate.spawn(_watch, from.sendPort);
   }
 
+  /// Answers in the core's place, in a test of the pages.
+  @visibleForTesting
+  Future<dynamic> Function(String what, Map<String, dynamic> more)? instead;
+
   Future<dynamic> call(String what, [Map<String, dynamic> more = const {}]) =>
+      instead?.call(what, more) ??
       (_network.contains(what) ? _slow.reduce((a, b) => b.busy < a.busy ? b : a) : _quick).ask('call', jsonEncode({'do': what, ...more}));
 }

@@ -7,9 +7,7 @@ here=$(cd "$(dirname "$0")/.." && pwd)
 cd "$here" || exit 1
 export CARGO_TARGET_DIR=${CARGO_TARGET_DIR:-$HOME/.cache/rillune-target}
 export PATH=$HOME/.cargo/bin:$PATH
-export XDG_RUNTIME_DIR=${XDG_RUNTIME_DIR:-/run/user/$(id -u)}
-export WAYLAND_DISPLAY=${WAYLAND_DISPLAY:-wayland-0}
-export WINIT_UNIX_BACKEND=wayland
+. tools/linux-screen.sh
 build=${BUILD:-release}
 binary="$CARGO_TARGET_DIR/$build/rillune"
 [ -x "$binary" ] || { echo "missing $binary; build it first"; exit 1; }
@@ -97,7 +95,7 @@ run() {
   label=$1
   shift
   env RILLUNE_OFFLINE=1 RILLUNE_DATA_DIR="$dir" RILLUNE_STATE="$dir/$label.json" "$@" \
-    timeout 30 "$binary" >"$dir/$label.log" 2>&1
+    timeout 30 "$binary" --full >"$dir/$label.log" 2>&1
   printf '%-14s exit=%s log=%s\n' "$label" "$?" "$(wc -c <"$dir/$label.log")"
 }
 run home RILLUNE_WINDOW=1440x900

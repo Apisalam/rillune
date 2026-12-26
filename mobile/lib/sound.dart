@@ -2,6 +2,7 @@ import 'dart:async';
 import 'dart:io';
 import 'dart:math' as math;
 
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -93,6 +94,7 @@ class _SoundState extends State<_Sound> {
     final own = (App.it.settings['presets'] as List? ?? const []).any((m) => (m as Map)['name'] == p['name']);
     return Press(
       on: on,
+      pick: true,
       label: '${p['name']}',
       onTap: () {
         HapticFeedback.selectionClick();
@@ -102,7 +104,11 @@ class _SoundState extends State<_Sound> {
       onHold: !own
           ? null
           : () => sheet<void>(context, title: '${p['name']}', (c) => acts([
-                Act('trash', 'Delete this preset', () => put({'presets': [for (final m in (App.it.settings['presets'] as List)) if ((m as Map)['name'] != p['name']) m]}), danger: true),
+                Act('trash', 'Delete this preset', () async {
+                  final had = App.it.settings['presets'] as List;
+                  await put({'presets': [for (final m in had) if ((m as Map)['name'] != p['name']) m]});
+                  App.it.say('${p['name']} is deleted', 'Undo', () => put({'presets': had}));
+                }, danger: true),
               ])),
       child: AnimatedContainer(
         duration: t.quick,
@@ -118,11 +124,15 @@ class _SoundState extends State<_Sound> {
   }
 
   String percent(double v) => v < .005 ? 'Off' : '${(v * 100).round()}%';
-  Widget _knob(Tone t, String label, String key, double low, double high, String Function(double) say, [double? middle]) => Row(children: [
-        SizedBox(width: 88, child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontWeight: FontWeight.w500))),
-        Expanded(child: Line(of(key), low: low, high: high, middle: middle, label: label, say: say, onChanged: (v) => live({key: v}), onEnd: (v) => put({key: v}))),
-        SizedBox(width: 62, child: Text(say(of(key)), textAlign: TextAlign.right, maxLines: 1, style: t.t2.merge(t.digits))),
-      ]);
+  Widget _knob(Tone t, String label, String key, double low, double high, String Function(double) say, [double? middle]) {
+    // The slider says its name and where it stands: the words beside it are for the eye.
+    final name = ExcludeSemantics(child: Text(label, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(fontWeight: FontWeight.w500)));
+    final now = ExcludeSemantics(child: Text(say(of(key)), textAlign: TextAlign.right, maxLines: 1, style: t.t2.merge(t.digits)));
+    final line = Line(of(key), low: low, high: high, middle: middle, label: label, say: say, onChanged: (v) => live({key: v}), onEnd: (v) => put({key: v}));
+    return roomy(context)
+        ? Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [const SizedBox(height: 8), Row(children: [Expanded(child: name), now]), line])
+        : Row(children: [SizedBox(width: 88, child: name), Expanded(child: line), SizedBox(width: 62, child: now)]);
+  }
 
   @override
   Widget build(BuildContext context) {
@@ -134,7 +144,7 @@ class _SoundState extends State<_Sound> {
         Padding(
           padding: const EdgeInsets.fromLTRB(22, 0, 14, 0),
           child: Row(children: [
-            Expanded(child: Text('Sound Lab', style: t.h2.copyWith(fontSize: 22))),
+            Expanded(child: Semantics(header: true, child: Text('Sound Lab', style: t.h2.copyWith(fontSize: 22)))),
             SizedBox(width: 164, child: Segments(const ['Without', 'With'], without != null ? 'Without' : 'With', (v) => compare(v == 'With'), height: 32)),
           ]),
         ),
@@ -242,8 +252,9 @@ class _CurveState extends State<_Curve> {
       }
 
       return Semantics(
+        container: true,
+        explicitChildNodes: true,
         label: 'Equaliser',
-        value: [for (final (i, g) in widget.gains.indexed) if (g != 0) '${widget.names[i]} hertz ${g.toStringAsFixed(0)} decibels'].join(', '),
         child: Grab(
           down: (o) {
             HapticFeedback.selectionClick();
@@ -256,7 +267,7 @@ class _CurveState extends State<_Curve> {
             setState(() => held = null);
           },
           twice: () => widget.put(List.filled(10, 0.0)),
-          child: CustomPaint(size: box.biggest, painter: _CurvePainter(widget.gains, widget.names, held, t.accent, t.panel, t.faint, t.text.withValues(alpha: .13), pad, foot)),
+          child: CustomPaint(size: box.biggest, painter: _CurvePainter(widget.gains, widget.names, held, t.accent, t.panel, t.faint, t.text.withValues(alpha: .13), pad, foot, (i, to) => widget.put([for (final (k, x) in widget.gains.indexed) k == i ? to : x]))),
         ),
       );
     });
@@ -264,12 +275,38 @@ class _CurveState extends State<_Curve> {
 }
 
 class _CurvePainter extends CustomPainter {
-  _CurvePainter(this.gains, this.names, this.held, this.accent, this.ground, this.word, this.line, this.pad, this.foot);
+  _CurvePainter(this.gains, this.names, this.held, this.accent, this.ground, this.word, this.line, this.pad, this.foot, this.set);
   final List<double> gains;
   final List<String> names;
   final int? held;
   final Color accent, ground, word, line;
   final double pad, foot;
+  final void Function(int, double) set;
+
+  /// For whoever does not see the curve, every band is a slider of its own.
+  @override
+  SemanticsBuilderCallback get semanticsBuilder => (size) {
+        final each = (size.width - 2 * pad) / 9;
+        String say(double g) => '${g.toStringAsFixed(g % 1 == 0 ? 0 : 1)} decibels';
+        return [
+          for (final (i, g) in gains.indexed)
+            CustomPainterSemantics(
+              rect: Rect.fromLTWH(pad + each * (i - .5), 0, each, size.height),
+              properties: SemanticsProperties(
+                slider: true,
+                label: '${names[i].replaceFirst('k', ' kilo')}${names[i].endsWith('k') ? 'hertz' : ' hertz'}',
+                value: say(g),
+                increasedValue: say(math.min(12, g + 1)),
+                decreasedValue: say(math.max(-12, g - 1)),
+                onIncrease: () => set(i, math.min(12, g + 1)),
+                onDecrease: () => set(i, math.max(-12, g - 1)),
+                textDirection: TextDirection.ltr,
+              ),
+            ),
+        ];
+      };
+  @override
+  bool shouldRebuildSemantics(_CurvePainter old) => old.gains != gains;
   @override
   void paint(Canvas canvas, Size size) {
     final h = size.height - foot - 16, w = size.width - 2 * pad;
@@ -329,15 +366,18 @@ class _DialState extends State<_Dial> {
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
-    void step(double by) => widget.put((widget.speed + by).clamp(.5, 2));
-    return Semantics(
-      slider: true,
-      label: 'Speed',
-      value: '${widget.speed.toStringAsFixed(2)} times',
-      onIncrease: () => step(.05),
-      onDecrease: () => step(-.05),
-      child: LayoutBuilder(
-        builder: (_, box) => Grab(
+    double by(double by) => (widget.speed + by).clamp(.5, 2).toDouble();
+    return LayoutBuilder(
+      builder: (_, box) => Semantics(
+        slider: true,
+        label: widget.linked ? 'Speed, with pitch' : 'Speed',
+        value: '${widget.speed.toStringAsFixed(2)} times',
+        increasedValue: '${by(.05).toStringAsFixed(2)} times',
+        decreasedValue: '${by(-.05).toStringAsFixed(2)} times',
+        onIncrease: () => widget.put(by(.05)),
+        onDecrease: () => widget.put(by(-.05)),
+        excludeSemantics: true,
+        child: Grab(
           down: (_) {
             HapticFeedback.selectionClick();
             from = angle(widget.speed);
@@ -346,7 +386,7 @@ class _DialState extends State<_Dial> {
           },
           move: (at, by) {
             // Round the middle, as a dial is turned; and sideways, as a thumb moves.
-            final c = Offset(box.maxWidth / 2, 82), o = at - c;
+            final c = Offset(box.maxWidth / 2, (box.maxHeight - 25) / 2), o = at - c;
             final r = math.max(o.distance, 30);
             turned = turned! + (o.dx * by.dy - o.dy * by.dx) / (r * r) * 180 / math.pi;
             var v = of((from! + turned!).clamp(-135, 135));
@@ -358,9 +398,11 @@ class _DialState extends State<_Dial> {
           end: (_) => widget.put(value),
           twice: () => widget.put(1),
           child: Container(
+            padding: const EdgeInsets.all(12),
             decoration: BoxDecoration(color: t.tile, borderRadius: t.r(28)),
-            child: Column(mainAxisAlignment: MainAxisAlignment.center, spacing: 4, children: [
-              SizedBox(
+            // Its name stands as high as the one of the Space beside it.
+            child: Column(spacing: 8, children: [
+              Expanded(child: Center(child: SizedBox(
                 width: 146,
                 height: 146,
                 child: CustomPaint(
@@ -370,7 +412,7 @@ class _DialState extends State<_Dial> {
                     Text(widget.linked ? (widget.semitones.abs() < .05 ? 'Normal' : '${widget.semitones > 0 ? '+' : ''}${widget.semitones.toStringAsFixed(1)} st') : 'Pitch kept', textScaler: TextScaler.noScaling, style: t.t2),
                   ]),
                 ),
-              ),
+              ))),
               Text(widget.linked ? 'Speed with pitch' : 'Speed', textScaler: TextScaler.noScaling, style: t.t1.copyWith(fontSize: 13.5)),
             ]),
           ),
@@ -415,10 +457,8 @@ class _Pad extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final t = context.tone;
-    return Semantics(
-      label: 'Space',
-      value: 'Echo ${(x * 100).round()}%, reverb ${(y * 100).round()}%',
-      child: Container(
+    double by(double v, double by) => (v + by).clamp(0, 1).toDouble();
+    return Container(
         padding: const EdgeInsets.all(12),
         decoration: BoxDecoration(color: t.tile, borderRadius: t.r(28)),
         child: Column(spacing: 8, children: [
@@ -436,7 +476,19 @@ class _Pad extends StatelessWidget {
                 f(a, b);
               }
 
-              return Grab(
+              // Two values under one finger: by name for whoever cannot pull the moon.
+              return Semantics(
+                container: true,
+                label: 'Space',
+                value: 'Echo ${(x * 100).round()}%, reverb ${(y * 100).round()}%',
+                excludeSemantics: true,
+                customSemanticsActions: {
+                  if (x < 1) const CustomSemanticsAction(label: 'More echo'): () => put(by(x, .1), y),
+                  if (x > 0) const CustomSemanticsAction(label: 'Less echo'): () => put(by(x, -.1), y),
+                  if (y < 1) const CustomSemanticsAction(label: 'More reverb'): () => put(x, by(y, .1)),
+                  if (y > 0) const CustomSemanticsAction(label: 'Less reverb'): () => put(x, by(y, -.1)),
+                },
+                child: Grab(
                 down: (o) => to(o, live),
                 move: (o, _) => to(o, live),
                 end: (o) => to(o, put),
@@ -451,12 +503,11 @@ class _Pad extends StatelessWidget {
                     Positioned(left: c.dx - 26, top: c.dy - 26, child: Moon(52, .12 + .86 * math.max(x, y), craters: false)),
                   ]),
                 ),
-              );
+              ));
             }),
           ),
-          Text('Space', textScaler: TextScaler.noScaling, style: t.t1.copyWith(fontSize: 13.5)),
+          ExcludeSemantics(child: Text('Space', textScaler: TextScaler.noScaling, style: t.t1.copyWith(fontSize: 13.5))),
         ]),
-      ),
     );
   }
 }
@@ -487,7 +538,7 @@ class SleepScreen extends StatefulWidget {
 
 class _SleepState extends State<SleepScreen> {
   final p = App.it.playing;
-  Timer? ticker;
+  Beat? ticker;
   DateTime at = DateTime.now();
   double? pulled;
   double sum = 0;
@@ -497,22 +548,26 @@ class _SleepState extends State<SleepScreen> {
   void initState() {
     super.initState();
     p.addListener(told);
-    ticker = Timer.periodic(const Duration(seconds: 1), (_) => mounted ? setState(() {}) : null);
+    ticker = Beat(const Duration(seconds: 1), () => mounted && p.sleepLeft != null ? setState(() {}) : null);
   }
 
   @override
   void dispose() {
-    ticker?.cancel();
+    ticker?.end();
     p.removeListener(told);
     super.dispose();
   }
 
   int? lastLeft;
+  int seen = -1;
   void told() {
     if (p.sleepLeft != lastLeft) {
       lastLeft = p.sleepLeft;
       at = DateTime.now();
     }
+    // The rest it does by itself, second by second.
+    if (p.turned.value == seen) return;
+    seen = p.turned.value;
     if (mounted) setState(() {});
   }
 
@@ -532,7 +587,8 @@ class _SleepState extends State<SleepScreen> {
     final until = '${'${ends.hour}'.padLeft(2, '0')}:${'${ends.minute}'.padLeft(2, '0')}';
     final big = minutes != null ? '${minutes.round()} min' : left != null ? clock(left) : p.sleep.isEmpty ? 'Off' : p.sleep;
     final fade = (App.it.settings['sleep_fade'] as num? ?? 10).toDouble();
-    final side = math.min(media.size.width - 60, math.min(340.0, media.size.height * .4));
+    // On its side there is room beside the moon, and hardly any under it.
+    final lying = low(context) && media.size.width > 560;
     Widget button(String label, bool on, VoidCallback tap) => Expanded(
           child: Press(
             on: on,
@@ -560,7 +616,12 @@ class _SleepState extends State<SleepScreen> {
               SizedBox(width: 64, child: p.sleep.isEmpty ? null : Press(onTap: () => to('off'), child: Padding(padding: const EdgeInsets.symmetric(vertical: 12), child: Text('Off', textAlign: TextAlign.center, style: t.t1)))),
             ]),
             Expanded(
-              child: Center(
+              child: Flex(direction: lying ? Axis.horizontal : Axis.vertical, children: [
+            Expanded(
+              child: LayoutBuilder(builder: (_, box) {
+                // The moon takes what the words under it leave.
+                final side = math.min(math.min(340.0, box.maxWidth - 40), box.maxHeight - 98 - media.textScaler.scale(15) * 1.6).clamp(120.0, 340.0);
+                return Center(
                 child: SingleChildScrollView(
                   child: Column(mainAxisSize: MainAxisSize.min, children: [
                     Semantics(
@@ -602,12 +663,16 @@ class _SleepState extends State<SleepScreen> {
                     ),
                     const SizedBox(height: 10),
                     Text(big, textScaler: TextScaler.noScaling, style: t.big(big.length > 8 ? 34 : 62).merge(t.digits)),
-                    Text(left != null || minutes != null ? 'Music stops at $until' : p.sleep.isEmpty ? 'Pull round the moon, or choose' : '', style: t.body.copyWith(color: t.muted)),
+                    Text(left != null || minutes != null ? 'Music stops at $until' : p.sleep.isEmpty ? 'Pull round the moon, or choose' : '', textAlign: TextAlign.center, style: t.body.copyWith(color: t.muted)),
+                    const SizedBox(height: 12),
                   ]),
                 ),
-              ),
+              );
+              }),
             ),
-            Padding(
+            Flexible(
+              flex: lying ? 1 : 0,
+              child: SingleChildScrollView(
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 14),
               child: Column(spacing: 8, children: [
                 Row(spacing: 8, children: [for (final m in const [15, 30, 45, 60]) button('$m', whole == m * 60 && left != null && pulled == null, () => to('$m'))]),
@@ -617,6 +682,8 @@ class _SleepState extends State<SleepScreen> {
                   Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text('Fade out over', style: t.t1), Text('It sets like the moon', style: t.t2)])),
                   SizedBox(width: 188, child: Segments(const ['10 s', '1 min', '5 min'], fade >= 300 ? '5 min' : fade >= 60 ? '1 min' : '10 s', (v) => App.it.set('sleep_fade', v == '10 s' ? 10.0 : v == '1 min' ? 60.0 : 300.0))),
                 ]),
+              ]),
+            )),
               ]),
             ),
           ]),
@@ -701,18 +768,18 @@ class _PlayOnState extends State<_PlayOn> {
   List<Map> found = [];
   Map here = const {};
   bool looking = true;
-  Timer? again;
+  Beat? again;
 
   @override
   void initState() {
     super.initState();
     start();
-    again = Timer.periodic(const Duration(milliseconds: 700), (_) => read());
+    again = Beat(const Duration(milliseconds: 700), read);
   }
 
   @override
   void dispose() {
-    again?.cancel();
+    again?.end();
     // Listening for devices costs the battery, so it ends with the sheet.
     App.it.here('multicast', false);
     super.dispose();
@@ -739,7 +806,7 @@ class _PlayOnState extends State<_PlayOn> {
 
   @override
   Widget build(BuildContext context) => ListenableBuilder(
-        listenable: App.it.playing,
+        listenable: App.it.playing.turned,
         builder: (context, _) {
           final t = context.tone, p = App.it.playing, there = p.elsewhere;
           final name = there != null ? '${there['name']}' : '${here['name'] ?? 'This phone'}';
@@ -751,7 +818,7 @@ class _PlayOnState extends State<_PlayOn> {
           return SingleChildScrollView(
             padding: const EdgeInsets.only(bottom: 16),
             child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
-              Padding(padding: const EdgeInsets.fromLTRB(22, 0, 8, 6), child: Row(children: [Expanded(child: Text('Play on', style: t.h2.copyWith(fontSize: 22))), Tap('reset', 'Look again', () => read(true), size: 20, color: t.muted)])),
+              Padding(padding: const EdgeInsets.fromLTRB(22, 0, 8, 6), child: Row(children: [Expanded(child: Semantics(header: true, child: Text('Play on', style: t.h2.copyWith(fontSize: 22)))), Tap('reset', 'Look again', () => read(true), size: 20, color: t.muted)])),
               Container(
                 margin: const EdgeInsets.symmetric(horizontal: 12),
                 padding: const EdgeInsets.all(16),

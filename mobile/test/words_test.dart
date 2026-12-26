@@ -6,6 +6,7 @@ import 'package:rillune/lyrics.dart';
 import 'package:rillune/parts.dart';
 import 'package:rillune/player.dart';
 import 'package:rillune/settings.dart';
+import 'package:rillune/songs.dart';
 import 'package:rillune/sound.dart';
 import 'package:rillune/tone.dart';
 
@@ -99,6 +100,56 @@ void main() {
     expect(find.text('A song'), findsNothing);
     await tester.pumpWidget(const SizedBox());
     await tester.pump(const Duration(seconds: 60));
+  });
+
+  testWidgets('what is pressed is 48 high at least, however small it is drawn', (tester) async {
+    await tester.pumpWidget(app(Material(child: Center(child: Column(mainAxisSize: MainAxisSize.min, children: [Choice('Small', height: 30, onTap: () {}), Flip(true, () {}, label: 'On'), const SizedBox(width: 300, child: Segments(['One', 'Two'], 'One', print, height: 28))])))));
+    expect(tester.getSize(find.byType(Choice)).height, greaterThanOrEqualTo(48));
+    expect(tester.getSize(find.byType(Flip)).height, greaterThanOrEqualTo(48));
+    expect(tester.getSize(find.byType(Segments)).height, greaterThanOrEqualTo(48));
+  });
+
+  const preview = <String, dynamic>{'id': 'tidal:1', 'title': 'A preview', 'artist': 'Somebody', 'source': 'TIDAL', 'codec': 'AAC', 'bitrate': 96, 'quality': 'PREVIEW', 'location': 'https://tidal.com/browse/track/1'};
+
+  testWidgets('a TIDAL preview says so held either way, and is not saved', (tester) async {
+    for (final size in const [Size(400, 800), Size(800, 380)]) {
+      tester.view.physicalSize = size;
+      tester.view.devicePixelRatio = 1;
+      addTearDown(tester.view.reset);
+      App.it.playing.take({'track': preview, 'duration': 30, 'position': 5, 'playing': false});
+      await tester.pumpWidget(app(const PlayerScreen()));
+      await tester.pump(const Duration(seconds: 1));
+      expect(tester.takeException(), isNull);
+      expect(find.text('TIDAL \u00b7 30-second preview'), findsOneWidget, reason: '$size');
+      expect(find.bySemanticsLabel('Download'), findsNothing, reason: '$size');
+      expect(find.bySemanticsLabel('More'), findsOneWidget, reason: '$size');
+      await tester.pumpWidget(const SizedBox());
+      App.it.playing.take({});
+      await tester.pump(const Duration(seconds: 60));
+    }
+  });
+
+  testWidgets('a TIDAL song opens in TIDAL, and is not downloaded', (tester) async {
+    await tester.pumpWidget(app(Builder(builder: (context) => Center(child: TextButton(onPressed: () => songMenu(context, Map.of(preview)), child: const Text('menu'))))));
+    await tester.tap(find.text('menu'));
+    await tester.pumpAndSettle();
+    expect(find.text('Open in TIDAL'), findsOneWidget);
+    expect(find.text('Download'), findsNothing);
+    expect(find.text('Add to a playlist'), findsOneWidget, reason: 'one song may stand in a playlist, as on the computer');
+  });
+
+  testWidgets('the TIDAL sign-in that waits fits a small phone with large text', (tester) async {
+    tester.view.physicalSize = const Size(320, 568);
+    tester.view.devicePixelRatio = 1;
+    tester.platformDispatcher.textScaleFactorTestValue = 1.6;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+    await tester.pumpWidget(app(const Material(child: Align(alignment: Alignment.bottomCenter, child: TidalSignIn()))));
+    await tester.pump(const Duration(seconds: 2));
+    expect(tester.takeException(), isNull);
+    expect(find.text('Finish signing in'), findsOneWidget);
+    expect(find.text('Start again'), findsOneWidget);
+    await tester.pumpWidget(const SizedBox());
   });
 
   for (final (name, size, text) in [('a small phone', const Size(320, 568), 1.0), ('a small phone with large text', const Size(360, 640), 1.4), ('a phone held sideways', const Size(740, 360), 1.0), ('a tablet', const Size(1000, 700), 1.0)]) {

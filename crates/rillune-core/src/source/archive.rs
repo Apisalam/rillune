@@ -88,7 +88,7 @@ fn item(id: &str) -> Result<Vec<Track>> {
 
 /// "3:52", "1:02:10" and "232.4" are all lengths here.
 fn seconds(text: &str) -> f64 {
-    text.split(':').try_fold(0., |total, part| part.trim().parse::<f64>().map(|n| total * 60. + n)).unwrap_or(0.)
+    text.split(':').try_fold(0., |total, part| part.trim().parse::<f64>().map(|n| total * 60. + n)).map_or(0., crate::outside::seconds)
 }
 
 fn parse(id: &str, v: &Value) -> Vec<Track> {
@@ -167,6 +167,20 @@ mod tests {
         assert_eq!(words("dead) OR collection:(x \"NOT\""), "dead collection x");
         assert_eq!(seconds("1:02:10"), 3730.);
         assert_eq!(seconds("soon"), 0.);
+        assert_eq!(["inf", "9e300", "9e300:1", "-3"].map(seconds), [0.; 4]);
+    }
+
+    #[test]
+    fn a_broken_answer_is_no_more_than_that() {
+        let good = r#"{"metadata":{"title":"Live","creator":["The Band","Guest"]},"files":[{"name":"d1/t01.flac","format":"Flac","title":"Opener","length":"3:52"},{"name":"t02.flac","format":"24bit Flac","length":"232.4"}]}"#;
+        crate::outside::broken::all("archive", 8000, &[good.as_bytes()], |b| {
+            words(&String::from_utf8_lossy(b));
+            if let Ok(v) = serde_json::from_slice(b) {
+                for t in parse("../band?", &v) {
+                    assert!(t.duration.is_finite() && t.location.starts_with("https://archive.org/download/"));
+                }
+            }
+        });
     }
 
     #[test]

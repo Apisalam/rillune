@@ -114,9 +114,7 @@ pub(crate) fn search(ui: &AppWindow, app: &mut App, query: &str) {
     let _ = ui;
     if tidal {
         app.prefs.away(move || {
-            let cards = rillune_core::source::tidal::fresh(&rillune_core::store::data_dir())
-                .and_then(|a| rillune_core::source::tidal::search_cards(&a, &query))
-                .unwrap_or_default();
+            let cards = rillune_core::source::tidal::catalogue().cards(&rillune_core::store::data_dir(), &query).unwrap_or_default();
             Box::new(move |ui, app| {
                 if app.found.asked == asked {
                     app.found.cards = cards;

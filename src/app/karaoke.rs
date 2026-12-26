@@ -121,7 +121,7 @@ impl PlayerApp {
                     )
                     .child(
                         glyph_button("karaoke-next", "Next", "next", ink).on_click(
-                            cx.listener(|this, _, _, cx| this.command(Command::Next, cx)),
+                            cx.listener(|this, _, _, cx| this.key_next(cx)),
                         ),
                     )
                     .child(

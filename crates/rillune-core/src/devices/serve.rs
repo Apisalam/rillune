@@ -113,7 +113,7 @@ impl Server {
                         let room = door.clone();
                         door.connections.fetch_add(1, Ordering::Relaxed);
                         let started = std::thread::Builder::new().name("rillune-serve-one".into()).spawn(move || {
-                            let _ = answer(&room, socket);
+                            let _ = crate::outside::guarded("", || Ok(answer(&room, socket)?));
                             room.connections.fetch_sub(1, Ordering::Relaxed);
                         });
                         if started.is_err() {

@@ -73,7 +73,7 @@ impl Track {
             path.is_file() && supported(&path),
             "Unsupported local audio file"
         );
-        let file = lofty::read_from_path(&path).ok();
+        let file = crate::outside::tags(&path);
         let properties = file.as_ref().map(|f| f.properties());
         let tag = file
             .as_ref()
@@ -427,6 +427,8 @@ pub struct Settings {
     pub reduced_motion: bool,
     pub volume: f32,
     pub crossfade: f32,
+    /// Songs are mixed into each other as a DJ would, where they fit (`mix`).
+    pub automix: bool,
     pub speed: f32,
     /// Speed and pitch move together, as on a turntable.
     pub link_pitch: bool,
@@ -574,6 +576,7 @@ impl Default for Settings {
             reduced_motion: false,
             volume: 0.65,
             crossfade: 3.,
+            automix: false,
             speed: 1.,
             link_pitch: true,
             pitch_chosen: false,

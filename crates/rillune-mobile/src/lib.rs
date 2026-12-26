@@ -5,8 +5,14 @@
 //! Calls that reach the network block, so the app makes them off its own drawing
 //! thread. `rl_wait` blocks until something changed and answers with what plays.
 
+mod made;
 mod more;
 mod player;
+mod rest;
+#[cfg(test)]
+mod asked;
+#[cfg(test)]
+mod weight;
 
 use player::Player;
 use serde_json::{Value, json};
@@ -21,8 +27,21 @@ static PLAYER: OnceLock<Player> = OnceLock::new();
 fn answer(result: anyhow::Result<Value>) -> Value {
     match result {
         Ok(value) => json!({ "ok": value }),
-        Err(e) => json!({ "error": format!("{e:#}") }),
+        Err(e) => json!({ "error": worded(format!("{e:#}")) }),
     }
+}
+
+/// A full phone is said in plain words, whoever noticed it: the library or a file.
+fn worded(error: String) -> String {
+    if error.contains("database or disk is full") || error.contains("No space left on device") { "There is no room left on this phone.".into() } else { error }
+}
+
+#[test]
+fn a_full_phone_is_said_in_plain_words() {
+    let full = "There is no room left on this phone.";
+    assert_eq!(worded("database or disk is full: Error code 13: database or disk is full".into()), full);
+    assert_eq!(worded("writing the picture: No space left on device (os error 28)".into()), full);
+    assert_eq!(worded("There is no such song.".into()), "There is no such song.");
 }
 
 /// Start the player on the app's own folder. Asked again, it only says it is running.
@@ -36,9 +55,10 @@ pub fn start(dir: &str) -> Value {
     }))
 }
 
-/// Something has moved that nobody waits for: whoever waits is told.
+/// A download has moved on, which it says many times a second: whoever waits is told, a few
+/// times a second at most.
 fn woken() {
-    with(|p| p.raise());
+    with(|p| p.stir());
 }
 /// Work on the player that runs.
 fn with(work: impl FnOnce(&player::Inner)) {
@@ -87,7 +107,8 @@ pub fn control(what: &str, at: i64) -> bool {
 
 fn out(work: impl FnOnce() -> Value) -> *mut c_char {
     let value = catch_unwind(AssertUnwindSafe(work)).unwrap_or_else(|_| json!({ "error": "Something went wrong in the player." }));
-    CString::new(value.to_string().replace('\0', "")).map_or(std::ptr::null_mut(), CString::into_raw)
+    // JSON writes a nul as \u0000, so there is none to end the text early.
+    CString::new(value.to_string()).map_or(std::ptr::null_mut(), CString::into_raw)
 }
 
 /// # Safety

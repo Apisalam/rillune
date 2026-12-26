@@ -9,9 +9,17 @@ pub(crate) fn quiet() -> bool {
 }
 
 pub(crate) fn open(what: impl AsRef<std::ffi::OsStr>) {
-    if !quiet() {
+    if quiet() {
+        *WOULD.lock().unwrap_or_else(|p| p.into_inner()) = what.as_ref().to_string_lossy().into_owned();
+    } else {
         let _ = open::that_detached(what);
     }
+}
+
+/// What would have been opened last, while everything is kept closed: for the window's checks.
+static WOULD: std::sync::Mutex<String> = std::sync::Mutex::new(String::new());
+pub(crate) fn would_open() -> String {
+    WOULD.lock().unwrap_or_else(|p| p.into_inner()).clone()
 }
 
 /// The system's file dialog.

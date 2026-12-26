@@ -1,0 +1,1149 @@
+// The Columns design: a table of songs under a slim toolbar, with the panels the listener
+// arranges round it. The same window the full app draws, from the same saved layout.
+//
+// Only the lines on screen exist. Each keeps its slot while it is visible and is placed from
+// the scroll, which `src/columns.rs` owns, so a library of any size costs the same.
+
+import { Theme, Reach, KeysIn, KeysRound } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Page, Player, Nav, Lists, Tip, Menu, Sleep, Sound, Importing } from "state.slint";
+import { Button, Field, Scrim, Sheet, Shadow, Fading } from "widgets.slint";
+import { LyricLines, PlainLyrics } from "shell.slint";
+import { MacLights } from "popups.slint";
+import { Columns, ColumnsHead, ColumnsRow, ColumnsGroup, ColumnsFacet, ColumnsPanel, ColumnsEntry, ColumnsFact } from "columns_state.slint";
+
+global Glyphs {
+    out property <image> stop: @image-url("icons/stop.svg");
+    public pure function of(n: string) -> image {
+        return n == "queue" ? Icons.queue : n == "files" ? Icons.files : n == "albums" ? Icons.albums
+            : n == "words" ? Icons.words : n == "decks" ? Icons.decks : n == "equalizer" ? Icons.equalizer : n == "info" ? Icons.info
+            : n == "playlists" ? Icons.playlists : n == "play-solid" ? Icons.play-solid : n == "like" ? Icons.like
+            : n == "liked" ? Icons.liked : n == "add" ? Icons.add : n == "headphones" ? Icons.headphones
+            : n == "download" ? Icons.download : n == "share" ? Icons.share : n == "volume-off" ? Icons.volume-off
+            : n == "more" ? Icons.more : n == "close" ? Icons.close : n == "back" ? Icons.back
+            : n == "rename" ? Icons.rename : n == "trash" ? Icons.trash : Icons.check;
+    }
+}
+
+component Tool inherits Rectangle {
+    in property <image> icon;
+    in property <string> label;
+    in property <bool> on;
+    callback clicked;
+    width: 28px;
+    height: 28px;
+    border-radius: 4px;
+    accessible-role: button;
+    accessible-label: root.label;
+    accessible-action-default => { root.clicked(); }
+    background: ta.pressed ? Columns.border : ta.has-hover ? Columns.raised : transparent;
+    Image {
+        source: root.icon;
+        width: 16px;
+        height: 16px;
+        colorize: root.on ? Theme.lit : Columns.fg;
+    }
+    ta := TouchArea {
+        clicked => { root.clicked(); }
+        changed has-hover => {
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.label); }
+            else { Tip.gone(root.label); }
+        }
+    }
+    changed label => { if (ta.has-hover) { Tip.text = root.label; } }
+    Reach { radius: 4px; away: 0px; says: root.label; used => { root.clicked(); } }
+}
+
+// The song's place, or the volume: a thin line with a round thumb.
+component Slider inherits Rectangle {
+    in property <float> value;
+    in property <length> thumb: 12px;
+    in property <string> label;
+    // Told of all the way, or only where it is let go of.
+    in property <bool> live;
+    callback set(float);
+    property <float> held;
+    property <float> shown: clamp(ta.pressed ? root.held : root.value, 0, 1);
+    height: 18px;
+    accessible-role: slider;
+    accessible-label: root.label;
+    accessible-value: round(root.shown * 100) + "%";
+    Rectangle {
+        x: 0;
+        width: 100%;
+        height: 4px;
+        border-radius: 2px;
+        background: Columns.fg.transparentize(0.7);
+        Rectangle { x: 0; width: parent.width * root.shown; border-radius: 2px; background: Theme.accent; }
+    }
+    Rectangle {
+        x: (root.width - self.width) * root.shown;
+        width: root.thumb;
+        height: self.width;
+        border-radius: self.width / 2;
+        background: Theme.accent;
+    }
+    ta := TouchArea {
+        function at() -> float { return clamp(self.mouse-x / max(self.width, 1px), 0, 1); }
+        pointer-event(e) => {
+            if (e.button == PointerEventButton.left) {
+                if (e.kind == PointerEventKind.down) { root.held = self.at(); if (root.live) { root.set(root.held); } }
+                if (e.kind == PointerEventKind.up && !root.live) { root.set(self.at()); }
+            }
+        }
+        moved => { if (self.pressed) { root.held = self.at(); if (root.live) { root.set(root.held); } } }
+        scroll-event(e) => {
+            if (e.delta-y == 0) { return reject; }
+            if (root.live) { root.set(clamp(root.value + (e.delta-y > 0 ? 0.05 : -0.05), 0, 1)); } else { Player.nudge(e.delta-y > 0 ? 5 : -5); }
+            accept
+        }
+    }
+}
+
+// A small field in the window's own greys.
+component Box inherits Rectangle {
+    in-out property <string> text;
+    in property <string> placeholder;
+    out property <bool> typing: input.has-focus;
+    callback edited(string);
+    callback accepted(string);
+    callback left();
+    public function take() { input.focus(); input.select-all(); }
+    height: 22px;
+    border-radius: 4px;
+    background: Columns.lowest;
+    border-width: 1px;
+    border-color: input.has-focus ? Theme.accent : Columns.border;
+    clip: true;
+    TouchArea { mouse-cursor: MouseCursor.text; clicked => { input.focus(); } }
+    if root.text == "": Text {
+        x: 8px;
+        width: parent.width - 16px;
+        text: root.placeholder;
+        color: Columns.muted;
+        font-size: 12.5px;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    input := TextInput {
+        x: 8px;
+        width: parent.width - 16px - (root.text != "" ? 16px : 0px);
+        text <=> root.text;
+        color: Columns.fg;
+        font-size: 12.5px;
+        vertical-alignment: center;
+        single-line: true;
+        selection-background-color: Theme.accent.transparentize(0.6);
+        edited => { root.edited(self.text); }
+        accepted => { root.accepted(self.text); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { root.left(); return accept; }
+            reject
+        }
+        changed has-focus => { Nav.typing = self.has-focus; }
+    }
+    if root.text != "": Rectangle {
+        x: parent.width - 22px;
+        width: 20px;
+        Image { width: 10px; height: 10px; source: Icons.close; colorize: Columns.muted; }
+        TouchArea { clicked => { root.text = ""; root.edited(""); input.focus(); } }
+    }
+}
+
+component Toolbar inherits Rectangle {
+    callback keys-back();
+    height: 40px;
+    background: Columns.bg;
+    Rectangle { x: 0; y: parent.height - 1px; width: 100%; height: 1px; background: Columns.border; }
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 2px;
+        if Nav.apple: Rectangle { width: 72px; MacLights { x: 8px; } }
+        VerticalLayout { alignment: center; Tool { icon: Glyphs.stop; label: "Stop"; clicked => { Columns.do("stop"); } } }
+        VerticalLayout { alignment: center; Tool { icon: Player.playing ? Icons.pause : Icons.play; label: "Play or pause"; on: Player.playing; clicked => { Player.toggle(); } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.previous; label: "Previous"; clicked => { Player.previous(); } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.next; label: "Next"; clicked => { Player.next(); } } }
+        Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Columns.border; } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.shuffle; label: "Shuffle"; on: Player.shuffle > 0; clicked => { Player.cycle-shuffle(); } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.repeat; label: "Repeat"; on: Player.repeat > 0; clicked => { Player.cycle-repeat(); } } }
+        Rectangle { width: 8px; }
+        if root.width >= 940px: Text { width: 84px; text: Columns.clock; font-size: 11.5px; color: Columns.muted; vertical-alignment: center; }
+        VerticalLayout {
+            alignment: center;
+            horizontal-stretch: 1;
+            min-width: 48px;
+            max-width: 460px;
+            preferred-width: 48px;
+            Slider {
+                label: "Place in the song";
+                value: Columns.place;
+                changed width => { Columns.seek-wide = self.width; }
+                init => { Columns.seek-wide = self.width; }
+                set(f) => { Player.seek(f); }
+            }
+        }
+        Rectangle { width: 10px; }
+        Rectangle {
+            width: 19px;
+            Image { x: 0; width: 15px; height: 15px; source: Player.volume < 0.01 ? Icons.volume-off : Player.volume < 0.5 ? Icons.volume-low : Icons.volume; colorize: Columns.muted; }
+            TouchArea { clicked => { Player.mute(); } }
+        }
+        VerticalLayout {
+            alignment: center;
+            Slider { width: root.width >= 1320px ? 90px : 64px; thumb: 10px; label: "Volume"; live: true; value: Player.volume; set(v) => { Player.set-volume(v < 0.02 ? 0 : v); } }
+        }
+        if root.width >= 1140px: Rectangle {
+            width: order.preferred-width + 24px;
+            Rectangle {
+                x: 8px;
+                width: parent.width - 8px;
+                height: 22px;
+                border-radius: 3px;
+                border-width: 1px;
+                border-color: Columns.border;
+                background: Columns.lowest;
+                order := Text { text: Columns.order; font-size: 11.5px; color: Columns.fg; }
+            }
+        }
+        // The spectrum and the peak meter; only their pictures change while a song plays.
+        if root.width >= 1320px: Rectangle {
+            width: 192px;
+            Rectangle {
+                x: 8px;
+                width: 184px;
+                height: 28px;
+                border-radius: 3px;
+                background: Columns.lowest;
+                if Columns.meters && !Columns.has-spectrum: Image { x: 6px; y: 3px; width: 96px; height: 22px; source: Columns.spectrum; image-rendering: pixelated; }
+                if Columns.meters: Image { x: 108px; y: 3px; width: 70px; height: 22px; source: Columns.meter; image-rendering: pixelated; }
+                meters := TouchArea {
+                    property <string> words: "Spectrum and peak meter · press to turn off";
+                    clicked => { Columns.do("meters"); }
+                    changed has-hover => {
+                        if (self.has-hover) { Tip.x = self.absolute-position.x + self.width / 2; Tip.y = self.absolute-position.y; Tip.tall = self.height; Tip.text = self.words; }
+                        else if (Tip.text == self.words) { Tip.text = ""; }
+                    }
+                }
+            }
+        }
+        // The empty stretch moves the window.
+        TouchArea {
+            horizontal-stretch: 1;
+            min-width: 16px;
+            preferred-width: 16px;
+            changed has-hover => { Nav.on-bar = self.has-hover; }
+        }
+        VerticalLayout {
+            alignment: center;
+            search := Box {
+                property <int> asked: Lists.focus-search;
+                width: root.width < 840px ? 130px : clamp(root.width * 0.2, 100px, 200px);
+                placeholder: Lists.source == Lists.primary ? "Search songs, artists or albums" : "Search " + Lists.source;
+                text <=> Lists.query;
+                edited(t) => { Lists.search(t); if (Nav.page != Page.search) { Nav.navigate(Page.search); } }
+                accepted(t) => { Lists.search(t); Nav.navigate(Page.search); }
+                left => { root.keys-back(); }
+                changed asked => { self.take(); }
+            }
+        }
+        Rectangle { width: 6px; }
+        VerticalLayout { alignment: center; Tool { icon: Columns.dark ? Icons.sun : Icons.moon; label: "Light or dark"; clicked => { Columns.do("dark"); } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.layout; label: "Edit the layout"; on: Columns.editing; clicked => { Columns.do("edit"); } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.clock; label: Sleep.on ? "Sleep timer: " + Sleep.label : "Sleep timer"; on: Sleep.on; clicked => { Sleep.shown = !Sleep.shown; } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.equalizer; label: "Sound"; clicked => { Sound.shown = !Sound.shown; } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.import; label: "Import music"; clicked => { Nav.import(); } } }
+        VerticalLayout { alignment: center; Tool { icon: Icons.settings; label: "Settings"; clicked => { Nav.show-settings(true); } } }
+        if !Nav.apple: VerticalLayout { alignment: center; Tool { icon: Icons.minimize; label: "Minimise"; clicked => { Nav.window("minimize"); } } }
+        if !Nav.apple: VerticalLayout { alignment: center; Tool { icon: Icons.maximize; label: "Maximise"; clicked => { Nav.window("maximize"); } } }
+        if !Nav.apple: VerticalLayout { alignment: center; Tool { icon: Icons.close; label: "Close"; clicked => { Nav.window("close"); } } }
+    }
+}
+
+component Tabs inherits Rectangle {
+    height: 32px;
+    background: Columns.bg;
+    Rectangle { x: 0; y: parent.height - 1px; width: 100%; height: 1px; background: Columns.border; }
+    HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 8px;
+        spacing: 2px;
+        shelf := Rectangle {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            clip: true;
+            property <length> gone;
+            property <length> most: max(0px, all.preferred-width - self.width);
+            TouchArea {
+                scroll-event(e) => {
+                    shelf.gone = clamp(shelf.gone - e.delta-y - e.delta-x, 0px, shelf.most);
+                    accept
+                }
+            }
+            all := HorizontalLayout {
+                x: -min(shelf.gone, shelf.most);
+                width: self.preferred-width;
+                spacing: 2px;
+                for t in Columns.tabs: VerticalLayout {
+                    alignment: end;
+                    // The one that is opened is brought into sight.
+                    property <bool> on: t.on;
+                    function seek() {
+                        if (self.x < shelf.gone) { shelf.gone = max(0px, self.x - 20px); }
+                        else if (self.x + self.width > shelf.gone + shelf.width) { shelf.gone = min(shelf.most, self.x + self.width + 20px - shelf.width); }
+                    }
+                    changed on => { if (self.on) { self.seek(); } }
+                    Rectangle {
+                        width: min(200px, name.preferred-width + 26px);
+                        height: 28px;
+                        // The one open runs into the list under it.
+                        Rectangle {
+                            y: 0;
+                            height: parent.height + 4px;
+                            border-radius: 4px;
+                            border-width: t.on ? 1px : 0px;
+                            border-color: Columns.border;
+                            background: t.on ? Columns.lowest : ta.pressed ? Columns.border : ta.has-hover ? Columns.raised : transparent;
+                        }
+                        name := Text {
+                            x: 12px;
+                            width: parent.width - 24px;
+                            text: t.label;
+                            font-size: 12.5px;
+                            font-weight: t.on ? 600 : 400;
+                            color: t.on || ta.has-hover ? Columns.fg : Columns.muted;
+                            vertical-alignment: center;
+                            overflow: elide;
+                        }
+                        ta := TouchArea {
+                            clicked => { Columns.tab(t.key); }
+                            pointer-event(e) => {
+                                if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) { Columns.tab-menu(t.key, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+                            }
+                        }
+                        Reach { radius: 4px; away: -1px; used => { Columns.tab(t.key); } }
+                        accessible-role: tab;
+                        accessible-label: t.label;
+                        accessible-item-selected: t.on;
+                        accessible-action-default => { Columns.tab(t.key); }
+                    }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    Tool { width: 24px; height: 24px; icon: Icons.add; label: "New playlist"; clicked => { Columns.name-was = ""; Columns.naming = true; } }
+                }
+            }
+        }
+        Rectangle {
+            width: words.preferred-width + 28px;
+            Rectangle {
+                y: 6px;
+                height: 20px;
+                border-radius: 3px;
+                background: Columns.grouped ? Theme.accent-container : by.has-hover ? Columns.raised : transparent;
+                Rectangle { x: 8px; width: 7px; height: 7px; border-radius: 3.5px; background: Columns.grouped ? Theme.accent : Columns.border; }
+                words := Text { x: 20px; text: "Album groups"; font-size: 12px; color: Columns.grouped ? Theme.on-accent-container : Columns.muted; }
+                by := TouchArea { clicked => { Columns.do("group"); } }
+            }
+        }
+    }
+}
+
+// How far down a list is, and the way through it.
+component Slide inherits Rectangle {
+    in property <int> tall;
+    in property <int> room;
+    in property <int> scroll;
+    callback to(int);
+    property <length> long: max(28px, root.height * root.room / max(root.tall, 1));
+    property <length> run: max(1px, root.height - root.long);
+    property <int> most: max(1, root.tall - root.room);
+    width: 10px;
+    visible: root.tall > root.room;
+    thumb := Rectangle {
+        x: ta.has-hover || ta.pressed ? 1px : 4px;
+        y: root.run * clamp(root.scroll / root.most, 0, 1);
+        width: ta.has-hover || ta.pressed ? 8px : 4px;
+        height: root.long;
+        border-radius: self.width / 2;
+        background: Columns.muted.transparentize(ta.pressed ? 0.2 : 0.5);
+    }
+    ta := TouchArea {
+        property <length> grab;
+        enabled: root.visible;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) {
+                // Beside the thumb its middle comes under the pointer.
+                self.grab = self.mouse-y >= thumb.y && self.mouse-y < thumb.y + thumb.height ? self.mouse-y - thumb.y : root.long / 2;
+                root.to(round((self.mouse-y - self.grab) / root.run * root.most));
+            }
+        }
+        moved => { if (self.pressed) { root.to(round((self.mouse-y - self.grab) / root.run * root.most)); } }
+    }
+}
+
+component FacetLine inherits Rectangle {
+    in property <ColumnsFacet> f;
+    callback keys-back();
+    y: (root.f.top - Columns.facets-scroll) * 1px;
+    height: 22px;
+    visible: root.f.shown;
+    background: root.f.on ? Theme.accent-container : ta.has-hover ? Columns.raised : transparent;
+    ta := TouchArea { clicked => { root.keys-back(); Columns.facet(root.f.place); } }
+    Rectangle {
+        x: 6px + root.f.depth * 16px;
+        width: 14px;
+        if root.f.twist > 0: Image { width: 10px; height: 10px; source: root.f.twist == 2 ? Icons.chevron-down : Icons.next; colorize: root.f.on ? Theme.on-accent-container : Columns.muted; }
+        if root.f.twist > 0: TouchArea { clicked => { root.keys-back(); Columns.twist(root.f.place); } }
+    }
+    Text {
+        x: 24px + root.f.depth * 16px;
+        width: max(0px, parent.width - self.x - n.preferred-width - 12px);
+        text: root.f.label;
+        font-size: 12.5px;
+        color: root.f.on ? Theme.on-accent-container : Columns.fg;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    n := Text {
+        x: parent.width - self.preferred-width - 8px;
+        text: root.f.count;
+        font-size: 11px;
+        color: root.f.on ? Theme.on-accent-container : Columns.muted;
+        vertical-alignment: center;
+    }
+}
+
+component FlatButton inherits Rectangle {
+    in property <string> text;
+    in property <bool> enabled: true;
+    in property <bool> primary;
+    callback clicked;
+    min-width: words.preferred-width + 20px;
+    height: 24px;
+    border-radius: 4px;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { root.clicked(); }
+    background: root.primary ? (ta.has-hover ? Theme.accent.brighter(8%) : Theme.accent) : ta.has-hover && root.enabled ? Columns.raised : transparent;
+    words := Text { text: root.text; font-size: 12.5px; font-weight: 500; color: root.primary ? Theme.on-accent : root.enabled ? Columns.fg : Columns.muted.transparentize(0.4); }
+    ta := TouchArea { enabled: root.enabled; clicked => { root.clicked(); } }
+    Reach { enabled: root.enabled; radius: 4px; away: 1px; used => { root.clicked(); } }
+}
+
+component TreePanel inherits Rectangle {
+    callback keys-back();
+    background: Columns.lowest;
+    clip: true;
+    Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: Columns.border; }
+    // Its parts stand at set places: `room_of_tree` in src/columns.rs counts on them.
+    Rectangle {
+        x: 6px;
+        y: 6px;
+        width: parent.width - 13px;
+        height: 26px;
+        border-radius: 4px;
+        background: Columns.panel;
+        HorizontalLayout {
+            padding: 2px;
+            spacing: 2px;
+            for name in ["Genre", "Artist", "Album"]: Rectangle {
+                horizontal-stretch: 1;
+                border-radius: 3px;
+                background: Columns.mode == name ? Columns.lowest : transparent;
+                Text { text: name; font-size: 12px; font-weight: Columns.mode == name ? 600 : 400; color: Columns.mode == name || m.has-hover ? Columns.fg : Columns.muted; }
+                m := TouchArea { clicked => { root.keys-back(); Columns.set-mode(name); } }
+            }
+        }
+    }
+    Box {
+        x: 6px;
+        y: 38px;
+        width: parent.width - 13px;
+        placeholder: "Filter";
+        text <=> Columns.filter;
+        edited(t) => { Columns.filtered(t); }
+        left => { root.keys-back(); }
+    }
+    list := Rectangle {
+        x: 6px;
+        y: 72px;
+        width: parent.width - 13px;
+        height: max(0px, parent.height - 72px - 37px);
+        clip: true;
+        TouchArea {
+            scroll-event(e) => { Columns.facets-by(-e.delta-y / 1px); accept }
+        }
+        for f in Columns.facets: FacetLine { x: 0; width: list.width; f: f; keys-back => { root.keys-back(); } }
+        Slide { x: parent.width - self.width; height: 100%; tall: Columns.facets-tall; room: Columns.facets-room; scroll: Columns.facets-scroll; to(y) => { Columns.facets-to(y); } }
+    }
+    Rectangle {
+        x: 6px;
+        y: parent.height - 37px;
+        width: parent.width - 13px;
+        height: 1px;
+        background: Columns.border;
+    }
+    HorizontalLayout {
+        x: 6px;
+        y: parent.height - 30px;
+        width: parent.width - 13px;
+        height: 24px;
+        spacing: 4px;
+        alignment: start;
+        FlatButton { text: root.width < 172px ? "Files" : "Add files"; clicked => { Importing.choose("songs"); } }
+        FlatButton { text: root.width < 172px ? "Folder" : "Add folder"; clicked => { Importing.choose("folder"); } }
+    }
+}
+
+component Heading inherits Rectangle {
+    in property <ColumnsHead> h;
+    // Where the table begins in the window.
+    in property <length> left;
+    x: root.h.x;
+    width: root.h.width;
+    height: 25px;
+    clip: true;
+    background: root.h.onto ? Theme.accent-container : ta.has-hover ? Columns.raised : transparent;
+    HorizontalLayout {
+        padding-left: 6px;
+        padding-right: 6px;
+        spacing: 4px;
+        alignment: root.h.right ? end : start;
+        Text {
+            text: root.h.label;
+            font-size: 12px;
+            font-weight: root.h.order > 0 ? 600 : 400;
+            color: root.h.order > 0 ? Columns.fg : Columns.muted;
+            vertical-alignment: center;
+            overflow: elide;
+            min-width: 0px;
+        }
+        if root.h.order > 0: Rectangle {
+            width: 7px;
+            Path {
+                width: 7px;
+                height: 5px;
+                fill: Columns.fg;
+                viewbox-width: 7;
+                viewbox-height: 5;
+                commands: root.h.order == 1 ? "M 0 5 L 3.5 0 L 7 5 Z" : "M 0 0 L 3.5 5 L 7 0 Z";
+            }
+        }
+    }
+    Rectangle { x: parent.width - 1px; width: 1px; height: 100%; background: Columns.border; }
+    ta := TouchArea {
+        property <length> from;
+        property <bool> held;
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.left) { self.from = self.mouse-x; self.held = false; }
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { Columns.heading-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left) {
+                if (self.held) { Columns.heading-let-go(root.h.key); Columns.held = ""; }
+                else if (self.has-hover) { Columns.heading(root.h.key); }
+                self.held = false;
+            }
+            if (e.kind == PointerEventKind.cancel) { self.held = false; Columns.held = ""; Columns.heading-let-go(""); }
+        }
+        moved => {
+            if (self.pressed && !self.held && abs(self.mouse-x - self.from) > 5px) { self.held = true; }
+            if (self.pressed && self.held) {
+                Columns.held = root.h.label;
+                Columns.held-x = self.absolute-position.x + self.mouse-x;
+                Columns.held-y = self.absolute-position.y + self.mouse-y;
+                Columns.heading-held(root.h.x + self.mouse-x);
+            }
+        }
+    }
+    edge := TouchArea {
+        x: parent.width - 6px;
+        width: 6px;
+        mouse-cursor: col-resize;
+        // The place of the pointer in the heading is the width it gets.
+        moved => { if (self.pressed) { Columns.heading-wide(root.h.key, self.x + self.mouse-x + 3px); } }
+        pointer-event(e) => { if (e.kind == PointerEventKind.up) { Columns.pulled(); } }
+    }
+}
+
+component SongLine inherits Rectangle {
+    in property <ColumnsRow> r;
+    callback keys-back();
+    y: (root.r.top - Columns.scroll) * 1px;
+    height: 24px;
+    visible: root.r.shown;
+    background: root.r.chosen ? Theme.accent-container : ta.has-hover ? Columns.raised : root.r.odd ? Columns.alt : Columns.lowest;
+    Rectangle { x: 0; y: parent.height - 1px; width: 100%; height: 1px; background: Columns.grid; }
+    for h[i] in Columns.heads: Text {
+        x: h.x + 6px;
+        y: 0;
+        width: h.width - 12px;
+        height: 23px;
+        text: root.r.cells[i];
+        font-size: 12.5px;
+        font-weight: root.r.playing ? 600 : 400;
+        color: root.r.chosen ? Theme.on-accent-container : root.r.playing ? Theme.lit : h.quiet ? Columns.muted : Columns.fg;
+        horizontal-alignment: h.right ? right : left;
+        vertical-alignment: center;
+        overflow: elide;
+    }
+    if root.r.cursor: Rectangle { border-width: 1px; border-color: Theme.accent; }
+    ta := TouchArea {
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { root.keys-back(); }
+            if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { Columns.menu-of(root.r.place, self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) { Columns.press(root.r.place, e.modifiers.control, e.modifiers.shift); }
+        }
+    }
+}
+
+component GroupLine inherits Rectangle {
+    in property <ColumnsGroup> g;
+    y: (root.g.top - Columns.scroll) * 1px;
+    height: 54px;
+    visible: root.g.shown;
+    background: Columns.lowest;
+    Rectangle { x: 0; y: parent.height - 1px; width: 100%; height: 1px; background: Columns.border; }
+    Rectangle {
+        x: 8px;
+        y: 8px;
+        width: 40px;
+        height: 40px;
+        border-radius: 2px;
+        background: Columns.raised;
+        clip: true;
+        if root.g.has-cover: Image { width: 40px; height: 40px; source: root.g.cover; }
+    }
+    Text { x: 58px; y: 9px; width: max(0px, parent.width - 80px - note.preferred-width); text: root.g.album; font-size: 13px; font-weight: 700; color: Columns.fg; overflow: elide; }
+    Text { x: 58px; y: 29px; width: max(0px, parent.width - 80px - note.preferred-width); text: root.g.artist; font-size: 12px; color: Columns.muted; overflow: elide; }
+    note := Text { x: parent.width - self.preferred-width - 12px; text: root.g.note; font-size: 11.5px; color: Columns.muted; vertical-alignment: center; }
+}
+
+component ListPanel inherits Rectangle {
+    callback keys-back();
+    background: Columns.lowest;
+    clip: true;
+    top := Rectangle {
+        x: 0;
+        y: 0;
+        width: 100%;
+        height: 26px;
+        clip: true;
+        background: Columns.head;
+        Rectangle { x: 0; y: 25px; width: 100%; height: 1px; background: Columns.border; }
+        TouchArea {
+            pointer-event(e) => { if (e.kind == PointerEventKind.down && e.button == PointerEventButton.right) { Columns.heading-menu(self.absolute-position.x + self.mouse-x, self.absolute-position.y + self.mouse-y); } }
+        }
+        for h in Columns.heads: Heading { y: 0; h: h; }
+    }
+    body := Rectangle {
+        x: 0;
+        y: 26px;
+        width: 100%;
+        height: max(0px, parent.height - 26px);
+        clip: true;
+        // The wheel turns it wherever the pointer is.
+        TouchArea {
+            clicked => { root.keys-back(); }
+            scroll-event(e) => { Columns.scroll-by(-e.delta-y / 1px); accept }
+        }
+        for g in Columns.groups: GroupLine { x: 0; width: body.width; g: g; }
+        for r in Columns.rows: SongLine { x: 0; width: body.width; r: r; keys-back => { root.keys-back(); } }
+        if Columns.empty != "": VerticalLayout {
+            alignment: center;
+            spacing: 6px;
+            HorizontalLayout { alignment: center; Image { width: 28px; height: 28px; source: Icons.columns; colorize: Columns.border; } }
+            Text { text: Columns.empty; font-size: 13px; color: Columns.muted; horizontal-alignment: center; wrap: word-wrap; }
+        }
+        Slide { x: parent.width - self.width; height: 100%; tall: Columns.tall; room: Columns.room; scroll: Columns.scroll; to(y) => { Columns.scroll-to(y); } }
+    }
+}
+
+component FactLines inherits VerticalLayout {
+    in property <[ColumnsFact]> facts;
+    for f in root.facts: VerticalLayout {
+        if f.heading != "": Rectangle {
+            height: 28px;
+            Text { x: 0; y: 9px; text: f.heading; font-size: 10.5px; font-weight: 700; color: Columns.muted; }
+            Rectangle { x: 0; y: 25px; width: 100%; height: 1px; background: Columns.border; }
+        }
+        if f.heading == "": HorizontalLayout {
+            height: 20px;
+            spacing: 8px;
+            Text { width: 92px; text: f.label; font-size: 12px; color: Columns.muted; vertical-alignment: center; }
+            Text { horizontal-stretch: 1; min-width: 0px; text: f.value; font-size: 12px; color: Columns.fg; vertical-alignment: center; overflow: elide; }
+        }
+    }
+}
+
+component FactsPanel inherits Flickable {
+    content-height: all.preferred-height;
+    all := VerticalLayout {
+        width: root.width;
+        padding: 10px;
+        spacing: 4px;
+        HorizontalLayout {
+            alignment: center;
+            Rectangle {
+                width: 180px;
+                height: 180px;
+                border-radius: 3px;
+                background: Columns.raised;
+                clip: true;
+                if Columns.fact-has-cover: Image { width: 180px; height: 180px; source: Columns.fact-cover; }
+                if !Columns.fact-has-cover: Image { width: 40px; height: 40px; source: Icons.note; colorize: Columns.muted; }
+            }
+        }
+        FactLines { facts: Columns.facts; }
+    }
+}
+
+component NextPanel inherits Flickable {
+    content-height: all.preferred-height;
+    all := VerticalLayout {
+        width: root.width;
+        padding-top: 4px;
+        padding-bottom: 4px;
+        for n in Columns.next: Rectangle {
+            height: 26px;
+            background: ta.has-hover ? Columns.raised : transparent;
+            HorizontalLayout {
+                padding-left: 10px;
+                padding-right: 10px;
+                spacing: 8px;
+                Text { horizontal-stretch: 1; min-width: 0px; text: n.text; font-size: 12.5px; color: Columns.fg; vertical-alignment: center; overflow: elide; }
+                Text { text: n.time; font-size: 12.5px; color: Columns.muted; vertical-alignment: center; }
+            }
+            ta := TouchArea { clicked => { Columns.pick-next(n.index); } }
+        }
+    }
+}
+
+component PanelBox inherits Rectangle {
+    in property <ColumnsPanel> p;
+    in property <int> number;
+    // Where the layout begins in the window.
+    in property <length> top;
+    callback keys-back();
+    x: root.p.x;
+    y: root.p.y;
+    width: root.p.w;
+    height: root.p.h;
+    background: Columns.bg;
+    clip: true;
+    if root.p.kind == "playlist": ListPanel { width: 100%; height: 100%; keys-back => { root.keys-back(); } }
+    if root.p.kind == "tree": TreePanel { width: 100%; height: 100%; keys-back => { root.keys-back(); } }
+    if root.p.kind == "properties": FactsPanel { width: 100%; height: 100%; }
+    if root.p.kind == "next": NextPanel { width: 100%; height: 100%; }
+    if root.p.kind == "art": Rectangle {
+        property <length> side: floor(min(self.width, self.height) / 1px) * 1px;
+        background: Columns.lowest;
+        changed side => { Nav.sized("panel", self.side / 1px); }
+        init => { Nav.sized("panel", self.side / 1px); }
+        if Player.has-cover: Image { width: parent.side; height: parent.side; source: Player.art; image-fit: contain; }
+        if !Player.has-cover: Image { width: 40px; height: 40px; source: Icons.play-circle; colorize: Columns.muted; }
+    }
+    if root.p.kind == "lyrics" && !Columns.editing && Player.lines.length > 0 && Player.timed: LyricLines {
+        x: 16px;
+        y: 16px;
+        width: max(0px, parent.width - 32px);
+        height: max(0px, parent.height - 32px);
+        size: 18px;
+        weight: 600;
+        gap: 10px;
+        ink: Columns.fg;
+        glide: Theme.rich;
+    }
+    if root.p.kind == "lyrics" && !Columns.editing && Player.lines.length > 0 && !Player.timed: PlainLyrics {
+        x: 16px;
+        y: 16px;
+        width: max(0px, parent.width - 32px);
+        height: max(0px, parent.height - 32px);
+        size: 18px;
+        align: "Left";
+        ink: Columns.fg;
+        top: 0.02;
+    }
+    if root.p.kind == "lyrics" && !Columns.editing && Player.lines.length == 0 && Player.has-track: Text {
+        x: 16px;
+        width: parent.width - 32px;
+        text: Player.lyrics-note;
+        font-size: 13px;
+        color: Columns.muted;
+        horizontal-alignment: center;
+        wrap: word-wrap;
+    }
+    if root.p.kind == "spectrum" && !Columns.editing: Rectangle {
+        property <length> wide: max(0px, self.width - 16px);
+        property <length> high: max(0px, self.height - 16px);
+        changed wide => { Columns.spectrum-w = self.wide; }
+        changed high => { Columns.spectrum-h = self.high; }
+        init => { Columns.spectrum-w = self.wide; Columns.spectrum-h = self.high; }
+        if Columns.meters: Image { x: 8px; y: 8px; width: parent.wide; height: parent.high; source: Columns.spectrum-large; image-rendering: pixelated; }
+        TouchArea { clicked => { Columns.do("meters"); } }
+    }
+    if (root.p.kind == "lyrics" || root.p.kind == "spectrum") && Columns.editing: Text { text: root.p.label; font-size: 14px; color: Columns.muted; }
+    // While the layout is edited a panel is picked, carried onto another, or given a card.
+    if Columns.editing: Rectangle {
+        background: Theme.accent.transparentize(hold.has-hover || root.p.onto ? 0.84 : root.p.chosen ? 0.88 : 1);
+        border-width: 2px;
+        border-color: root.p.onto ? #ffffff : root.p.chosen ? Theme.accent : transparent;
+        Rectangle {
+            x: 6px;
+            y: 6px;
+            width: name.preferred-width + 16px;
+            height: 20px;
+            border-radius: 5px;
+            background: #000000a6;
+            name := Text { text: root.p.label; font-size: 12px; color: #ffffff; }
+        }
+        hold := TouchArea {
+            property <length> from-x;
+            property <length> from-y;
+            property <bool> held;
+            mouse-cursor: grab;
+            pointer-event(e) => {
+                if (e.button != PointerEventButton.left) { return; }
+                if (e.kind == PointerEventKind.down) { self.from-x = self.mouse-x; self.from-y = self.mouse-y; self.held = false; }
+                if (e.kind == PointerEventKind.up) {
+                    if (self.held) { Columns.drop(root.number, ""); } else { Columns.choose(root.number); }
+                    self.held = false;
+                    Columns.held = "";
+                }
+            }
+            moved => {
+                if (self.pressed && !self.held && abs(self.mouse-x - self.from-x) + abs(self.mouse-y - self.from-y) > 6px) { self.held = true; Columns.held = root.p.label; }
+                if (self.pressed && self.held) {
+                    Columns.held-x = self.absolute-position.x + self.mouse-x;
+                    Columns.held-y = self.absolute-position.y + self.mouse-y;
+                    Columns.carry(root.p.x + self.mouse-x, root.p.y + self.mouse-y);
+                }
+            }
+        }
+    }
+}
+
+component LayoutEditor inherits Rectangle {
+    // Where the layout begins in the window, for what is carried out of here into it.
+    in property <length> top;
+    in property <length> room-w;
+    in property <length> room-h;
+    width: 348px;
+    height: body.preferred-height;
+    border-radius: 14px;
+    background: Columns.panel;
+    border-width: 1px;
+    border-color: Columns.border;
+    if Theme.rich: Shadow { }
+    Rectangle { border-radius: 13px; x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; background: Columns.panel; }
+    TouchArea { }
+    body := VerticalLayout {
+        padding: 16px;
+        spacing: 14px;
+        Rectangle {
+            height: 20px;
+            Text { x: 0; text: "Edit layout"; font-size: 15px; font-weight: 700; color: Columns.fg; vertical-alignment: center; }
+            Text { x: parent.width - self.preferred-width; text: "Drag a panel, or a card into one"; font-size: 13px; color: Columns.muted; vertical-alignment: center; }
+            title := TouchArea {
+                property <length> from-x;
+                property <length> from-y;
+                mouse-cursor: grab;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.from-x = self.mouse-x; self.from-y = self.mouse-y; } }
+                moved => {
+                    if (self.pressed) {
+                        Columns.editor-x = clamp(Columns.editor-x - (self.mouse-x - self.from-x), -18px, max(0px, root.room-w - 380px));
+                        Columns.editor-y = clamp(Columns.editor-y - (self.mouse-y - self.from-y), -40px, max(0px, root.room-h - root.height - 48px));
+                    }
+                }
+            }
+        }
+        Rectangle {
+            height: 154px;
+            for k[i] in Columns.kinds: Rectangle {
+                x: mod(i, 2) * 161px;
+                y: floor(i / 2) * 40px;
+                width: i == Columns.kinds.length - 1 && mod(i, 2) == 0 ? 316px : 155px;
+                height: 34px;
+                border-radius: 8px;
+                background: k.on || card.has-hover ? Theme.accent-container : Columns.raised;
+                Image { x: 10px; width: 16px; height: 16px; source: Glyphs.of(k.icon); colorize: k.on || card.has-hover ? Theme.on-accent-container : Columns.fg; }
+                Text { x: 36px; text: k.label; font-size: 13px; color: k.on || card.has-hover ? Theme.on-accent-container : Columns.fg; vertical-alignment: center; }
+                card := TouchArea {
+                    property <length> from-x;
+                    property <length> from-y;
+                    property <bool> held;
+                    mouse-cursor: grab;
+                    pointer-event(e) => {
+                        if (e.button != PointerEventButton.left) { return; }
+                        if (e.kind == PointerEventKind.down) { self.from-x = self.mouse-x; self.from-y = self.mouse-y; self.held = false; }
+                        if (e.kind == PointerEventKind.up) {
+                            if (self.held) { Columns.drop(-1, k.key); } else { Columns.edit("kind:" + k.key); }
+                            self.held = false;
+                            Columns.held = "";
+                        }
+                    }
+                    moved => {
+                        if (self.pressed && !self.held && abs(self.mouse-x - self.from-x) + abs(self.mouse-y - self.from-y) > 6px) { self.held = true; Columns.held = k.label; }
+                        if (self.pressed && self.held) {
+                            Columns.held-x = self.absolute-position.x + self.mouse-x;
+                            Columns.held-y = self.absolute-position.y + self.mouse-y;
+                            Columns.carry(Columns.held-x, Columns.held-y - root.top);
+                        }
+                    }
+                }
+            }
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            Text { horizontal-stretch: 1; text: "The chosen panel"; font-size: 13px; color: Columns.muted; vertical-alignment: center; }
+            Tool { icon: Icons.split-right; label: "Split to the right"; clicked => { Columns.edit("right"); } }
+            Tool { icon: Icons.split-down; label: "Split downwards"; clicked => { Columns.edit("down"); } }
+            Tool { icon: Icons.trash; label: "Remove"; clicked => { Columns.edit("remove"); } }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            alignment: start;
+            for s in Columns.presets: Rectangle {
+                width: start-name.preferred-width + 20px;
+                height: 30px;
+                border-radius: 15px;
+                background: s.on ? Theme.accent-container : start.has-hover ? Columns.border : Columns.raised;
+                start-name := Text { text: s.label; font-size: 13px; color: s.on ? Theme.on-accent-container : Columns.fg; }
+                start := TouchArea { clicked => { Columns.edit("preset:" + s.key); } }
+            }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            FlatButton { text: "Undo"; enabled: Columns.can-undo; clicked => { Columns.edit("undo"); } }
+            FlatButton { text: "Copy"; clicked => { Columns.edit("copy"); } }
+            FlatButton { text: "Paste"; clicked => { clip.text = ""; clip.paste(); Columns.paste(clip.text); clip.text = ""; } }
+            Rectangle { horizontal-stretch: 1; clip := TextInput { width: 0px; height: 0px; visible: false; single-line: false; } }
+            FlatButton { text: "Done"; primary: true; clicked => { Columns.do("edit"); } }
+        }
+    }
+}
+
+component MenuBox inherits Rectangle {
+    // The arrows go from item to item and round, and Enter does the one they are on.
+    keys := FocusScope {
+        property <int> at: -1;
+        property <int> count: Columns.menu.length;
+        width: 0px;
+        height: 0px;
+        focus-on-click: false;
+        init => { self.focus(); }
+        key-pressed(e) => {
+            if (e.text == Key.Escape) { return reject; }
+            if (e.text == Key.DownArrow || e.text == Key.Tab) { self.at = self.at + 1 >= self.count ? 0 : self.at + 1; }
+            else if (e.text == Key.UpArrow || e.text == Key.Backtab) { self.at = self.at <= 0 ? self.count - 1 : self.at - 1; }
+            else if (e.text == Key.Home || e.text == Key.PageUp) { self.at = 0; }
+            else if (e.text == Key.End || e.text == Key.PageDown) { self.at = self.count - 1; }
+            else if ((e.text == "\n" || e.text == " ") && self.at >= 0 && self.at < self.count) {
+                // What opens another list starts at the top of it.
+                if (Columns.menu[self.at].key == "back" || Columns.menu[self.at].more) {
+                    Columns.pick(Columns.menu[self.at].key);
+                    self.at = 0;
+                } else { Columns.pick(Columns.menu[self.at].key); }
+            }
+            accept
+        }
+    }
+    TouchArea {
+        pointer-event(e) => { if (e.kind == PointerEventKind.down) { Columns.menu-shown = false; } }
+        scroll-event(e) => { accept }
+    }
+    box := Rectangle {
+        property <length> most: root.height - 16px;
+        width: 232px;
+        height: min(Columns.menu-tall, self.most);
+        x: clamp(Columns.menu-x, 8px, max(8px, root.width - self.width - 8px));
+        y: clamp(Columns.menu-y, 8px, max(8px, root.height - self.height - 8px));
+        border-radius: 6px;
+        background: Columns.panel;
+        border-width: 1px;
+        border-color: Columns.border;
+        if Theme.rich: Shadow { }
+        Rectangle { x: 1px; y: 1px; width: parent.width - 2px; height: parent.height - 2px; border-radius: 5px; background: Columns.panel; }
+        TouchArea { }
+        rows := Flickable {
+            function follow(y: length) {
+                if (y < self.absolute-position.y) { self.content-y += self.absolute-position.y + 6px - y; }
+                else if (y + 32px > self.absolute-position.y + self.height) { self.content-y -= y + 32px - self.absolute-position.y - self.height; }
+            }
+            content-height: Columns.menu-tall;
+            VerticalLayout {
+                padding: 5px;
+                alignment: start;
+                for e[i] in Columns.menu: VerticalLayout {
+                    if e.line: Rectangle { height: 9px; Rectangle { height: 1px; background: Columns.border; } }
+                    Rectangle {
+                        height: 26px;
+                        border-radius: 4px;
+                        property <bool> lit: keys.at == i;
+                        changed lit => { if (self.lit) { rows.follow(self.absolute-position.y); } }
+                        background: ta.has-hover || self.lit ? Theme.accent-container : transparent;
+                        accessible-role: button;
+                        accessible-label: e.label;
+                        accessible-action-default => { Columns.pick(e.key); }
+                        if e.icon != "" || e.checked: Image { x: 8px; width: 14px; height: 14px; source: e.check ? Icons.check : Glyphs.of(e.icon); colorize: ta.has-hover || parent.lit ? Theme.on-accent-container : Columns.muted; }
+                        Text { x: 30px; width: parent.width - 50px; text: e.label; font-size: 12.5px; color: ta.has-hover || parent.lit ? Theme.on-accent-container : Columns.fg; vertical-alignment: center; overflow: elide; }
+                        if e.more: Image { x: parent.width - 18px; width: 9px; height: 9px; source: Icons.next; colorize: Columns.muted; }
+                        ta := TouchArea { clicked => { Columns.pick(e.key); } }
+                    }
+                }
+            }
+        }
+    }
+}
+
+component DetailsBox inherits Rectangle {
+    in property <bool> leaving;
+    Scrim { leaving: root.leaving; }
+    first := KeysIn { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Columns.details = false; } scroll-event(e) => { accept } }
+    Sheet {
+        leaving: root.leaving;
+        width: 460px;
+        height: body.preferred-height;
+        fill: Columns.panel;
+        TouchArea { }
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 18px;
+            HorizontalLayout {
+                spacing: 16px;
+                Rectangle {
+                    width: 84px;
+                    height: 84px;
+                    border-radius: 8px;
+                    background: Columns.raised;
+                    clip: true;
+                    if Columns.d-has-cover: Image { width: 84px; height: 84px; source: Columns.d-cover; }
+                    if !Columns.d-has-cover: Image { width: 30px; height: 30px; source: Icons.note; colorize: Columns.muted; }
+                }
+                VerticalLayout {
+                    alignment: center;
+                    spacing: 3px;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    Text { text: Columns.d-title; font-size: 18px; font-weight: 700; color: Columns.fg; overflow: elide; }
+                    Text { text: Columns.d-artist; font-size: 14px; color: Columns.muted; overflow: elide; }
+                    Text { text: Columns.d-album; font-size: 13px; color: Columns.muted; overflow: elide; }
+                }
+            }
+            Rectangle {
+                height: 92px;
+                for f[i] in Columns.d-facts: Rectangle {
+                    x: mod(i, 2) * 210px;
+                    y: floor(i / 2) * 48px;
+                    width: 202px;
+                    height: 44px;
+                    border-radius: 8px;
+                    background: Columns.raised;
+                    Text { x: 12px; y: 5px; text: f.label; font-size: 11px; color: Columns.muted; }
+                    Text { x: 12px; y: 20px; width: parent.width - 20px; text: f.value; font-size: 13px; font-weight: 500; color: Columns.fg; overflow: elide; }
+                }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                Button { height: 36px; text: "Play less like this"; clicked => { Columns.pick("less"); } }
+                Button { height: 36px; text: "Hide the artist"; clicked => { Columns.pick("block-artist"); } }
+                Rectangle { horizontal-stretch: 1; }
+                Button { height: 36px; ghost: true; text: "Close"; clicked => { Columns.details = false; } }
+            }
+        }
+    }
+    KeysRound { round => { first.focus(); } }
+}
+
+component NamingBox inherits Rectangle {
+    in property <bool> leaving;
+    Scrim { leaving: root.leaving; }
+    TouchArea { enabled: !root.leaving; clicked => { Columns.naming = false; } scroll-event(e) => { accept } }
+    Sheet {
+        leaving: root.leaving;
+        width: 420px;
+        height: body.preferred-height;
+        fill: Columns.panel;
+        TouchArea { }
+        body := VerticalLayout {
+            padding: 24px;
+            spacing: 16px;
+            Text { text: Columns.name-was == "" ? "New playlist" : "Rename playlist"; font-size: 17px; font-weight: 700; color: Columns.fg; }
+            name := Box { height: 38px; placeholder: "Playlist name"; accepted(t) => { Columns.named(t); } left => { Columns.naming = false; } init => { self.text = Columns.name-was; self.take(); } }
+            HorizontalLayout {
+                alignment: end;
+                spacing: 8px;
+                Button { height: 36px; ghost: true; text: "Cancel"; clicked => { Columns.naming = false; } }
+                Button { height: 36px; primary: true; text: Columns.name-was == "" ? "Create" : "Rename"; clicked => { Columns.named(name.text); } }
+            }
+        }
+    }
+    KeysRound { round => { name.take(); } }
+}
+
+export component ColumnsShell inherits Rectangle {
+    // The keyboard goes back to the window's own keys.
+    callback keys-back();
+    background: Columns.bg;
+    // Nothing of the window under it hears the pointer.
+    TouchArea { changed has-hover => { Nav.on-bar = false; } }
+    Toolbar { x: 0; y: 0; width: 100%; keys-back => { root.keys-back(); } }
+    Tabs { x: 0; y: 40px; width: 100%; }
+    room := Rectangle {
+        x: 0;
+        y: 72px;
+        width: root.width;
+        height: max(0px, root.height - 72px - 24px);
+        clip: true;
+        changed width => { Columns.sized(self.width, self.height); }
+        changed height => { Columns.sized(self.width, self.height); }
+        init => { Columns.sized(self.width, self.height); }
+        for p[i] in Columns.panels: PanelBox { p: p; number: i; keys-back => { root.keys-back(); } }
+        for b[i] in Columns.bars: Rectangle {
+            x: b.x;
+            y: b.y;
+            width: b.w;
+            height: b.h;
+            background: pull.has-hover || pull.pressed ? Theme.accent : Columns.border;
+            pull := TouchArea {
+                mouse-cursor: b.down ? row-resize : col-resize;
+                moved => { if (self.pressed) { Columns.pull(i, b.x + self.mouse-x, b.y + self.mouse-y); } }
+                pointer-event(e) => { if (e.kind == PointerEventKind.up) { Columns.pulled(); } }
+            }
+        }
+    }
+    Rectangle {
+        x: 0;
+        y: root.height - 24px;
+        width: 100%;
+        height: 24px;
+        background: Columns.bg;
+        Rectangle { x: 0; y: 0; width: 100%; height: 1px; background: Columns.border; }
+        Text { x: 8px; width: max(0px, parent.width - totals.preferred-width - 32px); text: Columns.status; font-size: 11.5px; color: Columns.muted; vertical-alignment: center; overflow: elide; }
+        totals := Text { x: parent.width - self.preferred-width - 8px; text: Columns.totals; font-size: 11.5px; color: Columns.muted; vertical-alignment: center; }
+    }
+    if Columns.editing: LayoutEditor {
+        x: root.width - self.width - 20px - Columns.editor-x;
+        y: root.height - self.height - 44px - Columns.editor-y;
+        top: 72px;
+        room-w: root.width;
+        room-h: root.height;
+    }
+    if Columns.held != "": Rectangle {
+        x: Columns.held-x + 12px;
+        y: Columns.held-y + 10px;
+        width: carried.preferred-width + 20px;
+        height: 26px;
+        border-radius: 5px;
+        background: Theme.accent;
+        carried := Text { text: Columns.held; font-size: 12px; font-weight: 600; color: Theme.on-accent; }
+    }
+    if Columns.menu-shown: MenuBox { width: 100%; height: 100%; }
+    details-goes := Fading { open: Columns.details; }
+    if Columns.details || details-goes.held: DetailsBox { leaving: !Columns.details; width: 100%; height: 100%; }
+    naming-goes := Fading { open: Columns.naming; }
+    if Columns.naming || naming-goes.held: NamingBox { leaving: !Columns.naming; width: 100%; height: 100%; }
+    // What had the keyboard goes with these.
+    property <bool> over: Columns.menu-shown || Columns.details || Columns.naming;
+    changed over => { if (!self.over) { root.keys-back(); } }
+}

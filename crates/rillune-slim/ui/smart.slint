@@ -1,0 +1,392 @@
+// The window a playlist that fills itself is made in, after its board: its rules at the left,
+// and at the right the songs it would have now, each with why it is there.
+
+import { ListView } from "std-widgets.slint";
+import { Theme, Reach, Reached, KeysIn, KeysRound, RowKeys, Lit, More } from "theme.slint";
+import { Icons } from "icons.slint";
+import { Fills, RuleRow, Menu } from "state.slint";
+import { Button, Cover, Scrim, Sheet } from "widgets.slint";
+
+// One of a few, side by side, in a tray: "all of these" or "any of these".
+export component Strip inherits Rectangle {
+    in property <[string]> words;
+    in property <int> at;
+    in property <bool> enabled: true;
+    callback pick(int);
+    height: 42px;
+    width: tray.preferred-width;
+    border-radius: 14px * Theme.corner;
+    background: Theme.raised;
+    opacity: root.enabled ? 1 : 0.5;
+    tray := HorizontalLayout {
+        padding: 3px;
+        spacing: 3px;
+        for w[i] in root.words: Rectangle {
+            property <bool> on: root.at == i;
+            width: word.preferred-width + 32px;
+            border-radius: 11px * Theme.corner;
+            background: self.on ? (ta.has-hover ? Theme.accent.brighter(6%) : Theme.accent) : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+            animate background { duration: Theme.t-hover; }
+            accessible-role: radio-button;
+            accessible-label: w;
+            accessible-checked: self.on;
+            accessible-enabled: root.enabled;
+            accessible-action-default => { if (root.enabled) { root.pick(i); } }
+            word := Text { text: w; font-size: 14px; font-weight: parent.on ? 600 : 500; color: parent.on ? Theme.on-accent : Theme.foreground; horizontal-alignment: center; vertical-alignment: center; }
+            ta := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { root.pick(i); } }
+            Reach { radius: parent.border-radius; away: 3px; enabled: root.enabled; used => { root.pick(i); } }
+        }
+    }
+}
+
+// A box that opens what can be chosen for it, as a menu under it.
+component Pick inherits Rectangle {
+    in property <string> text;
+    in property <string> label;
+    in property <bool> wrong;
+    in property <bool> opens: true;
+    in property <length> inset: 14px;
+    callback open();
+    height: 42px;
+    border-radius: 12px * Theme.corner;
+    background: ta.pressed ? Theme.highest : ta.has-hover ? Theme.highest.mix(Theme.raised, 50%) : Theme.raised;
+    animate background { duration: Theme.t-hover; }
+    border-width: root.wrong ? 1px : 0px;
+    border-color: Theme.danger;
+    accessible-role: button;
+    accessible-label: root.label + ": " + root.text;
+    accessible-action-default => { root.press(); }
+    function press() {
+        Menu.x = root.absolute-position.x;
+        Menu.y = root.absolute-position.y + root.height + 6px;
+        root.open();
+    }
+    HorizontalLayout {
+        padding-left: root.inset;
+        padding-right: 12px;
+        spacing: 6px;
+        Text { text: root.text; font-size: 14px; color: Theme.foreground; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+        if root.opens: Image { y: (parent.height - self.height) / 2; width: 18px; height: 18px; source: Icons.chevron-down; colorize: Theme.muted; }
+    }
+    ta := TouchArea { mouse-cursor: pointer; clicked => { root.press(); } }
+    Reach { radius: root.border-radius; away: 2px; used => { root.press(); } }
+}
+
+// A box that is written in.
+component Write inherits Rectangle {
+    in property <string> given;
+    in property <string> label;
+    in property <string> hint;
+    in property <string> after;   // said behind it: "minutes"
+    in property <bool> wrong;
+    callback typed(string);
+    height: 42px;
+    border-radius: 12px * Theme.corner;
+    background: Theme.raised;
+    border-width: input.has-focus ? 2px : root.wrong ? 1px : 0px;
+    border-color: input.has-focus ? Theme.lit : Theme.danger;
+    changed given => { if (input.text != root.given) { input.text = root.given; } }
+    TouchArea { mouse-cursor: text; clicked => { input.focus(); } }
+    HorizontalLayout {
+        padding-left: 14px;
+        padding-right: 6px;
+        spacing: 6px;
+        Rectangle {
+            horizontal-stretch: root.after == "" ? 1 : 0;
+            min-width: root.after == "" ? 20px : clamp(input.preferred-width + 2px, 16px, 80px);
+            clip: true;
+            if input.text == "": Text { x: 0; text: root.hint; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
+            input := TextInput {
+                width: parent.width;
+                height: parent.height;
+                font-size: 14px;
+                color: Theme.foreground;
+                vertical-alignment: center;
+                single-line: true;
+                selection-background-color: Theme.accent.transparentize(0.6);
+                accessible-role: text-input;
+                accessible-label: root.label;
+                init => { self.text = root.given; }
+                edited => { root.typed(self.text); }
+                changed has-focus => {
+                    if (!self.has-focus) { return; }
+                    Reached.left = root.absolute-position.x;
+                    Reached.top = root.absolute-position.y;
+                    Reached.tall = root.height;
+                    Reached.times += 1;
+                }
+            }
+        }
+        if root.after != "": Text { text: root.after; font-size: 14px; color: Theme.foreground; vertical-alignment: center; overflow: elide; horizontal-stretch: 1; min-width: 0px; }
+    }
+}
+
+component RuleLine inherits HorizontalLayout {
+    in property <RuleRow> r;
+    in property <int> index;
+    in property <length> first;
+    in property <length> second;
+    callback dropped(bool);
+    height: 42px;
+    spacing: 10px;
+    Pick { width: root.first; text: root.r.field; label: "Rule " + (root.index + 1); open => { Fills.offer("field", root.index); } }
+    Pick { width: root.second; text: root.r.op; label: "How"; open => { Fills.offer("op", root.index); } }
+    if root.r.kind == "none": Rectangle { horizontal-stretch: 1; }
+    if root.r.kind == "yes": Pick { horizontal-stretch: 1; opens: false; text: root.r.value; label: root.r.field; open => { Fills.flip(root.index); } }
+    if root.r.kind == "choice": Pick { horizontal-stretch: 1; wrong: root.r.wrong; text: root.r.value; label: root.r.field; open => { Fills.offer("value", root.index); } }
+    // A genre can be written, or taken from those the files have.
+    if root.r.kind == "text" || root.r.kind == "number" || root.r.kind == "length": Write {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        wrong: root.r.wrong;
+        given: root.r.value;
+        label: root.r.field;
+        hint: root.r.kind == "text" ? "Write it here" : "0";
+        after: root.r.kind == "length" && !root.r.two ? (root.r.value == "1" ? "minute" : "minutes") : "";
+        typed(t) => { Fills.typed(root.index, false, t); }
+    }
+    if root.r.kind == "text" && root.r.field == "Genre" && Fills.genres: Pick { width: 46px; text: ""; label: "Genres in your files"; open => { Fills.offer("value", root.index); } }
+    if root.r.two: Text { text: "and"; font-size: 14px; color: Theme.muted; vertical-alignment: center; }
+    if root.r.two: Write {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        wrong: root.r.wrong;
+        given: root.r.to;
+        label: "and at most";
+        typed(t) => { Fills.typed(root.index, true, t); }
+    }
+    if root.r.kind == "ago": Rectangle {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        border-radius: 12px * Theme.corner;
+        background: Theme.raised;
+        HorizontalLayout {
+            Write { width: 24px + max(1, root.r.value.character-count) * 9px; background: transparent; wrong: root.r.wrong; given: root.r.value; label: root.r.field; hint: "0"; typed(t) => { Fills.typed(root.index, false, t); } }
+            Pick { horizontal-stretch: 1; min-width: 0px; inset: 2px; text: (root.r.value == "1" ? (root.r.unit == "days" ? "day" : root.r.unit == "weeks" ? "week" : root.r.unit == "months" ? "month" : "year") : root.r.unit) + " ago"; label: "Counted in"; open => { Fills.offer("unit", root.index); } }
+        }
+    }
+    Rectangle {
+        width: 36px;
+        height: 36px;
+        y: 3px;
+        border-radius: 18px;
+        background: xt.pressed ? Theme.pressed : xt.has-hover ? Theme.hover : transparent;
+        accessible-role: button;
+        accessible-label: "Take rule " + (root.index + 1) + " away";
+        accessible-action-default => { root.dropped(false); }
+        Image { width: 16px; height: 16px; source: Icons.close; colorize: xt.has-hover ? Theme.foreground : Theme.muted; }
+        xt := TouchArea { mouse-cursor: pointer; clicked => { root.dropped(false); } }
+        Reach { radius: 18px; away: 0px; says: "Take this rule away"; used => { root.dropped(true); } }
+    }
+}
+
+export component SmartLayer inherits Rectangle {
+    in property <bool> leaving;
+    property <length> side: card.width >= 1000px ? 360px : 288px;
+    property <length> room: card.width - root.side - 64px;
+    Scrim {
+        leaving: root.leaving;
+        property <length> from: ceil((card.y + card.solid-from) / 1px) * 1px;
+        property <length> to: floor((card.y + card.solid-to) / 1px) * 1px;
+        hole-x: ceil(card.x / 1px) * 1px + 2px;
+        hole-y: self.from;
+        hole-width: card.still ? floor((card.x + card.width) / 1px) * 1px - 2px - self.hole-x : 0px;
+        hole-height: max(0px, self.to - self.from);
+    }
+    first := KeysIn { leaving: root.leaving; }
+    // A press beside it does not throw away what was made: Cancel and Esc do.
+    TouchArea { enabled: !root.leaving; }
+    card := Sheet {
+        leaving: root.leaving;
+        width: min(1040px, root.width - 64px);
+        height: min(660px, root.height - 64px);
+        radius: 24px * Theme.corner;
+        fill: Theme.low;
+        rise: 18px;
+        TouchArea { }
+        HorizontalLayout {
+            VerticalLayout {
+                width: card.width - root.side;
+                padding-top: 30px;
+                padding-bottom: 30px;
+                HorizontalLayout {
+                    height: 64px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 16px;
+                    Rectangle {
+                        width: 60px;
+                        Cover { y: 2px; width: 60px; height: 60px; border-radius: 14px * Theme.corner; source: Fills.cover; has-cover: Fills.has-cover; fallback: Icons.filter; }
+                    }
+                    VerticalLayout {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        alignment: center;
+                        spacing: 2px;
+                        Rectangle {
+                            height: 34px;
+                            nt := TouchArea { mouse-cursor: text; clicked => { name.focus(); } }
+                            if name.text == "": Text { x: 0; text: "Name it"; font-size: 26px; font-weight: 700; color: Theme.muted.transparentize(0.3); vertical-alignment: center; }
+                            name := TextInput {
+                                width: parent.width;
+                                height: parent.height;
+                                font-size: 26px;
+                                font-weight: 700;
+                                color: Theme.foreground;
+                                vertical-alignment: center;
+                                single-line: true;
+                                selection-background-color: Theme.accent.transparentize(0.6);
+                                accessible-role: text-input;
+                                accessible-label: "The playlist's name";
+                                text <=> Fills.name;
+                                edited => { Fills.named(self.text); }
+                                accepted => { Fills.make(); }
+                                init => { if (Fills.name == "") { self.focus(); } }
+                            }
+                            Rectangle { y: parent.height - 1px; height: name.has-focus ? 2px : 1px; background: name.has-focus ? Theme.lit : nt.has-hover ? Theme.border : transparent; }
+                        }
+                        Text { text: Fills.says; font-size: 14px; color: Theme.muted; overflow: elide; }
+                    }
+                }
+                Rectangle { height: 14px; }
+                Rectangle {
+                    vertical-stretch: 1;
+                    view := Flickable {
+                        // It follows the keyboard, and shows a rule that has just been added.
+                        property <int> came: Reached.times;
+                        property <int> added: Fills.added;
+                        property <bool> grows;
+                        changed came => {
+                            if (Reached.left > card.absolute-position.x + card.width - root.side) { return; }
+                            if (Reached.top > self.absolute-position.y + self.height + 12px) { return; }
+                            if (Reached.top < self.absolute-position.y + 8px) { self.content-y = min(0px, self.content-y + self.absolute-position.y + 12px - Reached.top); }
+                            else if (Reached.top + Reached.tall + 8px > self.absolute-position.y + self.height) { self.content-y = max(min(0px, self.height - self.content-height), self.content-y - (Reached.top + Reached.tall + 12px - self.absolute-position.y - self.height)); }
+                        }
+                        changed added => { self.grows = true; }
+                        changed content-height => {
+                            if (self.grows) { self.grows = false; self.content-y = min(0px, self.height - self.content-height); }
+                            else if (self.content-y < min(0px, self.height - self.content-height)) { self.content-y = min(0px, self.height - self.content-height); }
+                        }
+                        content-width: self.width;
+                        content-height: rules.preferred-height;
+                        rules := VerticalLayout {
+                            width: parent.width;
+                            padding-left: 32px;
+                            padding-right: 32px;
+                            padding-top: 12px;
+                            padding-bottom: 14px;
+                            spacing: 18px;
+                            alignment: start;
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 12px;
+                                Text { text: "Songs that fit"; font-size: 14px; font-weight: 600; color: Theme.foreground; vertical-alignment: center; }
+                                Strip { words: ["all of these", "any of these"]; at: Fills.all ? 0 : 1; pick(i) => { Fills.every(i == 0); } }
+                            }
+                            for r[i] in Fills.rules: RuleLine {
+                                r: r;
+                                index: i;
+                                first: min(190px, root.room * 0.31);
+                                second: min(170px, root.room * 0.28);
+                                dropped(keyed) => { if (keyed) { add.take(); } Fills.drop(i); }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                add := Rectangle {
+                                    public function take() { ar.focus(); }
+                                    function press() {
+                                        Menu.x = self.absolute-position.x;
+                                        Menu.y = self.absolute-position.y + self.height + 6px;
+                                        Fills.offer("add", 0);
+                                    }
+                                    width: 129px;
+                                    height: 38px;
+                                    border-radius: 19px;
+                                    background: at.pressed ? Theme.highest : at.has-hover ? Theme.highest.mix(Theme.raised, 50%) : Theme.raised;
+                                    accessible-role: button;
+                                    accessible-label: "Add a rule";
+                                    accessible-action-default => { self.press(); }
+                                    Image { x: 18px; width: 16px; height: 16px; source: Icons.add; colorize: Theme.foreground; }
+                                    Text { x: 42px; text: "Add a rule"; font-size: 14px; font-weight: 600; color: Theme.foreground; vertical-alignment: center; }
+                                    at := TouchArea { mouse-cursor: pointer; clicked => { add.press(); } }
+                                    ar := Reach { radius: 19px; away: 2px; used => { add.press(); } }
+                                }
+                            }
+                            HorizontalLayout {
+                                alignment: start;
+                                spacing: 10px;
+                                Pick { width: min(210px, root.room * 0.42); text: Fills.order; label: "In this order"; open => { Fills.offer("order", 0); } }
+                                Pick { width: min(210px, root.room * 0.42); text: Fills.limit; label: "How many"; open => { Fills.offer("limit", 0); } }
+                            }
+                        }
+                    }
+                    More { y: parent.height - self.height; width: parent.width; ground: Theme.low; shown: view.content-height + view.content-y > view.height + 2px; }
+                }
+                Rectangle { height: 12px; }
+                HorizontalLayout {
+                    height: 40px;
+                    padding-left: 32px;
+                    padding-right: 32px;
+                    spacing: 12px;
+                    Button { primary: true; enabled: Fills.ready && !Fills.saving; text: Fills.editing ? "Save the rules" : "Make the playlist"; clicked => { Fills.make(); } }
+                    Button { ghost: true; text: "Cancel"; clicked => { Fills.shown = false; } }
+                    Text { text: Fills.trouble; font-size: 13px; color: Theme.muted; vertical-alignment: center; wrap: word-wrap; horizontal-stretch: 1; min-width: 0px; accessible-role: text; }
+                }
+            }
+            Rectangle {
+                width: root.side;
+                background: Theme.lowest;
+                VerticalLayout {
+                    padding-top: 30px;
+                    padding-bottom: 12px;
+                    HorizontalLayout { padding-left: 24px; padding-right: 24px; Text { text: Fills.count == "" ? "Looking for songs" : Fills.count; font-size: 18px; font-weight: 600; color: Theme.foreground; overflow: elide; height: 24px; } }
+                    HorizontalLayout { padding-left: 24px; padding-right: 24px; padding-top: 4px; Text { text: Fills.life; font-size: 14px; color: Theme.muted; wrap: word-wrap; min-width: 0px; } }
+                    Rectangle { height: 12px; }
+                    Rectangle {
+                        vertical-stretch: 1;
+                        keys := RowKeys {
+                            count: Fills.songs.length;
+                            width: parent.width;
+                            height: parent.height;
+                            show(i) => {
+                                if (i * 56px < -list.content-y) { list.content-y = -i * 56px; }
+                                else if ((i + 1) * 56px > list.visible-height - list.content-y) { list.content-y = list.visible-height - (i + 1) * 56px; }
+                            }
+                            list := ListView {
+                                x: 12px;
+                                width: parent.width - 12px;
+                                height: parent.height;
+                                for s[i] in Fills.songs: Rectangle {
+                                    height: 56px;
+                                    border-radius: 10px * Theme.corner;
+                                    accessible-role: list-item;
+                                    accessible-label: s.title + ", " + s.artist + ", " + Fills.reasons[i];
+                                    HorizontalLayout {
+                                        padding-left: 12px;
+                                        padding-right: 24px;
+                                        spacing: 12px;
+                                        Rectangle {
+                                            width: 44px;
+                                            Cover { width: 44px; height: 44px; border-radius: 8px * Theme.corner; source: s.cover; has-cover: s.has-cover; }
+                                        }
+                                        VerticalLayout {
+                                            alignment: center;
+                                            horizontal-stretch: 1;
+                                            min-width: 0px;
+                                            preferred-width: 0px;
+                                            Text { text: s.title; font-size: 14px; font-weight: 600; color: Theme.foreground; overflow: elide; }
+                                            Text { text: root.side < 340px ? Fills.reasons[i] + " · " + s.artist : s.artist; font-size: 13px; color: Theme.muted; overflow: elide; }
+                                        }
+                                        if root.side >= 340px: Text { text: Fills.reasons[i]; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
+                                    }
+                                    if keys.lit == i: Lit { border-radius: parent.border-radius; }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    KeysRound { round => { first.focus(); } }
+}
