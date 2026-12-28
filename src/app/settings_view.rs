@@ -7,6 +7,26 @@ const TABS: [&str; 5] = ["Look", "Sound", "Music and services", "Shortcuts", "Ab
 // The stacked nav row is measured against the number of categories, so the list
 // and the measurement may never drift apart.
 const _: () = assert!(TABS.len() == crate::theme::SETTINGS_TABS);
+/// What the search finds each page by, besides its name.
+const TAB_WORDS: [&str; 5] = [
+    "accent colour color palette theme brightness dark light corners text size rows layout sidebar play bar lyrics typeface visualizer motion window arrangement cover",
+    "automix mix dj crossfade transition output device exclusive offline autoplay similar songs loudness normalize recommendations lyrics translate deepl phone",
+    "computer folder search source quality streaming import playlist discord last.fm scrobble downloads browser sign-in tools server account",
+    "keyboard keys hotkeys media any app",
+    "updates version tray",
+];
+/// Whether a page has what is searched for: every word typed begins one of its words.
+fn tab_has(tab: usize, filter: &str) -> bool {
+    let filter = filter.trim().to_lowercase();
+    let label = TABS[tab].to_lowercase();
+    label.contains(&filter)
+        || filter.split_whitespace().all(|typed| label.split_whitespace().chain(TAB_WORDS[tab].split_whitespace()).any(|word| word.starts_with(typed)))
+}
+/// The page on show: the one chosen, or the first that has what is searched for.
+fn tab_shown(chosen: usize, filter: &str) -> usize {
+    let chosen = chosen.min(TABS.len() - 1);
+    if tab_has(chosen, filter) { chosen } else { (0..TABS.len()).find(|tab| tab_has(*tab, filter)).unwrap_or(chosen) }
+}
 const NAV_GLYPHS: [&str; 5] = [
     "palette",
     "headphones",
@@ -140,17 +160,9 @@ impl PlayerApp {
                     .child(icon("search").size(px(18.)).text_color(self.muted()))
                     .child(Input::new(&self.settings_filter).flex_1().min_w_0()),
             );
-        let filter = self.settings_filter.read(cx).value().to_lowercase();
-        let shown = TABS
-            .into_iter()
-            .enumerate()
-            .filter(|(_, label)| filter.is_empty() || label.to_lowercase().contains(&filter))
-            .collect::<Vec<_>>();
-        let tab = shown
-            .iter()
-            .find(|(_, label)| TABS[self.settings_tab] == *label)
-            .map_or(0, |(index, _)| *index);
-        for (index, label) in shown {
+        let filter = self.settings_filter.read(cx).value().to_string();
+        let tab = tab_shown(self.settings_tab, &filter);
+        for (index, label) in TABS.into_iter().enumerate().filter(|(index, _)| tab_has(*index, &filter)) {
             let selected = index == tab;
             nav = nav.child(
                 div()
@@ -217,8 +229,9 @@ impl PlayerApp {
             .flex()
             .flex_col()
             .gap(px(crate::theme::SETTINGS_SECTIONS_GAP));
-        let tab = self.settings_tab.min(TABS.len() - 1);
-        let body = match self.settings_tab {
+        // What was searched for is shown at once, whichever page it is on.
+        let tab = tab_shown(self.settings_tab, &self.settings_filter.read(cx).value());
+        let body = match tab {
             0 => self.appearance(pane, cx),
             1 => self.playback(pane, cx),
             2 => self.connections(pane, cx),
@@ -617,6 +630,10 @@ impl PlayerApp {
             "tint" => self.settings.tint_background = on,
             "sidebar" => self.settings.sidebar_expanded = on,
             "autoplay" => self.settings.autoplay = on,
+            "automix" => {
+                self.settings.automix = on;
+                self.apply_audio(cx);
+            }
             "normalize" => {
                 self.settings.normalize = on;
                 self.apply_audio(cx);
@@ -647,7 +664,7 @@ impl PlayerApp {
             "offline" => {
                 self.settings.offline = on;
                 if on {
-                    self.seek.cancel();
+                    self.forget_search();
                     self.home_worker.cancel();
                     self.radio_worker.cancel();
                     self.searching = false;
@@ -1230,6 +1247,11 @@ impl PlayerApp {
             pane,
             "What comes next",
             vec![
+                    self.item(
+                        "Automix",
+                        Some(super::automix::ABOUT.into()),
+                        self.toggle("automix", self.settings.automix, cx),
+                    ),
                     self.item(
                         "Work offline",
                         None,
@@ -2116,5 +2138,28 @@ impl PlayerApp {
             ));
         }
         rows
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{TABS, tab_has, tab_shown};
+
+    #[test]
+    fn automix_is_found_by_every_word_for_it() {
+        for typed in ["automix", "Mix", "dj", "crossfade", "transition", "auto", " mix "] {
+            assert_eq!(TABS[tab_shown(0, typed)], "Sound", "{typed}");
+        }
+    }
+
+    #[test]
+    fn the_page_chosen_stays_while_it_has_what_is_typed() {
+        assert_eq!(tab_shown(3, ""), 3);
+        assert_eq!(tab_shown(0, "lyrics"), 0);
+        assert_eq!(tab_shown(1, "lyrics"), 1);
+        assert_eq!(TABS[tab_shown(0, "about")], "About");
+        // Nothing found leaves the page as it is, and the list of pages empty.
+        assert_eq!(tab_shown(2, "zzz"), 2);
+        assert!((0..TABS.len()).all(|tab| !tab_has(tab, "zzz")));
     }
 }

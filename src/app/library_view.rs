@@ -524,17 +524,12 @@ impl PlayerApp {
                             ),
                     )
                     .child(
-                        div()
+                        self.artist_links("panel", &track, self.foreground(), cx)
                             .w_full()
-                            .text_align(TextAlign::Center)
+                            .justify_center()
                             .text_size(desktop::fs(crate::theme::RIGHT_PANEL_ARTIST))
                             .text_color(self.muted())
-                            .truncate()
-                            .child(if track.artist.is_empty() {
-                                "Select a track to listen".into()
-                            } else {
-                                track.artist.clone()
-                            }),
+                            .when(track.title.is_empty(), |line| line.child("Select a track to listen")),
                     ),
             );
         if self.lyrics_panel {
@@ -1059,11 +1054,9 @@ impl PlayerApp {
                                     }),
                             )
                             .child(
-                                div()
+                                self.artist_links("bar", &track, self.foreground(), cx)
                                     .text_size(desktop::fs(crate::theme::SUBTITLE))
-                                    .text_color(self.muted())
-                                    .truncate()
-                                    .child(track.artist.clone()),
+                                    .text_color(self.muted()),
                             ),
                     )
                     .child(
@@ -1085,8 +1078,11 @@ impl PlayerApp {
                     .gap(px(if compact { 0. } else { 8. }))
                     .child(
                         div()
+                            .relative()
+                            .w_full()
                             .flex()
                             .items_center()
+                            .justify_center()
                             .gap(px(crate::theme::CONTROL_GAP))
                             .child(
                                 self.control("shuffle", "shuffle", self.state.queue.shuffle)
@@ -1145,7 +1141,8 @@ impl PlayerApp {
                                         queue.repeat = (queue.repeat + 1) % 3;
                                         this.queue_change(cx);
                                     })),
-                            ),
+                            )
+                            .child(self.automix_in_bar(center, cx)),
                     )
                     .child(
                         div()
@@ -1622,6 +1619,39 @@ impl PlayerApp {
             .into_any_element()
     }
 
+    /// What of the search did not work, why, and a button to try again. Nothing while all is
+    /// well.
+    pub(super) fn search_failed(&self, ink: Hsla, quiet: Hsla, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let query = self.search.read(cx).value().to_string();
+        // Columns lists songs alone, so there the other half is not missed.
+        let songs_only = crate::theme::skin(&self.settings.theme) == crate::theme::Skin::Columns;
+        let cards = if songs_only { Default::default() } else { self.cards_half(self.cards.len()) };
+        let Some(super::search::Note::Failed(what, why)) = super::search::note(&query, self.songs_half(self.results.len()), cards) else {
+            return None;
+        };
+        let own = !self.search_error.is_empty() && !self.results.is_empty();
+        Some(
+            div()
+                .flex()
+                .items_center()
+                .gap(px(14.))
+                .min_w_0()
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .child(div().font_weight(FontWeight::SEMIBOLD).text_color(ink).child(what))
+                        .child(div().text_size(desktop::fs(14.)).text_color(quiet).child(if own {
+                            format!("{why} These songs are from your library.")
+                        } else {
+                            why
+                        })),
+                )
+                .child(Button::new("search-retry").outline().label("Retry").on_click(cx.listener(|this, _, _, cx| this.search_again(cx))))
+                .into_any_element(),
+        )
+    }
+
     fn search_sections(&self, cx: &mut Context<Self>) -> AnyElement {
         let query = self.search.read(cx).value().trim().to_string();
         let shelves = super::search::shelves(&self.rows);
@@ -1639,15 +1669,25 @@ impl PlayerApp {
             .overflow_y_scroll()
             .track_scroll(&self.scroll_search)
             .gap(px(crate::theme::SEARCH_SECTIONS_GAP));
-        if self.searching {
-            body = body.child(div().text_color(self.muted()).child("Searching\u{2026}"));
-        }
-        if self.rows.is_empty() && !self.searching {
-            body = body.child(div().text_color(self.muted()).child(if query.is_empty() {
-                format!("Type in the search box to look on {}.", self.source)
-            } else {
-                format!("Nothing found on {}.", self.source)
-            }));
+        // What is under the chosen chip, which is what there is to see.
+        let songs = if show("Songs") { self.rows.len() } else { 0 };
+        let of_kind = |kind: &str, many: usize| if show(kind) { many } else { 0 };
+        let found = if self.cards.is_empty() {
+            of_kind("Artists", shelves.artists.len()) + of_kind("Albums", shelves.albums.len())
+        } else {
+            self.cards.iter().filter(|c| show(chip_of(c.kind))).count()
+        };
+        let cards = found + of_kind("Playlists", playlists.len());
+        match super::search::note(&query, self.songs_half(songs), self.cards_half(cards)) {
+            None => {}
+            Some(super::search::Note::Failed(..)) => body = body.children(self.search_failed(self.foreground(), self.muted(), cx)),
+            Some(note) => {
+                body = body.child(div().text_color(self.muted()).child(match note {
+                    super::search::Note::Ask => format!("Type in the search box to look on {}.", self.source),
+                    super::search::Note::Busy(words) => words.to_owned(),
+                    _ => format!("Nothing found for \u{201c}{query}\u{201d} on {}. Try other words, or another source.", self.source),
+                }))
+            }
         }
         if !self.cards.is_empty() {
             // The service said which artists, records and playlists match, so those
@@ -1661,6 +1701,7 @@ impl PlayerApp {
                     .cloned()
                     .collect(),
                 more: String::new(),
+                ..Default::default()
             };
             use crate::source::Kind;
             for (chip, title, kinds) in [
@@ -1677,8 +1718,9 @@ impl PlayerApp {
             if show("Playlists") && !playlists.is_empty() {
                 body = body.child(self.playlist_section(&playlists, cx));
             }
-        } else {
-            // An empty shelf is left out rather than drawn as a heading over nothing.
+        } else if !self.cards_busy {
+            // The service said nothing of them, so they are read from the songs. An empty
+            // shelf is left out rather than drawn as a heading over nothing.
             if show("Artists") && !shelves.artists.is_empty() {
                 body = body.child(self.artist_section(&shelves.artists, cx));
             }
@@ -1713,6 +1755,11 @@ impl PlayerApp {
             .gap(px(crate::theme::SEARCH_ARTIST_CARDS_GAP));
         for (i, card) in cards.iter().enumerate() {
             let artist = card.name.clone();
+            // By their id at the service, if the song says it and names nobody else.
+            let known = match self.rows[card.index].credited().as_slice() {
+                [one] if !one.id.is_empty() => Some(one.clone()),
+                _ => None,
+            };
             column = column.child(
                 div()
                     .id(("search-artist", i))
@@ -1761,7 +1808,10 @@ impl PlayerApp {
                             ),
                     )
                     .on_click(cx.listener(move |this, _, window, cx| {
-                        this.search_for(&artist, window, cx);
+                        match &known {
+                            Some(credit) => this.open_credit(credit, window, cx),
+                            None => this.search_for(&artist, window, cx),
+                        }
                     })),
             );
         }
@@ -1894,6 +1944,17 @@ impl PlayerApp {
             );
         }
         self.search_section("Playlists", row.into_any_element())
+    }
+}
+
+/// The chip over the results a card belongs under.
+fn chip_of(kind: crate::source::Kind) -> &'static str {
+    use crate::source::Kind;
+    match kind {
+        Kind::Artist => "Artists",
+        Kind::Album | Kind::Single => "Albums",
+        Kind::Playlist => "Playlists",
+        Kind::Song | Kind::Video => "Songs",
     }
 }
 

@@ -30,6 +30,8 @@ const ROW: f32 = 24.;
 const COLUMNS_METERS_AT: f32 = 1320.;
 const COLUMNS_ORDER_AT: f32 = 1140.;
 const COLUMNS_CLOCK_AT: f32 = 940.;
+/// Under this the volume and the search box are shorter, so the toolbar still fits.
+const COLUMNS_ROOM_AT: f32 = 880.;
 const HEADER: f32 = 54.;
 const HEADER_ART: f32 = 40.;
 
@@ -155,6 +157,11 @@ pub(super) fn kbps(bitrate: u32) -> u32 {
     if bitrate >= 10_000 { bitrate / 1000 } else { bitrate }
 }
 
+/// Whether a song is by an artist: by them alone, or by them among others.
+fn by(t: &Track, artist: &str) -> bool {
+    t.artist.trim() == artist || t.credits.iter().any(|c| c.name.trim() == artist)
+}
+
 /// Build the list: filter by the facet, sort by the column asked for, and group
 /// consecutive songs of one record under a header.
 pub(super) fn build(
@@ -170,7 +177,7 @@ pub(super) fn build(
         .filter(|&i| {
             let t = &tracks[i];
             facet.genre.as_ref().is_none_or(|g| genre(t) == *g)
-                && facet.artist.as_ref().is_none_or(|a| t.artist.trim() == a)
+                && facet.artist.as_ref().is_none_or(|a| by(t, a))
                 && facet.album.as_ref().is_none_or(|a| t.album.trim() == a)
         })
         .collect();
@@ -362,6 +369,8 @@ pub(super) fn cell_text(key: &str, t: &Track, number: usize, plays: u32) -> Stri
 pub(super) struct ColumnsState {
     pub list: ListState,
     cache: RefCell<(u64, std::rc::Rc<Built>)>,
+    /// The page the list was last made for.
+    list_of: RefCell<String>,
     /// Song indices that are selected, the one the keyboard is on, and where a
     /// Shift-selection started.
     pub selected: BTreeSet<usize>,
@@ -417,6 +426,7 @@ impl ColumnsState {
         Self {
             list: ListState::new(0, ListAlignment::Top, px(400.)),
             cache: RefCell::new((u64::MAX, std::rc::Rc::new(Built::default()))),
+            list_of: RefCell::default(),
             selected: BTreeSet::new(),
             cursor: None,
             anchor: None,
@@ -492,7 +502,12 @@ impl PlayerApp {
             *self.columns.plays.borrow_mut() = std::rc::Rc::new(heard.into_iter().map(|(id, h)| (id, h.count)).collect());
         }
         match self.page {
-            Page::Library | Page::Home | Page::Artists | Page::Albums | Page::Remote(_) => {
+            // A page of a service lists its songs, as many as were asked for.
+            Page::Remote(_) => {
+                let songs = self.remote.iter().flat_map(|p| p.tracks.iter().take(self.remote_songs.shown));
+                std::rc::Rc::new(songs.cloned().collect())
+            }
+            Page::Library | Page::Home | Page::Artists | Page::Albums => {
                 let mut cached = self.columns.catalogue.borrow_mut();
                 if cached.0 != self.count {
                     *cached = (self.count, std::rc::Rc::new(self.all_songs("")));
@@ -586,7 +601,14 @@ impl PlayerApp {
                 &|t| self.col_genre(t),
                 &|t| self.col_plays(t),
             );
+            // More songs of the page that is open join its foot: it stays where it was scrolled to.
+            let page = format!("{:?}", self.page);
+            let top = (matches!(self.page, Page::Remote(_)) && *self.columns.list_of.borrow() == page).then(|| self.columns.list.logical_scroll_top());
             self.columns.list.reset(built.entries.len());
+            if let Some(top) = top {
+                self.columns.list.scroll_to(top);
+            }
+            *self.columns.list_of.borrow_mut() = page;
             *cache = (key, std::rc::Rc::new(built));
         }
         cache.1.clone()
@@ -635,6 +657,7 @@ impl PlayerApp {
         // clock (the status bar has it too) give way first, and the search box never
         // shrinks to nothing.
         let wide = self.viewport_width;
+        let narrow = wide < COLUMNS_ROOM_AT;
         let (meters, chip, time) = (wide >= COLUMNS_METERS_AT, wide >= COLUMNS_ORDER_AT, wide >= COLUMNS_CLOCK_AT);
         // On a Mac its three lights begin the toolbar, and Rillune's own buttons at the end go.
         let mac = cfg!(target_os = "macos");
@@ -682,7 +705,8 @@ impl PlayerApp {
             .child(div().w(px(1.)).h(px(20.)).mx(px(4.)).bg(p.border))
             .child(self.col_tool("col-shuffle", "shuffle", "Shuffle", self.state.queue.shuffle).on_click(cx.listener(|t, _, _, cx| t.key_shuffle(cx))))
             .child(self.col_tool("col-repeat", "repeat", "Repeat", self.state.queue.repeat > 0).on_click(cx.listener(|t, _, _, cx| t.key_repeat(cx))))
-            .child(div().w(px(8.)))
+            .child(self.automix_in_toolbar(narrow, cx))
+            .child(div().w(px(if narrow { 2. } else { 8. })))
             .when(time, |bar| {
                 bar.child(
                     div()
@@ -700,7 +724,7 @@ impl PlayerApp {
             .child(div().flex_1().min_w(px(48.)).max_w(px(460.)).child(self.progress(0, 18., 12., cx)))
             .child(div().w(px(10.)))
             .child(icon(crate::theme::volume_glyph(self.settings.volume)).size(px(15.)).text_color(p.muted))
-            .child(div().w(px(if meters { 90. } else { 64. })).flex_none().child(self.progress(1, 18., 10., cx)))
+            .child(div().w(px(if meters { 90. } else if narrow { 48. } else { 64. })).flex_none().child(self.progress(1, 18., 10., cx)))
             .when(chip, |bar| bar.child(
                 div()
                     .ml(px(8.))
@@ -750,7 +774,7 @@ impl PlayerApp {
                 div()
                     .id("col-drag")
                     .flex_1()
-                    .min_w(px(16.))
+                    .min_w(px(if narrow { 8. } else { 16. }))
                     .h_full()
                     .window_control_area(WindowControlArea::Drag)
                     .on_mouse_down(MouseButton::Left, |_, window, _| window.start_window_move())
@@ -760,7 +784,7 @@ impl PlayerApp {
                         }
                     }),
             )
-            .child(div().w(px(200.)).min_w(px(100.)).child(Input::new(&self.search).small()))
+            .child(div().w(px(200.)).min_w(px(if narrow { 84. } else { 100. })).child(Input::new(&self.search).small()))
             .child(div().w(px(6.)))
             .child(
                 self.col_tool(
@@ -849,8 +873,7 @@ impl PlayerApp {
         let p = self.col_pal();
         let tab = |id: SharedString, label: String, page: Page, this: &Self| {
             let on = this.page == page
-                || (page == Page::Library
-                    && matches!(this.page, Page::Home | Page::Artists | Page::Albums | Page::Remote(_)));
+                || (page == Page::Library && matches!(this.page, Page::Home | Page::Artists | Page::Albums));
             div()
                 .id(ElementId::Name(id))
                 .h(px(28.))
@@ -894,6 +917,14 @@ impl PlayerApp {
             .child(tab("ct-history".into(), "History".into(), Page::History, self));
         if self.page == Page::Search {
             row = row.child(tab("ct-search".into(), "Search".into(), Page::Search, self));
+        }
+        if let Page::Remote(_) = &self.page {
+            let name = match &self.remote {
+                Some(page) => page.title.clone(),
+                None if self.remote_error.is_empty() => "Opening\u{2026}".into(),
+                None => "Not opened".into(),
+            };
+            row = row.child(tab("ct-remote".into(), name, self.page.clone(), self));
         }
         for (id, name) in &self.playlists {
             row = row.child(tab(format!("ct-pl-{id}").into(), name.clone(), Page::Playlist(*id), self));
@@ -1161,8 +1192,13 @@ impl PlayerApp {
                                         }),
                                 );
                             }
-                            let owner = owner.clone();
-                            menu.separator().item(
+                            let (owner, mixer) = (owner.clone(), owner.clone());
+                            let menu = menu.separator().item(
+                                gpui_component::menu::PopupMenuItem::new("Automix")
+                                    .checked(owner.read(cx).settings.automix)
+                                    .on_click(move |_, _, cx| mixer.update(cx, |this, cx| this.turn_automix(cx))),
+                            );
+                            menu.item(
                                 gpui_component::menu::PopupMenuItem::new("Group by album")
                                     .checked(owner.read(cx).desktop.columns.grouped)
                                     .on_click(move |_, _, cx| {
@@ -1197,12 +1233,28 @@ impl PlayerApp {
         let p = self.col_pal();
         let built = self.columns_built(&tracks);
         let count = built.entries.len();
+        // What the table says when there is nothing in it.
+        let empty = if self.page == Page::Search && !self.search_error.is_empty() && !self.searching {
+            "Your library has nothing like it either."
+        } else if let (Page::Remote(_), None, false) = (&self.page, &self.remote, self.remote_error.is_empty()) {
+            self.remote_error.as_str()
+        } else if self.searching || self.home_loading || self.remote_loading && matches!(self.page, Page::Remote(_)) {
+            "Loading\u{2026}"
+        } else if self.page == Page::Search && !self.search.read(cx).value().trim().is_empty() && self.columns.facet.is_empty() {
+            "Nothing was found. Try other words, or another source."
+        } else if !self.columns.facet.is_empty() {
+            "Nothing here matches the facet. Pick All to see everything."
+        } else if matches!(self.page, Page::Remote(_)) {
+            "There are no songs on this page."
+        } else {
+            "Nothing to list here. Add files, or search from the box at the top."
+        };
         let list = list(
             self.columns.list.clone(),
             cx.processor(move |this, ix: usize, _, cx| {
                 match built.entries.get(ix) {
-                    Some(Entry::Header { album, artist, first, count, seconds }) => {
-                        this.columns_group_header(ix, &tracks[*first], album, artist, *count, *seconds)
+                    Some(Entry::Header { album, first, count, seconds, .. }) => {
+                        this.columns_group_header(ix, &tracks[*first], album, *count, *seconds, cx)
                     }
                     Some(Entry::Song(index)) => {
                         let position = built.order.iter().position(|i| i == index).unwrap_or(0);
@@ -1226,6 +1278,8 @@ impl PlayerApp {
             .overflow_hidden()
             .on_key_down(cx.listener(|this, event: &KeyDownEvent, _, cx| this.columns_key(event, cx)))
             .child(self.columns_header(cx))
+            // What the search box could not bring, over the songs of the library there are.
+            .when(self.page == Page::Search, |d| d.children(self.search_failed(p.fg, p.muted, cx).map(|note| div().px(px(10.)).py(px(8.)).child(note))))
             .when(count == 0, |d| {
                 d.child(
                     div()
@@ -1237,20 +1291,19 @@ impl PlayerApp {
                         .gap(px(6.))
                         .text_color(p.muted)
                         .child(icon("columns").size(px(28.)).text_color(p.border))
-                        .child(div().text_size(px(13.)).child(if self.searching || self.home_loading {
-                            "Loading\u{2026}"
-                        } else if !self.columns.facet.is_empty() {
-                            "Nothing here matches the facet. Pick All to see everything."
-                        } else {
-                            "Nothing to list here. Add files, or search from the box at the top."
-                        })),
+                        .child(div().text_size(px(13.)).child(empty.to_owned()))
+                        .when(matches!(self.page, Page::Remote(_)) && self.remote.is_none() && !self.remote_error.is_empty(), |d| d.child(self.remote_retry(cx))),
                 )
             })
             .when(count > 0, |d| d.child(list))
+            .when(matches!(self.page, Page::Remote(_)), |d| {
+                let foot = self.remote.as_ref().and_then(|page| self.songs_foot(page, cx));
+                d.children(foot.map(|foot| div().px(px(10.)).pb(px(8.)).border_t_1().border_color(p.border).child(foot)))
+            })
             .into_any_element()
     }
 
-    fn columns_group_header(&self, ix: usize, first: &Track, album: &str, artist: &str, count: usize, seconds: f64) -> AnyElement {
+    fn columns_group_header(&self, ix: usize, first: &Track, album: &str, count: usize, seconds: f64, cx: &mut Context<Self>) -> AnyElement {
         let p = self.col_pal();
         div()
             .id(("col-group", ix))
@@ -1280,11 +1333,10 @@ impl PlayerApp {
                             .child(if album.is_empty() { "(no album)".to_string() } else { album.to_string() }),
                     )
                     .child(
-                        div()
-                            .truncate()
+                        self.artist_links(format!("group-{ix}"), first, p.fg, cx)
                             .text_size(px(12.))
                             .text_color(p.muted)
-                            .child(if artist.is_empty() { "Unknown artist".to_string() } else { artist.to_string() }),
+                            .when(first.artist.trim().is_empty(), |line| line.child("Unknown artist")),
                     ),
             )
             .child(
@@ -1341,7 +1393,13 @@ impl PlayerApp {
                     .flex()
                     .when(right, |c| c.justify_end())
                     .when(matches!(column.key.as_str(), "codec" | "bitrate" | "rate" | "added" | "source" | "plays") && !chosen, |c| c.text_color(p.muted))
-                    .child(div().truncate().child(text)),
+                    .child(if column.key == "artist" {
+                        // Under the pointer it is underlined; the row's own colour stays.
+                        let ink = if chosen { p.select_fg } else if playing { p.accent } else { p.fg };
+                        self.artist_links(format!("cell-{index}"), t, ink, cx)
+                    } else {
+                        div().truncate().child(text)
+                    }),
             );
         }
         let order = built.order.clone();
@@ -1491,7 +1549,7 @@ impl PlayerApp {
 
     // --------------------------------------------------------------- properties
 
-    pub(super) fn columns_properties(&self, tracks: &[Track]) -> AnyElement {
+    pub(super) fn columns_properties(&self, tracks: &[Track], cx: &mut Context<Self>) -> AnyElement {
         let p = self.col_pal();
         let track = self
             .columns
@@ -1534,7 +1592,17 @@ impl PlayerApp {
             .child(self.cover_at(&track, 180., 3., p.raised, 40.))
             .child(heading("METADATA"))
             .child(row("Title", track.title.clone()))
-            .child(row("Artist", track.artist.clone()))
+            .child(if track.artist.trim().is_empty() {
+                row("Artist", String::new())
+            } else {
+                div()
+                    .flex()
+                    .gap(px(8.))
+                    .py(px(2.))
+                    .text_size(px(12.))
+                    .child(div().w(px(92.)).flex_shrink_0().text_color(p.muted).child("Artist"))
+                    .child(self.artist_links("properties", &track, p.accent, cx).flex_1().text_color(p.fg))
+            })
             .child(row("Album", track.album.clone()))
             .child(row("Length", if track.duration > 0. { clock(track.duration) } else { String::new() }))
             .child(row("Plays", if plays > 0 { plays.to_string() } else { String::new() }))

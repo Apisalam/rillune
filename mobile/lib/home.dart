@@ -6,6 +6,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'decks.dart';
 import 'library.dart';
 import 'pages.dart';
 import 'parts.dart';
@@ -304,6 +305,14 @@ class _HomeState extends State<HomeScreen> {
   static bool _tidalShelf(Map s) => '${s['more'] ?? ''}'.startsWith('tidal:') || mapsOf(s['cards']).any(_ofTidal);
   List<Map> get _jumpHere => [for (final j in jump) if (_ofTidal(j) == onTidal) j];
 
+  /// The mixes of a genre stand by themselves where there are several. A single one stands with
+  /// the others, and so do all of them where there is nothing else.
+  static List<(String, List<Map>)> _shelvesOf(List<Map> mixes) {
+    bool genre(Map m) => '${m['key']}'.startsWith('genre-');
+    final by = [for (final m in mixes) if (genre(m)) m], rest = [for (final m in mixes) if (!genre(m)) m];
+    return by.length < 2 || rest.isEmpty ? [('Made for you today', mixes)] : [('Made for you today', rest), ('By genre', by)];
+  }
+
   List<Widget> _part(Tone t, String key) => switch (key) {
         'jump' => [if (_jumpHere.isNotEmpty && chip != 'Artists') _jump(t)],
         'dj' => [
@@ -312,10 +321,11 @@ class _HomeState extends State<HomeScreen> {
           ],
         'today' => [
             if (mixes.isNotEmpty && (chip == 'All' || chip == 'Made for you'))
-              Shelf('Made for you today', width: 166, lines: 1, note: 'New at 4:00', [
-                for (final m in mixes)
-                  CardOf('', '${m['note'] ?? ''}'.isEmpty ? '${m['why']}' : '${m['note']}', MixArt(MixArt.of(tracksOf(m['tracks'])), '${m['title']}', size: 166), () => Navigator.of(context).push(page(Place.mix(m))), width: 166, lines: 1),
-              ])
+              for (final (title, those) in _shelvesOf(mixes))
+                Shelf(title, width: 166, lines: 1, note: 'New at 4:00', [
+                  for (final m in those)
+                    CardOf('', '${m['note'] ?? ''}'.isEmpty ? '${m['why']}' : '${m['note']}', MixArt(MixArt.of(tracksOf(m['tracks'])), '${m['title']}', size: 166), () => Navigator.of(context).push(page(Place.mix(m))), width: 166, lines: 1),
+                ])
             else if (making && (chip == 'All' || chip == 'Made for you'))
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                 Padding(padding: const EdgeInsets.fromLTRB(16, 8, 16, 12), child: Text('Made for you today', style: t.h2)),
@@ -377,6 +387,7 @@ class _HomeState extends State<HomeScreen> {
       skyHeight: 440,
       slivers: [
         one(Head(greeting, mark: true, actions: [
+          Tap('decks', 'Decks', () => openDecks(context), size: 23),
           Tap('stats', 'Stats', () => Navigator.of(context).push(page(const StatsScreen())), size: 23),
           Tap('settings', 'Settings', () => Navigator.of(context).push(page(const SettingsScreen())), size: 23),
         ])),

@@ -1,5 +1,6 @@
 import 'dart:math' as math;
 
+import 'package:flutter/semantics.dart';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
@@ -400,7 +401,7 @@ class _WaitingState extends State<Waiting> {
 
 /// Feels a press.
 class Press extends StatefulWidget {
-  const Press({super.key, required this.child, this.onTap, this.onHold, this.label, this.on, this.pick = false, this.small = .965, this.haptic = false, this.behavior = HitTestBehavior.opaque});
+  const Press({super.key, required this.child, this.onTap, this.onHold, this.label, this.on, this.pick = false, this.small = .965, this.haptic = false, this.behavior = HitTestBehavior.opaque, this.also = const {}});
   final Widget child;
   final VoidCallback? onTap, onHold;
   final String? label;
@@ -411,6 +412,9 @@ class Press extends StatefulWidget {
   final double small;
   final bool haptic;
   final HitTestBehavior behavior;
+
+  /// What else can be done here, for whoever listens to the screen.
+  final Map<CustomSemanticsAction, VoidCallback> also;
   @override
   State<Press> createState() => _PressState();
 }
@@ -436,6 +440,7 @@ class _PressState extends State<Press> {
       excludeSemantics: widget.label != null,
       onTap: widget.onTap,
       onLongPress: widget.onHold,
+      customSemanticsActions: widget.also.isEmpty ? null : widget.also,
       child: GestureDetector(
         behavior: widget.behavior,
         excludeFromSemantics: true,

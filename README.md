@@ -223,8 +223,8 @@ The third line has to say `Signature Verified Successfully` and the last one `OK
 above too:
 
 ```powershell
-(Get-FileHash .\Rillune-Setup-0.7.0.exe).Hash.ToLower()
-Select-String -Path SHA256SUMS -Pattern Rillune-Setup-0.7.0.exe
+(Get-FileHash .\Rillune-Setup-0.8.0.exe).Hash.ToLower()
+Select-String -Path SHA256SUMS -Pattern Rillune-Setup-0.8.0.exe
 ```
 
 </details>

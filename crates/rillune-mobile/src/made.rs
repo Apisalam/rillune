@@ -14,7 +14,7 @@ use rillune_core::{
         keep::{About, may},
         live::{Ask, Live, rows},
     },
-    model::Track,
+    model::{Queue, Track},
     recap::{self, Period, Zone},
     words::{self, Shape},
     work::Ticket,
@@ -22,7 +22,7 @@ use rillune_core::{
 use serde_json::{Value, json};
 
 /// The requests of this file, and whether each changes something the app shows.
-const ASKED: &[(&str, bool)] = &[("recap_periods", false), ("recap", false), ("recap_keep", true), ("words_card", false), ("dj_mix", false), ("dj_mix_rows", false), ("dj_mix_ask", false)];
+const ASKED: &[(&str, bool)] = &[("recap_periods", false), ("recap", false), ("recap_keep", true), ("words_card", false), ("dj_mix", false), ("dj_mix_rows", false), ("dj_mix_ask", false), ("dj_set", false), ("dj_set_out", true), ("dj_set_back", true), ("dj_mix_get", false), ("dj_mix_getting", false), ("dj_mix_stop", false)];
 pub(crate) fn knows(what: &str) -> bool {
     ASKED.iter().any(|a| a.0 == what)
 }
@@ -46,15 +46,18 @@ impl Inner {
                 Ok(json!({"id": id, "left_out": left_out}))
             }
             "dj_mix" => Ok(self.dj_mix()),
+            "dj_set" | "dj_set_out" | "dj_set_back" | "dj_mix_get" | "dj_mix_getting" | "dj_mix_stop" => self.set_asked(v),
             "dj_mix_rows" => {
                 let st = self.engine.state();
                 // A list handed over, or the queue as it plays.
                 let list = if v["tracks"].is_array() { tracks(&v["tracks"])? } else { st.queue.tracks.clone() };
                 let s = hold(&self.settings).clone();
-                let rows = rows(&self.engine.notes(), &list, s.crossfade, s.normalize, !st.queue.shuffle);
+                let notes = self.engine.notes();
+                let rows = rows(&notes, &list, s.crossfade, s.normalize, !st.queue.shuffle);
                 Ok(json!(rows.into_iter().zip(&list).map(|(r, t)| {
                     let join = r.join.map(|j| json!({"clean": j.clean, "beats": j.beats, "words": j.words}));
-                    json!({"facts": facts(&r.about), "known": r.about.known, "mixes": may(t), "energy": r.about.energy, "join": join})
+                    let (can, why) = crate::set::can(t, &notes);
+                    json!({"facts": facts(&r.about), "known": r.about.known, "mixes": may(t), "energy": r.about.energy, "join": join, "can": can, "why": why})
                 }).collect::<Vec<_>>()))
             }
             "dj_mix_ask" => {
@@ -66,6 +69,9 @@ impl Inner {
                     "order" => Ask::Order,
                     other => bail!("There is nothing called {other}"),
                 };
+                if ask == Ask::Order {
+                    self.set_ordered();
+                }
                 self.engine.send(Command::Mix(ask))?;
                 Ok(json!(true))
             }
@@ -87,9 +93,7 @@ impl Inner {
     fn dj_mix(&self) -> Value {
         let st = self.engine.state();
         let on = hold(&self.settings).automix;
-        let now = st.queue.current();
-        // The list it is played from, if the song that is on is still of it.
-        let from = hold(&self.more.phone).back_in.first().filter(|b| b.kind != "song" && now.is_some_and(|t| t.id == b.song)).map(|b| b.title.clone()).unwrap_or_default();
+        let from = self.played_list(&st.queue);
         let mix = st.mix.as_ref().filter(|_| on).map(|m| {
             let mut told = told(m, f64::from(hold(&self.settings).speed.clamp(0.4, 2.5)));
             for (key, t) in [("old", &m.old), ("new", &m.new)] {
@@ -98,6 +102,11 @@ impl Inner {
             told
         });
         json!({"on": on, "from": from, "mix": mix, "why": if mix.is_none() { why_not(&st, on) } else { String::new() }})
+    }
+    /// The name of the list it is played from, if the song that is on is still of it.
+    pub(crate) fn played_list(&self, q: &Queue) -> String {
+        let now = q.current();
+        hold(&self.more.phone).back_in.first().filter(|b| b.kind != "song" && now.is_some_and(|t| t.id == b.song)).map(|b| b.title.clone()).unwrap_or_default()
     }
     fn recap(&self, v: &Value, zone: Zone) -> Result<recap::Recap> {
         let period = Period::parse(text(v, "period")).context("That is not a month or a year.")?;
@@ -114,7 +123,7 @@ pub(crate) fn near(st: &State) -> Option<Value> {
     Some(json!({"new": m.new.title, "running": m.running}))
 }
 /// "120 BPM · 9A", as far as it is known.
-fn facts(a: &About) -> String {
+pub(crate) fn facts(a: &About) -> String {
     [a.bpm.map(|b| format!("{b:.0} BPM")), a.key.clone()].into_iter().flatten().collect::<Vec<_>>().join(" \u{b7} ")
 }
 /// In words for the listener why no song goes over into another.

@@ -5,6 +5,7 @@ import 'dart:io';
 import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 import 'app_state.dart';
+import 'artists.dart';
 import 'parts.dart';
 import 'tone.dart';
 
@@ -224,7 +225,7 @@ class _SteerState extends State<SteerScreen> {
           if (next.isNotEmpty) ...[
             const SizedBox(height: 18),
             Text('Next there', style: t.h3),
-            for (final s in next) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Row(spacing: 12, children: [Cover(s.art, size: 44, radius: 10), Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1), Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)]))])),
+            for (final s in next) Padding(padding: const EdgeInsets.symmetric(vertical: 6), child: Row(spacing: 12, children: [Cover(s.art, size: 44, radius: 10), Expanded(child: SongNames(s, title: t.t1, by: t.t2))])),
           ],
         ]),
       ),

@@ -65,7 +65,7 @@ class _StatsState extends State<StatsScreen> {
       final a = artists[i];
       return Expanded(
         child: Press(
-          onTap: () => Navigator.of(context).push(page(Place.artist('${a['name']}'.split(', ').first))),
+          onTap: () => Navigator.of(context).push(page(Place.by((name: '${a['name']}', id: '${a['id'] ?? ''}')))),
           child: Column(children: [
             Stack(clipBehavior: Clip.none, alignment: Alignment.bottomCenter, children: [
               Cover('${a['thumbnail']}', size: size, round: true, icon: 'artist'),
@@ -134,7 +134,7 @@ class _StatsState extends State<StatsScreen> {
           if (artists.length > 3)
             one(Padding(
               padding: const EdgeInsets.only(top: 14),
-              child: Shelf('And then', width: 96, [for (final a in artists.skip(3).take(20)) CardOf('${a['name']}', plural((a['plays'] as num).toInt(), 'play'), Cover('${a['thumbnail']}', size: 96, round: true, icon: 'artist'), () => Navigator.of(context).push(page(Place.artist('${a['name']}'.split(', ').first))), width: 96, middle: true)]),
+              child: Shelf('And then', width: 96, [for (final a in artists.skip(3).take(20)) CardOf('${a['name']}', plural((a['plays'] as num).toInt(), 'play'), Cover('${a['thumbnail']}', size: 96, round: true, icon: 'artist'), () => Navigator.of(context).push(page(Place.by((name: '${a['name']}', id: '${a['id'] ?? ''}')))), width: 96, middle: true)]),
             )),
           one(Padding(
             padding: const EdgeInsets.fromLTRB(16, 18, 10, 2),
@@ -149,7 +149,7 @@ class _StatsState extends State<StatsScreen> {
               Go('play-solid', 'Play them', () => App.it.play([for (final s in songs) s.$1]), box: 46, size: 20, shadow: false),
             ]),
           )),
-          SliverList.builder(itemCount: songs.length, itemBuilder: (_, i) => SongRow(songs[i].$1, note: [if (songs[i].$1.artist.isNotEmpty) songs[i].$1.artist, plural(songs[i].$2, 'play')].join(', '), onTap: () => App.it.play([for (final s in songs) s.$1], i))),
+          SliverList.builder(itemCount: songs.length, itemBuilder: (_, i) => SongRow(songs[i].$1, facts: plural(songs[i].$2, 'play'), onTap: () => App.it.play([for (final s in songs) s.$1], i))),
         ],
       ],
     );

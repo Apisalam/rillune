@@ -27,13 +27,40 @@ impl PlayerApp {
                         div()
                             .text_size(desktop::fs(14.))
                             .text_color(self.muted())
-                            .child(if self.searching {
-                                "Searching…"
-                            } else {
-                                "Songs"
+                            .child(match (self.searching, self.search_error.is_empty(), self.results.is_empty()) {
+                                (true, ..) => "Searching…",
+                                (_, false, true) => "The search did not work",
+                                (_, false, false) => "From your library",
+                                (_, true, true) => "No songs found",
+                                _ => "Songs",
                             }),
                     ),
-            );
+            )
+            // Why it did not work, and a way to try again without leaving the field.
+            .when(!self.search_error.is_empty() && !self.searching, |popup| {
+                popup.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_3()
+                        .child(div().flex_1().min_w_0().text_size(desktop::fs(13.)).text_color(self.muted()).child(self.search_error.clone()))
+                        .child(
+                            div()
+                                .flex_none()
+                                .on_mouse_down(
+                                    MouseButton::Left,
+                                    cx.listener(|this, _, _, cx| {
+                                        cx.stop_propagation();
+                                        // The press closes the list, and the page has room for
+                                        // what comes.
+                                        this.navigate(Page::Search, cx);
+                                        this.search_again(cx);
+                                    }),
+                                )
+                                .child(Button::new("suggestions-retry").outline().small().label("Retry")),
+                        ),
+                )
+            });
         for (i, track) in self.results.iter().take(6).enumerate() {
             popup = popup.child(
                 div()
@@ -64,11 +91,9 @@ impl PlayerApp {
                             .min_w_0()
                             .child(div().text_size(desktop::fs(14.)).truncate().child(track.title.clone()))
                             .child(
-                                div()
+                                self.artist_links_on(super::credits::Answers::Press, format!("found-{i}"), track, self.foreground(), cx)
                                     .text_size(desktop::fs(12.))
-                                    .text_color(self.muted())
-                                    .truncate()
-                                    .child(track.artist.clone()),
+                                    .text_color(self.muted()),
                             ),
                     )
                     .child(icon("play").size(px(16.))),
@@ -610,7 +635,7 @@ impl PlayerApp {
                                     .justify_center()
                                     .gap(px(2.))
                                     .child(div().truncate().text_size(desktop::fs(18.)).font_weight(FontWeight::BOLD).child(track.title.clone()))
-                                    .child(div().truncate().text_color(self.muted()).child(track.artist.clone()))
+                                    .child(self.artist_links("details", &track, self.foreground(), cx).text_color(self.muted()))
                                     .when(!track.album.is_empty(), |d| {
                                         d.child(div().truncate().text_size(desktop::fs(13.)).text_color(self.muted().opacity(0.8)).child(track.album.clone()))
                                     }),

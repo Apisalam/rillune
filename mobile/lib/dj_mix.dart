@@ -8,6 +8,9 @@ import 'package:flutter/foundation.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
+import 'decks.dart';
+import 'dj_set.dart';
 import 'pages.dart' show large;
 import 'parts.dart';
 import 'player.dart';
@@ -112,11 +115,14 @@ class _MixState extends State<MixScreen> {
         const SizedBox(width: 12),
         Tap('chevron-down', 'Close', () => Navigator.maybePop(context), size: 24),
         Expanded(child: Semantics(header: true, child: Text(from.isEmpty ? 'The mix' : from, textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1))),
+        if (side) Tap('queue', 'The set', () => openSet(context), size: 24),
         Tap('more', 'More', () => sheet<void>(context, title: 'The mix', (c) => SingleChildScrollView(
               child: Column(mainAxisSize: MainAxisSize.min, children: [
                 acts([
                   Act('sort', 'Order for mixing', orderForMixing),
+                  Act('download', 'The set', () => openSet(context), note: 'What is on this phone'),
                   Act('queue', 'Queue', () => queueSheet(context)),
+                  Act('decks', 'Mix by hand on the decks', () => openDecks(context, withQueue: true)),
                   Act('settings', 'Automix in Settings', () => Navigator.of(context).push(page(const PlayingSettings()))),
                 ]),
                 Padding(
@@ -148,7 +154,7 @@ class _MixState extends State<MixScreen> {
         final grown = math.max(1.0, MediaQuery.textScalerOf(context).scale(14) / 14), close = box.maxHeight < 700;
         final wave = close ? 72.0 : 104.0, pad = close ? 14.0 : 24.0;
         // What is left beside everything else is the covers'.
-        final rest = wave + 78 + (_stacked(context) ? 108 : 50) + (close ? 16 : 34) + 108 * grown + pad * 4.2;
+        final rest = wave + 78 + (_stacked(context) ? 108 : 50) + (close ? 16 : 34) + 108 * grown + pad * 4.2 + 56;
         final high = (box.maxHeight - rest).clamp(92.0, wide(context) ? 400.0 : 300.0);
         return Column(children: [
           Expanded(
@@ -166,7 +172,7 @@ class _MixState extends State<MixScreen> {
               ]),
             ),
           ),
-          Padding(padding: EdgeInsets.fromLTRB(28, 4, 28, close ? 12 : 34), child: _asks()),
+          Padding(padding: EdgeInsets.fromLTRB(28, 4, 28, close ? 12 : 34), child: Column(spacing: 8, crossAxisAlignment: CrossAxisAlignment.stretch, children: [_asks(), Big('The set', () => openSet(context), icon: 'queue', height: 48)])),
         ]);
       });
 
@@ -215,13 +221,12 @@ class _MixState extends State<MixScreen> {
   Widget _names(Tone t) {
     final a = now, b = next, quiet = t.body.copyWith(color: t.muted);
     final big = t.big(30).copyWith(height: 36 / 30, letterSpacing: -.6);
+    if (b != null) {
+      return SongNames(b, title: big, by: quiet, lines: 2, says: '${a?.title ?? ''} goes into ', above: Text('${a?.title ?? ''} goes into', maxLines: 1, overflow: TextOverflow.ellipsis, style: quiet));
+    }
     return MergeSemantics(
       child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 2, children: [
-        if (b != null) ...[
-          Text('${a?.title ?? ''} goes into', maxLines: 1, overflow: TextOverflow.ellipsis, style: quiet),
-          Text(b.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: big),
-          Text(b.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: quiet),
-        ] else ...[
+        ...[
           if (a != null) Text(a.title, maxLines: 2, overflow: TextOverflow.ellipsis, style: big),
           Text('${told?['why'] ?? ''}', style: quiet),
         ],

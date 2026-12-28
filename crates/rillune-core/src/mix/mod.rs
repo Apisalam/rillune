@@ -12,6 +12,7 @@ pub mod analyse;
 pub mod deck;
 pub mod decks;
 pub mod fft;
+pub mod gather;
 pub mod keep;
 pub mod key;
 pub mod live;

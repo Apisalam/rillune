@@ -12,7 +12,7 @@
 //! tested exactly.
 
 use crate::model::{Track, similar};
-use crate::source::{self, Kind, ytm};
+use crate::source::{self, Kind, soundcloud, ytm};
 use crate::work::Ticket;
 use std::collections::{HashMap, HashSet};
 
@@ -84,6 +84,8 @@ pub struct Listening {
     /// nothing to play: 0 a week and a hundred and fifty songs, 1 two days and thirty, 2 only
     /// what is queued and what was skipped tonight.
     pub relax: u8,
+    /// Only one artist's songs are offered, so one after another is what is wanted.
+    pub alone: bool,
     /// Artists the listener follows: they count for, as a favourite does.
     pub followed: Vec<String>,
     /// The songs the listener chose for this list, in its order, without what autoplay or
@@ -110,6 +112,7 @@ impl Listening {
             mode: settings.recommendation.clone(),
             now: now(),
             relax: 0,
+            alone: false,
             followed: crate::mixes::Kept::load(&crate::store::data_dir()).followed.into_iter().map(|f| f.name).collect(),
             chosen: chosen_part(queue),
         }
@@ -474,7 +477,7 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
         let want_familiar = (taken_familiar as f64) < share * (out.len() + 1) as f64 - 0.5 + f64::EPSILON;
         let fits = |t: &Track| {
             let a = artist_key(&t.artist);
-            a.is_empty() || (!recent.iter().rev().take(ARTIST_GAP - 1).any(|r| *r == a) && out.iter().filter(|o| artist_key(&o.artist) == a).count() < ARTIST_BATCH)
+            listening.alone || a.is_empty() || (!recent.iter().rev().take(ARTIST_GAP - 1).any(|r| *r == a) && out.iter().filter(|o| artist_key(&o.artist) == a).count() < ARTIST_BATCH)
         };
         let from_fresh = fresh.iter().position(|(_, t)| fits(t));
         let from_familiar = familiar.iter().position(|(_, t)| fits(t));
@@ -493,21 +496,47 @@ pub fn recommend(candidates: Vec<Candidate>, listening: &Listening, count: usize
     out
 }
 
-/// The songs a service would play after `seed`. YouTube Music is asked, by its own id or, for a local or imported song, by the id
+/// What follows a SoundCloud song, from SoundCloud: YouTube Music knows few of its songs, and
+/// when it knew none, or did not answer, nothing followed. `Familiar` begins with the artist's
+/// own songs, and the related ones stand behind them so that the music goes on.
+fn soundcloud_radio(seed: &Track, mode: &str, ticket: &Ticket) -> anyhow::Result<Vec<Track>> {
+    let artist = source::norm(&seed.artist);
+    let versions = version(seed);
+    let own = |t: &Track| !artist.is_empty() && source::norm(&t.artist) == artist;
+    let mut list = Vec::new();
+    if mode == "Familiar" && !artist.is_empty() {
+        // The related songs do without it.
+        list = soundcloud::search(&seed.artist, ticket).unwrap_or_default();
+        list.retain(own);
+        list.truncate(15);
+    }
+    match soundcloud::related(seed, ticket) {
+        Ok(more) => list.extend(more),
+        Err(e) if list.is_empty() => return Err(e),
+        Err(_) => {}
+    }
+    list.retain(|t| t.id != seed.id && (mode != "Discovery" || !own(t)) && version(t) & !versions == 0);
+    Ok(unique_ids(list))
+}
+
+/// The songs a service would play after `seed`. SoundCloud is asked about its own songs.
+/// YouTube Music is asked about all others, by its own id or, for a local or imported song, by the id
 /// of its closest match there. `Familiar` keeps to the same artist; `Discovery` leaves
 /// that artist out.
 pub fn service_radio(seed: &Track, mode: &str, ticket: &Ticket) -> anyhow::Result<Vec<Track>> {
+    if soundcloud::is_soundcloud(seed) {
+        return soundcloud_radio(seed, mode, ticket);
+    }
     let artist = source::norm(&seed.artist);
     if mode == "Familiar" && !seed.artist.is_empty() {
-        let found = ytm::search(&seed.artist, source::Filter::Songs, ticket)?;
-        return Ok(found
-            .tracks
+        return Ok(ytm::search_long(&seed.artist, ticket)?
             .into_iter()
             .filter(|t| t.id != seed.id && source::norm(&t.artist).contains(&artist))
             .take(25)
             .collect());
     }
-    let video = match ytm::parse_video(&seed.id).or_else(|| ytm::parse_video(&seed.source_id)) {
+    // An imported song that has played is known by where it was found, and is not searched again.
+    let video = match [&seed.id, &seed.source_id, &seed.location].into_iter().find_map(|s| ytm::parse_video(s)) {
         Some(v) => v,
         None => youtube_match(seed, ticket)?,
     };
@@ -543,6 +572,10 @@ const MATCH_AT_LEAST: f64 = 0.6;
 
 /// The top songs of a few artists YouTube Music says are related to this one.
 pub fn related_artists(seed: &Track, ticket: &Ticket) -> Vec<Track> {
+    // Its related songs are by others already, and a name there is often another one here.
+    if soundcloud::is_soundcloud(seed) {
+        return Vec::new();
+    }
     let artist = if seed.artist_id.starts_with("UC") {
         seed.artist_id.clone()
     } else if !seed.artist.is_empty() {
@@ -676,26 +709,55 @@ fn pick_loosening(candidates: &[Candidate], listening: &Listening) -> Vec<Track>
     }
     picks
 }
+
+/// An artist's own songs, from the service their song is from; when that one does not answer,
+/// from SoundCloud, which asks for no search of YouTube's.
+fn by_the_artist(seed: &Track, ticket: &Ticket) -> Vec<Candidate> {
+    let own = artists_of(&seed.artist);
+    let theirs = |found: Vec<Track>| -> Vec<Candidate> {
+        found
+            .into_iter()
+            .filter(|t| artists_of(&t.artist).iter().any(|a| own.contains(a)))
+            .enumerate()
+            .map(|(rank, track)| Candidate { track, origin: Origin::Related, rank })
+            .collect()
+    };
+    if !soundcloud::is_soundcloud(seed) {
+        let found = theirs(ytm::search(&seed.artist, source::Filter::Songs, ticket).map(|r| r.tracks).unwrap_or_default());
+        if !found.is_empty() || source::tidal::is_tidal(seed) {
+            return found;
+        }
+    }
+    theirs(soundcloud::search(&seed.artist, ticket).unwrap_or_default())
+}
+
+/// What follows what plays.
 pub fn autoplay(listening: &Listening, pool: &[Track], online: bool, ticket: &Ticket) -> Vec<Track> {
     if online {
-        let picks = pick_loosening(&gather_online(listening, ticket), listening);
-        if !picks.is_empty() {
-            return picks;
-        }
-        // A song no service has a radio for still says what to look for: its artist's own
-        // songs (a search for a "mix" brings anybody's).
-        if let Some(seed) = listening.seeds().into_iter().find(|t| !t.artist.trim().is_empty())
-            && let Ok(found) = crate::source::ytm::search(&seed.artist, crate::source::Filter::Songs, ticket)
-        {
-            let own = artists_of(&seed.artist);
-            let found: Vec<Candidate> = found
-                .tracks
-                .into_iter()
-                .filter(|t| artists_of(&t.artist).iter().any(|a| own.contains(a)))
-                .enumerate()
-                .map(|(rank, track)| Candidate { track, origin: Origin::Related, rank })
-                .collect();
+        let found = gather_online(listening, ticket);
+        if found.iter().any(|c| matches!(c.origin, Origin::Radio | Origin::Related)) {
             let picks = pick_loosening(&found, listening);
+            if !picks.is_empty() {
+                return picks;
+            }
+        }
+        // A song no service has a radio for still says what to look for: its artist's own songs
+        // (a search for a "mix" brings anybody's). Without this the history answered, and songs
+        // that had nothing to do with this one came back into the queue.
+        let seeds = listening.seeds();
+        if let Some(seed) = seeds.iter().find(|t| !t.artist.trim().is_empty()) {
+            // A few, and the services are asked again: they may answer by then.
+            let mut picks = pick_loosening(&by_the_artist(seed, ticket), &Listening { alone: true, ..listening.clone() });
+            picks.truncate(BATCH / 2);
+            if !picks.is_empty() {
+                return picks;
+            }
+        }
+        // Then what the listener knows, that of the same artists before all the rest.
+        let near: HashSet<String> = seeds.iter().flat_map(|t| artists_of(&t.artist)).collect();
+        let close: Vec<Candidate> = found.iter().filter(|c| artists_of(&c.track.artist).iter().any(|a| near.contains(a))).cloned().collect();
+        for some in [close, found] {
+            let picks = pick_loosening(&some, listening);
             if !picks.is_empty() {
                 return picks;
             }
@@ -1104,6 +1166,108 @@ mod tests {
         }
         assert_ne!(song_key(&t("Lose Yourself to Dance", "Daft Punk")), get);
         assert_eq!(bare_title("(Untitled)"), "(Untitled)", "a title of only brackets stays");
+    }
+
+    /// SoundCloud as the tests know it: `n` songs of its own, each by somebody else.
+    fn on_soundcloud(from: u64, n: u64, artist: Option<&str>) -> String {
+        let songs: Vec<serde_json::Value> = (from..from + n)
+            .map(|i| {
+                serde_json::json!({"id": i, "title": format!("Piece {i}"), "permalink_url": format!("https://soundcloud.com/a{i}/piece"), "policy": "ALLOW",
+                    "full_duration": 200_000, "user": {"username": artist.map_or(format!("Uploader {i}"), str::to_owned)},
+                    "media": {"transcodings": [{"url": "https://api-v2.soundcloud.com/media/1", "preset": "aac_160k", "snipped": false,
+                        "format": {"protocol": "hls", "mime_type": "audio/mp4"}}]}})
+            })
+            .collect();
+        serde_json::json!({"collection": songs}).to_string()
+    }
+    fn from_soundcloud() -> Listening {
+        let mut seed = song("soundcloud:7", "June Harbor");
+        seed.source = source::soundcloud::SOURCE.into();
+        seed.source_id = "7".into();
+        listening(vec![seed])
+    }
+
+    /// A SoundCloud song is followed by what SoundCloud says goes with it. YouTube Music is
+    /// not asked, so that it refusing or not knowing the song cannot stop the music.
+    #[test]
+    fn a_soundcloud_song_is_followed_by_soundcloud_songs() {
+        use source::ytm::stand_in;
+        let service = stand_in::start(|path, _| match path {
+            p if p.starts_with("/soundcloud/tracks/7/related") => (200, on_soundcloud(100, 20, None), std::time::Duration::ZERO),
+            p if p.starts_with("/soundcloud/search/tracks") => (200, on_soundcloud(200, 10, Some("June Harbor")), std::time::Duration::ZERO),
+            _ => (403, stand_in::SORRY.into(), std::time::Duration::ZERO),
+        });
+        for mode in ["Balanced", "Discovery", "Familiar"] {
+            let l = Listening { mode: mode.into(), ..from_soundcloud() };
+            let picks = autoplay(&l, &[], true, &Ticket::detached());
+            assert!(picks.len() >= 5, "{mode}: {} songs follow", picks.len());
+            assert!(picks.iter().all(|t| t.source == source::soundcloud::SOURCE && t.id != "soundcloud:7"), "{mode}");
+        }
+        let asked = service.asked.lock().unwrap();
+        assert!(asked.iter().all(|(_, what)| what.starts_with("/soundcloud/")), "{asked:?}");
+    }
+
+    /// A song SoundCloud knows nothing to go with still leads on, to its artist's other songs.
+    #[test]
+    fn a_soundcloud_song_with_nothing_related_leads_to_its_artist() {
+        use source::ytm::stand_in;
+        let _service = stand_in::start(|path, _| match path {
+            p if p.starts_with("/soundcloud/tracks/7/related") => (404, "{}".into(), std::time::Duration::ZERO),
+            p if p.starts_with("/soundcloud/search/tracks") => (200, on_soundcloud(200, 10, Some("June Harbor")), std::time::Duration::ZERO),
+            _ => (403, stand_in::SORRY.into(), std::time::Duration::ZERO),
+        });
+        let picks = autoplay(&from_soundcloud(), &[], true, &Ticket::detached());
+        assert!(!picks.is_empty() && picks.iter().all(|t| t.artist == "June Harbor"), "{picks:?}");
+    }
+
+    fn radio_of(names: &str, n: usize) -> String {
+        let songs: Vec<serde_json::Value> = (0..n)
+            .map(|i| {
+                serde_json::json!({"playlistPanelVideoRenderer": {"videoId": format!("radio{i:06}"), "title": {"runs": [{"text": format!("Radio {i}")}]},
+                    "longBylineText": {"runs": [{"text": format!("{names} {i}")}]}, "lengthText": {"runs": [{"text": "3:20"}]}}})
+            })
+            .collect();
+        serde_json::json!({"contents": songs}).to_string()
+    }
+    /// A library full of songs that were brought in from elsewhere, heard long ago.
+    fn brought_in() -> Listening {
+        let mut seed = song("spotify:abc", "June Harbor");
+        (seed.source, seed.location) = ("YouTube Music".into(), "https://music.youtube.com/watch?v=abcdefghijk".into());
+        let mut l = listening(vec![seed]);
+        l.heard = (0..30).map(|i| heard(&format!("spotify:old{i}"), &format!("Somebody {i}"), 60, 3, 0)).collect();
+        l
+    }
+
+    /// An imported song that has played is known by the recording it was matched to: what follows
+    /// it is that recording's radio, also while the search is refused, and not songs from
+    /// anywhere in the library that come back into the queue.
+    #[test]
+    fn an_imported_song_is_followed_by_what_suits_it() {
+        use source::ytm::stand_in;
+        let _service = stand_in::start(|path, _| if path.contains("/next") { (200, radio_of("Near", 20), std::time::Duration::ZERO) } else { (403, stand_in::SORRY.into(), std::time::Duration::ZERO) });
+        let picks = autoplay(&brought_in(), &[], true, &Ticket::detached());
+        assert!(picks.iter().filter(|t| t.id.starts_with("ytmusic:radio")).count() >= 5, "{:?}", picks.iter().map(|t| &t.id).collect::<Vec<_>>());
+    }
+
+    /// When no radio answers at all, the artist's own songs go on, before anything else that
+    /// happens to be in the library.
+    #[test]
+    fn without_a_radio_the_artist_goes_on_first() {
+        use source::ytm::stand_in;
+        let _service = stand_in::start(|path, _| match path {
+            p if p.starts_with("/soundcloud/search/tracks") => (200, on_soundcloud(200, 10, Some("June Harbor")), std::time::Duration::ZERO),
+            _ => (403, stand_in::SORRY.into(), std::time::Duration::ZERO),
+        });
+        let mut l = brought_in();
+        l.queue[0].location = "ytsearch1:June Harbor Song".into();
+        l.queue[0].source = crate::imports::label("Spotify");
+        l.chosen = l.queue.clone();
+        let picks = autoplay(&l, &[], true, &Ticket::detached());
+        assert!(!picks.is_empty() && picks.iter().all(|t| t.artist == "June Harbor"), "{:?}", picks.iter().map(|t| &t.artist).collect::<Vec<_>>());
+        // And with nothing of the artist's anywhere the music still does not stop.
+        drop(_service);
+        let _service = stand_in::start(|_, _| (403, stand_in::SORRY.into(), std::time::Duration::ZERO));
+        assert!(!autoplay(&l, &[], true, &Ticket::detached()).is_empty());
     }
 
     /// Everything there is was heard lately: the rule gives way rather than the music stopping.

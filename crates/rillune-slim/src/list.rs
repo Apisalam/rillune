@@ -415,14 +415,6 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         crate::load_sidebar(&ui, &mut app);
     });
     let (a, weak) = (app.clone(), ui.as_weak());
-    lists.on_by(move || {
-        let Some(ui) = weak.upgrade() else { return };
-        let mut app = a.borrow_mut();
-        if let Some(t) = app.songs.get(0) {
-            crate::pages::artist(&ui, &mut app, &t);
-        }
-    });
-    let (a, weak) = (app.clone(), ui.as_weak());
     lists.on_mend(move |what| {
         let Some(ui) = weak.upgrade() else { return };
         let nav = ui.global::<Nav>();
@@ -431,6 +423,13 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
                 nav.invoke_navigate(Page::Search);
                 let lists = ui.global::<Lists>();
                 lists.set_focus_search(lists.get_focus_search() + 1);
+            }
+            // An artist the library has nothing by.
+            "find" => {
+                let lists = ui.global::<Lists>();
+                lists.set_query(lists.get_header_title());
+                lists.invoke_search_now(lists.get_query());
+                nav.invoke_navigate(Page::Search);
             }
             "import" => nav.invoke_import(),
             "playlist" => nav.invoke_new_playlist(),

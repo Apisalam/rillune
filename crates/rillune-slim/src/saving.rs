@@ -324,10 +324,14 @@ fn item(app: &App, i: &Item) -> SaveItem {
         Stage::Done if i.files.iter().any(|f| f.is_file()) => format!("{what} \u{b7} {}", size(i.size)),
         Stage::Done => "The file has been moved or deleted.".into(),
     };
+    let by = crate::artists::names(&i.track);
     SaveItem {
         id: shared(&i.id.to_string()),
         title: shared(&i.track.title),
-        artist: shared(&i.track.artist),
+        artist: by.artist,
+        artist_id: by.id,
+        known: by.known,
+        artists: by.artists,
         has_cover: image.is_some(),
         cover: image.unwrap_or_default(),
         stage: match i.stage {

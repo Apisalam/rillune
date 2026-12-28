@@ -1,5 +1,7 @@
 // What the Columns design shows, and what it answers with. `src/columns.rs` fills it.
 
+import { ArtistLink } from "state.slint";
+
 export struct ColumnsTab { key: string, label: string, on: bool }
 // A column that is shown: where it stands and how the list is sorted by it.
 export struct ColumnsHead {
@@ -21,13 +23,20 @@ export struct ColumnsRow {
     chosen: bool,
     cursor: bool,
     playing: bool,
-    cells: [string],
+    cells: [string],    // the artist's is empty: the names are links, drawn from these
+    artist: string,
+    artist-id: string,
+    known: bool,
+    artists: [ArtistLink],
 }
 export struct ColumnsGroup {
     shown: bool,
     top: int,
     album: string,
     artist: string,
+    artist-id: string,
+    known: bool,
+    artists: [ArtistLink],
     note: string,
     cover: image,
     has-cover: bool,
@@ -45,9 +54,10 @@ export struct ColumnsFacet {
 // A panel of the layout, and a bar between two of them.
 export struct ColumnsPanel { kind: string, label: string, x: length, y: length, w: length, h: length, chosen: bool, onto: bool }
 export struct ColumnsBar { x: length, y: length, w: length, h: length, down: bool }
-export struct ColumnsFact { heading: string, label: string, value: string }
+// Of the artist the names are in `by`, and nothing is in `value`.
+export struct ColumnsFact { heading: string, label: string, value: string, by: bool }
 export struct ColumnsKind { key: string, label: string, icon: string, on: bool }
-export struct ColumnsNext { index: int, text: string, time: string }
+export struct ColumnsNext { index: int, title: string, time: string, artist: string, artist-id: string, known: bool, artists: [ArtistLink] }
 export struct ColumnsEntry { key: string, label: string, icon: string, line: bool, check: bool, checked: bool, more: bool }
 
 export global Columns {
@@ -108,6 +118,16 @@ export global Columns {
     in property <int> room;
     in property <int> scroll;
     in property <string> empty;
+    // Where the artists stand in a line; no width while the column is not shown.
+    in property <length> artist-x;
+    in property <length> artist-wide;
+    // Under the lines, or in their place with `empty`: what went wrong or is still to come, and
+    // the button for it ("search", "page", "online" or "songs").
+    in property <string> foot;
+    in property <string> foot-button;
+    in property <string> foot-does;
+    in property <bool> foot-busy;
+    in property <bool> foot-fewer;
     callback scroll-to(int);
     callback scroll-by(float);
     callback press(int, bool /* ctrl */, bool /* shift */);
@@ -120,6 +140,10 @@ export global Columns {
 
     // What is said of the song the cursor is on, what comes next, and the bar at the foot.
     in property <[ColumnsFact]> facts;
+    in property <string> fact-artist;
+    in property <string> fact-artist-id;
+    in property <bool> fact-known;
+    in property <[ArtistLink]> fact-artists;
     in property <image> fact-cover;
     in property <bool> fact-has-cover;
     in property <[ColumnsNext]> next;
@@ -160,6 +184,9 @@ export global Columns {
     in-out property <bool> details;
     in property <string> d-title;
     in property <string> d-artist;
+    in property <string> d-artist-id;
+    in property <bool> d-known;
+    in property <[ArtistLink]> d-artists;
     in property <string> d-album;
     in property <image> d-cover;
     in property <bool> d-has-cover;

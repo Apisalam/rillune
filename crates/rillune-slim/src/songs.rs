@@ -173,9 +173,13 @@ impl SongModel {
 
     fn song(&self, row: usize, t: &Track) -> Song {
         let cover = self.covers.borrow_mut().of(t, self.size);
+        let by = crate::artists::names(t);
         Song {
             title: SharedString::from(t.title.as_str()),
-            artist: SharedString::from(if t.artist.is_empty() { "Unknown artist" } else { t.artist.as_str() }),
+            artist: by.artist,
+            artist_id: by.id,
+            known: by.known,
+            artists: by.artists,
             album: SharedString::from(t.album.as_str()),
             length: if t.duration > 0. { clock(t.duration).into() } else { SharedString::default() },
             has_cover: cover.is_some(),

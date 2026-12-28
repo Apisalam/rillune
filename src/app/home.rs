@@ -130,11 +130,9 @@ impl PlayerApp {
                                                 .child(track.title.clone()),
                                         )
                                         .child(
-                                            div()
+                                            self.artist_links(format!("home-{index}"), &track, self.foreground(), cx)
                                                 .text_size(desktop::fs(crate::theme::CARD_SUB))
-                                                .text_color(self.muted())
-                                                .truncate()
-                                                .child(track.artist.clone()),
+                                                .text_color(self.muted()),
                                         ),
                                 )
                         }))
@@ -166,6 +164,7 @@ impl PlayerApp {
                     })
                     .collect(),
                 more: String::new(),
+                ..Default::default()
             };
             made.push(div().flex().flex_col().gap(px(crate::theme::HOME_GAP)).child(self.shelf_row("home-made", &shelf, cx)).into_any_element());
         }

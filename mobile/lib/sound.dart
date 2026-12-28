@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'decks.dart';
 import 'lyrics.dart';
 import 'parts.dart';
 import 'steer.dart';
@@ -180,6 +181,16 @@ class _SoundState extends State<_Sound> {
             _knob(t, 'Drive', 'distortion', 0, 1, percent),
             _knob(t, 'Preamp', 'preamp', -12, 12, (v) => v.abs() < .05 ? '0 dB' : '${v > 0 ? '+' : ''}${v.toStringAsFixed(1)} dB', 0),
             _knob(t, 'Crossfade', 'crossfade', 0, 12, (v) => v < .25 ? 'Off' : '${v.toStringAsFixed(1)} s'),
+            Row(children: [
+              Expanded(child: Text('Automix', style: t.t1.copyWith(fontWeight: FontWeight.w500))),
+              // As the settings have it, and not as this sheet found it.
+              Flip(App.it.settings['automix'] == true, () => put({'automix': App.it.settings['automix'] != true}), label: 'Automix'),
+            ]),
+            Press(
+              onTap: () => openDecks(context),
+              label: 'Decks, mix two songs by hand',
+              child: SizedBox(height: 48, child: Row(spacing: 10, children: [Expanded(child: Text('Decks', style: t.t1.copyWith(fontWeight: FontWeight.w500))), Text('Mix by hand', style: t.t2), Glyph('forward', size: 18, color: t.faint)])),
+            ),
             Row(children: [
               Expanded(child: Text('Even loudness', style: t.t1.copyWith(fontWeight: FontWeight.w500))),
               Flip(s['normalize'] == true, () => put({'normalize': s['normalize'] != true}), label: 'Even loudness'),

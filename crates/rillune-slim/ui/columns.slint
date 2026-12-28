@@ -6,8 +6,8 @@
 
 import { Theme, Reach, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Page, Player, Nav, Lists, Tip, Menu, Sleep, Sound, Importing } from "state.slint";
-import { Button, Field, Scrim, Sheet, Shadow, Fading } from "widgets.slint";
+import { Page, Player, Nav, Lists, Tip, Menu, Sleep, Sound, Importing, Mixing } from "state.slint";
+import { Button, Field, Scrim, Sheet, Shadow, Fading, ArtistLinks } from "widgets.slint";
 import { LyricLines, PlainLyrics } from "shell.slint";
 import { MacLights } from "popups.slint";
 import { Columns, ColumnsHead, ColumnsRow, ColumnsGroup, ColumnsFacet, ColumnsPanel, ColumnsEntry, ColumnsFact } from "columns_state.slint";
@@ -52,6 +52,34 @@ component Tool inherits Rectangle {
     }
     changed label => { if (ta.has-hover) { Tip.text = root.label; } }
     Reach { radius: 4px; away: 0px; says: root.label; used => { root.clicked(); } }
+}
+
+// Automix by its name, with the light the other switches of this design have.
+component AutomixWord inherits Rectangle {
+    in property <bool> narrow;
+    property <string> says: Mixing.on ? "Automix is on: songs run into each other" : "Automix is off";
+    width: word.preferred-width + (root.narrow ? 12px : 30px);
+    height: 22px;
+    border-radius: 3px;
+    border-width: 1px;
+    border-color: Mixing.on ? Theme.accent : Columns.border;
+    background: Mixing.on ? Theme.accent-container : ta.has-hover ? Columns.raised : transparent;
+    accessible-role: switch;
+    accessible-label: "Automix";
+    accessible-checkable: true;
+    accessible-checked: Mixing.on;
+    accessible-action-default => { Mixing.turn(); }
+    if !root.narrow: Rectangle { x: 9px; width: 7px; height: 7px; border-radius: 3.5px; background: Mixing.on ? Theme.accent : Columns.border; }
+    word := Text { x: root.narrow ? 6px : 21px; text: "Automix"; font-size: 11.5px; color: Mixing.on ? Theme.on-accent-container : ta.has-hover ? Columns.fg : Columns.muted; }
+    ta := TouchArea {
+        clicked => { Mixing.turn(); }
+        changed has-hover => {
+            if (self.has-hover) { Tip.over(root.absolute-position.x + root.width / 2, root.absolute-position.y, root.height, root.says); }
+            else { Tip.gone(root.says); }
+        }
+    }
+    changed says => { if (ta.has-hover) { Tip.text = root.says; } }
+    Reach { radius: 3px; away: 0px; says: root.says; used => { Mixing.turn(); } }
 }
 
 // The song's place, or the volume: a thin line with a round thumb.
@@ -152,6 +180,8 @@ component Box inherits Rectangle {
 
 component Toolbar inherits Rectangle {
     callback keys-back();
+    // Too narrow for everything: the volume and the search box are shorter.
+    property <bool> narrow: root.width < 880px;
     height: 40px;
     background: Columns.bg;
     Rectangle { x: 0; y: parent.height - 1px; width: 100%; height: 1px; background: Columns.border; }
@@ -167,7 +197,8 @@ component Toolbar inherits Rectangle {
         Rectangle { width: 9px; Rectangle { width: 1px; height: 20px; background: Columns.border; } }
         VerticalLayout { alignment: center; Tool { icon: Icons.shuffle; label: "Shuffle"; on: Player.shuffle > 0; clicked => { Player.cycle-shuffle(); } } }
         VerticalLayout { alignment: center; Tool { icon: Icons.repeat; label: "Repeat"; on: Player.repeat > 0; clicked => { Player.cycle-repeat(); } } }
-        Rectangle { width: 8px; }
+        VerticalLayout { alignment: center; AutomixWord { narrow: root.narrow; } }
+        Rectangle { width: root.narrow ? 2px : 8px; }
         if root.width >= 940px: Text { width: 84px; text: Columns.clock; font-size: 11.5px; color: Columns.muted; vertical-alignment: center; }
         VerticalLayout {
             alignment: center;
@@ -191,7 +222,7 @@ component Toolbar inherits Rectangle {
         }
         VerticalLayout {
             alignment: center;
-            Slider { width: root.width >= 1320px ? 90px : 64px; thumb: 10px; label: "Volume"; live: true; value: Player.volume; set(v) => { Player.set-volume(v < 0.02 ? 0 : v); } }
+            Slider { width: root.width >= 1320px ? 90px : root.narrow ? 44px : 64px; thumb: 10px; label: "Volume"; live: true; value: Player.volume; set(v) => { Player.set-volume(v < 0.02 ? 0 : v); } }
         }
         if root.width >= 1140px: Rectangle {
             width: order.preferred-width + 24px;
@@ -230,15 +261,15 @@ component Toolbar inherits Rectangle {
         // The empty stretch moves the window.
         TouchArea {
             horizontal-stretch: 1;
-            min-width: 16px;
-            preferred-width: 16px;
+            min-width: root.narrow ? 8px : 16px;
+            preferred-width: root.narrow ? 8px : 16px;
             changed has-hover => { Nav.on-bar = self.has-hover; }
         }
         VerticalLayout {
             alignment: center;
             search := Box {
                 property <int> asked: Lists.focus-search;
-                width: root.width < 840px ? 130px : clamp(root.width * 0.2, 100px, 200px);
+                width: root.narrow ? 100px : clamp(root.width * 0.2, 100px, 200px);
                 placeholder: Lists.source == Lists.primary ? "Search songs, artists or albums" : "Search " + Lists.source;
                 text <=> Lists.query;
                 edited(t) => { Lists.search(t); if (Nav.page != Page.search) { Nav.navigate(Page.search); } }
@@ -571,7 +602,7 @@ component SongLine inherits Rectangle {
     y: (root.r.top - Columns.scroll) * 1px;
     height: 24px;
     visible: root.r.shown;
-    background: root.r.chosen ? Theme.accent-container : ta.has-hover ? Columns.raised : root.r.odd ? Columns.alt : Columns.lowest;
+    background: root.r.chosen ? Theme.accent-container : ta.has-hover || by.has-hover ? Columns.raised : root.r.odd ? Columns.alt : Columns.lowest;
     Rectangle { x: 0; y: parent.height - 1px; width: 100%; height: 1px; background: Columns.grid; }
     for h[i] in Columns.heads: Text {
         x: h.x + 6px;
@@ -594,6 +625,24 @@ component SongLine inherits Rectangle {
             if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.has-hover) { Columns.press(root.r.place, e.modifiers.control, e.modifiers.shift); }
         }
     }
+    // Over the line, so that a name neither plays nor chooses it.
+    by := ArtistLinks {
+        x: Columns.artist-x + 6px;
+        y: (23px - self.height) / 2;
+        width: max(0px, Columns.artist-wide - 12px);
+        visible: Columns.artist-wide > 0px;
+        artist: root.r.artist;
+        artist-id: root.r.artist-id;
+        artists: root.r.artists;
+        known: root.r.known;
+        font-size: 12.5px;
+        font-weight: root.r.playing ? 600 : 400;
+        ink: root.r.chosen ? Theme.on-accent-container : root.r.playing ? Theme.lit : Columns.fg;
+        lit: self.ink;
+        menu => { root.keys-back(); Columns.menu-of(root.r.place, Menu.x, Menu.y); }
+        chooses: true;
+        choose(ctrl, shift) => { root.keys-back(); Columns.press(root.r.place, ctrl, shift); }
+    }
 }
 
 component GroupLine inherits Rectangle {
@@ -614,8 +663,31 @@ component GroupLine inherits Rectangle {
         if root.g.has-cover: Image { width: 40px; height: 40px; source: root.g.cover; }
     }
     Text { x: 58px; y: 9px; width: max(0px, parent.width - 80px - note.preferred-width); text: root.g.album; font-size: 13px; font-weight: 700; color: Columns.fg; overflow: elide; }
-    Text { x: 58px; y: 29px; width: max(0px, parent.width - 80px - note.preferred-width); text: root.g.artist; font-size: 12px; color: Columns.muted; overflow: elide; }
+    ArtistLinks {
+        x: 58px;
+        y: 29px;
+        width: max(0px, parent.width - 80px - note.preferred-width);
+        artist: root.g.artist;
+        artist-id: root.g.artist-id;
+        artists: root.g.artists;
+        known: root.g.known;
+        font-size: 12px;
+        ink: Columns.muted;
+        lit: Columns.fg;
+    }
     note := Text { x: parent.width - self.preferred-width - 12px; text: root.g.note; font-size: 11.5px; color: Columns.muted; vertical-alignment: center; }
+}
+
+// The button of what is said of a list.
+component FootButton inherits FlatButton {
+    text: Columns.foot-button;
+    clicked => {
+        if (Columns.foot-busy) { return; }
+        if (Columns.foot-does == "search") { Lists.search-again(); }
+        else if (Columns.foot-does == "songs") { Lists.more-songs(); }
+        else if (Columns.foot-does == "online") { Lists.mend("online"); }
+        else if (Columns.foot-does == "page") { Lists.mend("again"); }
+    }
 }
 
 component ListPanel inherits Rectangle {
@@ -635,11 +707,32 @@ component ListPanel inherits Rectangle {
         }
         for h in Columns.heads: Heading { y: 0; h: h; }
     }
+    property <bool> footed: Columns.empty == "" && (Columns.foot != "" || Columns.foot-button != "" || Columns.foot-fewer);
+    if root.footed: Rectangle {
+        x: 0;
+        y: parent.height - self.height;
+        width: 100%;
+        height: 36px;
+        background: Columns.head;
+        Rectangle { x: 0; y: 0; width: 100%; height: 1px; background: Columns.border; }
+        TouchArea { clicked => { root.keys-back(); } }
+        HorizontalLayout {
+            padding-left: 10px;
+            padding-right: 10px;
+            padding-top: 6px;
+            padding-bottom: 6px;
+            spacing: 8px;
+            if Columns.foot != "": Text { min-width: 0px; text: Columns.foot; font-size: 12.5px; color: Columns.muted; vertical-alignment: center; overflow: elide; }
+            if Columns.foot-button != "": FootButton { }
+            if Columns.foot-fewer: FlatButton { text: "Show less"; clicked => { Lists.fewer-songs(); } }
+            Rectangle { horizontal-stretch: 1; min-width: 0px; }
+        }
+    }
     body := Rectangle {
         x: 0;
         y: 26px;
         width: 100%;
-        height: max(0px, parent.height - 26px);
+        height: max(0px, parent.height - 26px - (root.footed ? 36px : 0px));
         clip: true;
         // The wheel turns it wherever the pointer is.
         TouchArea {
@@ -653,6 +746,7 @@ component ListPanel inherits Rectangle {
             spacing: 6px;
             HorizontalLayout { alignment: center; Image { width: 28px; height: 28px; source: Icons.columns; colorize: Columns.border; } }
             Text { text: Columns.empty; font-size: 13px; color: Columns.muted; horizontal-alignment: center; wrap: word-wrap; }
+            if Columns.foot-button != "": HorizontalLayout { alignment: center; FootButton { height: 26px; } }
         }
         Slide { x: parent.width - self.width; height: 100%; tall: Columns.tall; room: Columns.room; scroll: Columns.scroll; to(y) => { Columns.scroll-to(y); } }
     }
@@ -670,7 +764,21 @@ component FactLines inherits VerticalLayout {
             height: 20px;
             spacing: 8px;
             Text { width: 92px; text: f.label; font-size: 12px; color: Columns.muted; vertical-alignment: center; }
-            Text { horizontal-stretch: 1; min-width: 0px; text: f.value; font-size: 12px; color: Columns.fg; vertical-alignment: center; overflow: elide; }
+            if !f.by: Text { horizontal-stretch: 1; min-width: 0px; text: f.value; font-size: 12px; color: Columns.fg; vertical-alignment: center; overflow: elide; }
+            if f.by: VerticalLayout {
+                horizontal-stretch: 1;
+                min-width: 0px;
+                alignment: center;
+                ArtistLinks {
+                    artist: Columns.fact-artist;
+                    artist-id: Columns.fact-artist-id;
+                    artists: Columns.fact-artists;
+                    known: Columns.fact-known;
+                    font-size: 12px;
+                    ink: Columns.fg;
+                    lit: Columns.fg;
+                }
+            }
         }
     }
 }
@@ -705,15 +813,22 @@ component NextPanel inherits Flickable {
         padding-bottom: 4px;
         for n in Columns.next: Rectangle {
             height: 26px;
-            background: ta.has-hover ? Columns.raised : transparent;
-            HorizontalLayout {
-                padding-left: 10px;
-                padding-right: 10px;
-                spacing: 8px;
-                Text { horizontal-stretch: 1; min-width: 0px; text: n.text; font-size: 12.5px; color: Columns.fg; vertical-alignment: center; overflow: elide; }
-                Text { text: n.time; font-size: 12.5px; color: Columns.muted; vertical-alignment: center; }
-            }
+            background: ta.has-hover || by.has-hover ? Columns.raised : transparent;
+            time := Text { x: parent.width - self.preferred-width - 10px; text: n.time; font-size: 12.5px; color: Columns.muted; vertical-alignment: center; }
             ta := TouchArea { clicked => { Columns.pick-next(n.index); } }
+            by := ArtistLinks {
+                x: 10px;
+                y: (parent.height - self.height) / 2;
+                width: max(0px, time.x - 18px);
+                artist: n.artist;
+                artist-id: n.artist-id;
+                artists: n.artists;
+                known: n.known;
+                tail: " - " + n.title;
+                font-size: 12.5px;
+                ink: Columns.fg;
+                lit: Columns.fg;
+            }
         }
     }
 }
@@ -1026,7 +1141,16 @@ component DetailsBox inherits Rectangle {
                     horizontal-stretch: 1;
                     min-width: 0px;
                     Text { text: Columns.d-title; font-size: 18px; font-weight: 700; color: Columns.fg; overflow: elide; }
-                    Text { text: Columns.d-artist; font-size: 14px; color: Columns.muted; overflow: elide; }
+                    ArtistLinks {
+                        artist: Columns.d-artist;
+                        artist-id: Columns.d-artist-id;
+                        artists: Columns.d-artists;
+                        known: Columns.d-known;
+                        font-size: 14px;
+                        ink: Columns.muted;
+                        lit: Columns.fg;
+                        keys: true;
+                    }
                     Text { text: Columns.d-album; font-size: 13px; color: Columns.muted; overflow: elide; }
                 }
             }

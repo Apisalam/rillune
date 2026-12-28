@@ -6,7 +6,7 @@
 //! shared between them; the whole `Track` is read from the library when one is played.
 
 use crate::songs::clock;
-use rillune_core::model::Track;
+use rillune_core::model::{Credit, Track};
 use std::{
     collections::{BTreeMap, HashMap, HashSet},
     sync::Arc,
@@ -24,6 +24,10 @@ pub(crate) struct Row {
     pub id: Box<str>,
     pub title: Box<str>,
     pub artist: Arc<str>,
+    /// The service's id of the artist, and everybody the song is credited to when there are
+    /// several, for the links their names are.
+    pub artist_id: Arc<str>,
+    pub credits: Option<Arc<[Credit]>>,
     pub album: Arc<str>,
     pub codec: Arc<str>,
     pub source: Arc<str>,
@@ -36,17 +40,27 @@ pub(crate) struct Row {
     pub added: u64,
 }
 
-/// Words that many songs share are kept once.
+/// Words that many songs share are kept once, and so are those who made a record together.
 #[derive(Default)]
-pub(crate) struct Shared(HashSet<Arc<str>>);
+pub(crate) struct Shared {
+    words: HashSet<Arc<str>>,
+    credits: HashMap<String, Arc<[Credit]>>,
+}
 impl Shared {
     pub fn of(&mut self, text: &str) -> Arc<str> {
-        if let Some(known) = self.0.get(text) {
+        if let Some(known) = self.words.get(text) {
             return known.clone();
         }
         let new: Arc<str> = text.into();
-        self.0.insert(new.clone());
+        self.words.insert(new.clone());
         new
+    }
+    fn all(&mut self, credits: &[Credit]) -> Option<Arc<[Credit]>> {
+        if credits.is_empty() {
+            return None;
+        }
+        let key = credits.iter().map(|c| format!("{}\u{1}{}", c.name, c.id)).collect::<Vec<_>>().join("\u{2}");
+        Some(self.credits.entry(key).or_insert_with(|| credits.into()).clone())
     }
 }
 
@@ -56,6 +70,8 @@ impl Row {
             id: t.id.as_str().into(),
             title: t.title.as_str().into(),
             artist: words.of(t.artist.trim()),
+            artist_id: words.of(&t.artist_id),
+            credits: words.all(&t.credits),
             album: words.of(t.album.trim()),
             codec: words.of(&t.codec.to_uppercase()),
             source: words.of(&t.source),
@@ -66,6 +82,14 @@ impl Row {
             plays,
             added: t.modified,
         }
+    }
+    /// Whether it is by an artist: by them alone, or by them among others.
+    fn by(&self, artist: &str) -> bool {
+        *self.artist == *artist || self.credits.iter().flat_map(|all| all.iter()).any(|c| c.name.trim() == artist)
+    }
+    /// Those who made it, as a song has them.
+    pub fn makers(&self) -> Track {
+        Track { artist: self.artist.to_string(), artist_id: self.artist_id.to_string(), credits: self.credits.as_deref().unwrap_or_default().to_vec(), ..Track::default() }
     }
     fn genre(&self) -> &str {
         self.genre.as_deref().unwrap_or(NO_GENRE)
@@ -123,7 +147,7 @@ impl Facet {
     }
     fn takes(&self, row: &Row) -> bool {
         self.genre.as_ref().is_none_or(|g| row.genre() == g)
-            && self.artist.as_ref().is_none_or(|a| *row.artist == **a)
+            && self.artist.as_ref().is_none_or(|a| row.by(a))
             && self.album.as_ref().is_none_or(|a| *row.album == **a)
     }
 }
@@ -508,6 +532,19 @@ mod tests {
         let only = build(&tracks, &kai, "", false, false);
         assert_eq!(only.order, [0, 1, 3]);
         assert_eq!((only.place_of(2), only.entry_of(2)), (None, None));
+    }
+
+    #[test]
+    fn a_song_by_several_is_found_by_each_of_them() {
+        let credit = |name: &str, id: &str| Credit { name: name.into(), id: id.into() };
+        let both = |title: &str| Track { credits: vec![credit("Kai", "UC1"), credit("Zara", "")], ..song(title, "Kai & Zara", "", 60.) };
+        let tracks = rows(&[both("a"), both("b"), song("c", "Zara", "", 60.), song("d", "Kais", "", 60.)], &HashMap::new());
+        let of = |name: &str| build(&tracks, &Facet { artist: Some(name.into()), ..Facet::default() }, "", false, false).order;
+        assert_eq!((of("Kai"), of("Zara"), of("Kai & Zara")), (vec![0, 1], vec![0, 1, 2], vec![0, 1]));
+        let (one, two) = (tracks[0].credits.clone().unwrap(), tracks[1].credits.clone().unwrap());
+        assert!(Arc::ptr_eq(&one, &two), "the same two are kept once");
+        assert_eq!(tracks[0].makers().credited(), [credit("Kai", "UC1"), credit("Zara", "")]);
+        assert_eq!(tracks[2].makers().credited(), [credit("Zara", "")]);
     }
 
     #[test]

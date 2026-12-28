@@ -11,7 +11,7 @@ NAMES = '''add arrow-back artist albums audio back bluetooth check chevron-down 
 download downloaded equalizer files filter forward grid headphones history home image import info like liked link lock maximize
 more moon new-playlist note palette pin play-solid playlists queue rename repeat reset search server settings shuffle
 smart-shuffle sort speaker speed stats sun sync thumbs-down timer toast-error translate trash tv volume volume-low volume-off
-words library cloud play-circle'''.split()
+words library cloud play-circle decks'''.split()
 # What only a phone needs, or draws a little otherwise.
 OWN = {
     'drag': '<path d="M5 9h14M5 15h14"/>',

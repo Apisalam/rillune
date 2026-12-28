@@ -41,7 +41,7 @@ fn state(n: usize, current: usize, position: f32) -> State {
     State { queue: Arc::new(Queue { tracks: (0..n).map(song).collect(), current: Some(current), position, ..Queue::default() }), position, duration: 200., ..State::default() }
 }
 /// What is asked of the services, of a computer or of the devices in the house.
-const OUTSIDE: &[&str] = &["search", "home", "page", "taste", "find", "around", "radio", "lyrics", "translate", "cover", "computers", "devices", "accounts"];
+const OUTSIDE: &[&str] = &["search", "home", "page", "taste", "find", "find_more", "find_page", "find_whole", "rest", "around", "radio", "lyrics", "translate", "cover", "computers", "devices", "accounts"];
 
 #[test]
 fn what_only_reads_wakes_nobody() {
@@ -192,10 +192,12 @@ fn a_request_that_makes_no_sense_is_answered_too() {
         "state", "play", "pause", "previous", "select", "seek", "volume", "shuffle", "repeat", "queue", "queue_next", "queue_add", "queue_remove", "queue_move", "queue_clear", "queue_drop", "like", "library", "history",
         "groups", "group", "playlists", "playlist", "playlist_save", "playlist_add", "playlist_remove", "playlist_page", "playlist_rename", "playlist_move", "playlist_drop", "playlist_sort", "playlist_undo", "playlist_delete",
         "playlist_add_all", "playlist_text", "playlist_picture", "follow", "following", "steer_now", "steer_do", "steer_code", "nudge", "update_due", "update_progress", "settings", "set", "storage", "presets", "sleep", "save",
-        "look", "phone", "phone_set", "front", "come_back", "songs_of", "mix_refuse", "mix_drop", "taste_set", "outline", "bars", "play_on", "volume_there", "download", "downloads", "download_news", "download_turn", "download_about", "stats",
+        "look", "phone", "phone_set", "front", "come_back", "songs_of", "mix_refuse", "mix_drop", "taste_set", "outline", "bars", "play_on", "volume_there", "download", "downloads", "download_news", "download_turn", "download_about", "stats", "find_turn", "find_more", "find_page",
+        "dj_mix", "dj_mix_rows", "dj_mix_ask", "dj_set", "dj_set_out", "dj_set_back", "dj_mix_getting", "dj_mix_stop",
+        "decks_load", "decks_do", "decks_state", "decks_songs", "decks_out", "decks_back", "decks_close",
     ];
     let odd = [json!(null), json!(-1), json!(1e300), json!(u64::MAX), json!(i64::MIN), json!(0.5), json!("\u{0}'\"%_\\"), json!([]), json!([[]]), json!([null, 3]), json!([{"id": 5}]), json!({}), json!({"nonsense": 1}), json!(true)];
-    let keys = ["tracks", "track", "index", "from", "to", "id", "name", "kind", "key", "query", "offset", "sort", "by", "values", "places", "names", "file", "ask", "range", "options", "on", "dark", "mode", "code"];
+    let keys = ["tracks", "track", "index", "from", "to", "id", "name", "kind", "key", "query", "offset", "sort", "by", "values", "places", "names", "file", "ask", "range", "options", "on", "dark", "mode", "code", "ids", "fresh", "side", "v", "n", "seen", "tab"];
     for name in names {
         for o in &odd {
             let mut v = json!({"do": name});

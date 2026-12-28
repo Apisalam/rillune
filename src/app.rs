@@ -1,7 +1,10 @@
 mod anim;
 mod catalog;
+mod asked;
+mod automix;
 mod columns;
 mod columns_layout;
+mod credits;
 mod desktop;
 mod dialogs;
 mod sidebar;
@@ -17,6 +20,7 @@ mod karaoke;
 pub(crate) mod keys;
 mod library_view;
 mod mini;
+mod more;
 mod overlays;
 mod progress;
 mod remote;
@@ -331,9 +335,12 @@ pub struct PlayerApp {
     remote_for: String,
     remote_loading: bool,
     remote_error: String,
-    remote_version: u64,
-    browse_worker: Worker<String>,
-    browse_results: mpsc::Receiver<(u64, Result<crate::source::Page, String>)>,
+    browse: asked::Asked<Result<crate::source::Page, String>>,
+    /// The rest of the lists that begin short: the songs of the service page on show, and the
+    /// shelves that were opened out, by shelf key.
+    remote_songs: more::Songs,
+    wholes: HashMap<String, more::Whole>,
+    rest_asked: asked::Asked<more::Part>,
     /// Pictures for cards that are not songs, by card id.
     card_art: HashMap<String, PathBuf>,
     /// Card pictures are fetched one after another on their own thread and handed
@@ -343,9 +350,12 @@ pub struct PlayerApp {
     card_art_pending: HashSet<String>,
     /// Artists, records and playlists a search matched on the service.
     cards: Vec<crate::source::Card>,
-    card_worker: Worker<(String, String)>,
-    card_results: mpsc::Receiver<(u64, Result<Vec<crate::source::Card>, String>)>,
-    card_version: u64,
+    cards_asked: asked::Asked<Result<Vec<crate::source::Card>, String>>,
+    cards_busy: bool,
+    /// Why the songs of the last search did not come, and why its cards did not. They are
+    /// asked for apart, so one can fail while the other is there.
+    search_error: String,
+    cards_error: String,
     /// The service's own Home shelves.
     home_shelves: Vec<crate::source::Shelf>,
     shelf_worker: Worker<String>,
@@ -642,12 +652,6 @@ impl PlayerApp {
         });
         crate::source::subsonic::load(&data);
         crate::source::spotify::forget_sign_in(&data);
-        let (browse_worker, browse_results) = Worker::new(
-            "rillune-browse",
-            |id: String, ticket| -> Result<crate::source::Page, String> {
-                crate::source::ytm::page(&id, ticket).map_err(|e| e.to_string())
-            },
-        );
         let (card_art_asked, card_art_inbox) = mpsc::channel::<(String, String)>();
         let (card_art_send, card_art_results) = mpsc::channel();
         let covers = data.join("covers");
@@ -667,14 +671,6 @@ impl PlayerApp {
                     }
                 }
             });
-        let (card_worker, card_results) = Worker::new(
-            "rillune-cards",
-            |(query, _): (String, String), ticket| -> Result<Vec<crate::source::Card>, String> {
-                crate::source::ytm::search(&query, crate::source::Filter::All, ticket)
-                    .map(|f| f.cards)
-                    .map_err(|e| e.to_string())
-            },
-        );
         let (shelf_worker, shelf_results) = Worker::new(
             "rillune-shelves",
             |_: String, ticket| -> Result<Vec<crate::source::Shelf>, String> {
@@ -859,7 +855,7 @@ impl PlayerApp {
                     this.search_deadline = Some(
                         Instant::now() + Duration::from_millis(crate::theme::SEARCH_SETTLE_MS),
                     );
-                    this.seek.cancel();
+                    this.forget_search();
                     if !this.settings.offline {
                         let source = this.source.clone();
                         this.seek.warm(&source);
@@ -868,6 +864,7 @@ impl PlayerApp {
                     // found before stay until its answer replaces them.
                     if q.is_empty() {
                         this.results.clear();
+                        this.cards.clear();
                     }
                     this.searching = !q.is_empty();
                     // The classic and column skins have no suggestion list under the
@@ -1089,17 +1086,19 @@ impl PlayerApp {
             remote_for: String::new(),
             remote_loading: false,
             remote_error: String::new(),
-            remote_version: 0,
-            browse_worker,
-            browse_results,
+            browse: asked::Asked::new(),
+            remote_songs: Default::default(),
+            wholes: HashMap::new(),
+            rest_asked: asked::Asked::new(),
             card_art: HashMap::new(),
             card_art_asked,
             card_art_results,
             card_art_pending: HashSet::new(),
             cards: Vec::new(),
-            card_worker,
-            card_results,
-            card_version: 0,
+            cards_asked: asked::Asked::new(),
+            cards_busy: false,
+            search_error: String::new(),
+            cards_error: String::new(),
             home_shelves: Vec::new(),
             shelf_worker,
             shelf_results,
@@ -2099,30 +2098,26 @@ impl PlayerApp {
                 self.results.clear();
                 self.cards.clear();
                 self.searching = false;
+                self.forget_search();
             } else {
+                self.forget_search();
                 if self.settings.offline || self.source == "Local" {
                     self.results = self.library_hits(&query);
                 }
                 if !self.settings.offline && self.source != "Local" {
                     self.cards.clear();
-                    if self.source == provider::MUSIC {
-                        self.card_version = self
-                            .card_worker
-                            .submit((query.clone(), self.source.clone()));
-                    }
+                    self.ask_cards(&query);
                     self.seek.ask(self.tools(), &query, &self.source);
                     self.searching = true;
                 } else {
+                    self.cards.clear();
                     self.searching = false;
                     self.refresh();
                 }
             }
             changed = true;
         }
-        while let Ok((v, result)) = self.browse_results.try_recv() {
-            if v != self.remote_version {
-                continue;
-            }
+        while let Some(result) = self.browse.next() {
             self.remote_loading = false;
             match result {
                 Ok(page) => {
@@ -2137,18 +2132,19 @@ impl PlayerApp {
                         track: None,
                     });
                     let tracks = page.tracks.clone();
+                    self.remote_songs = more::Songs::of(page.kind);
                     self.remote = Some(page);
                     self.request_card_art(&cards);
                     self.request_art(tracks);
                     self.refresh();
                 }
-                Err(e) => {
-                    self.remote_error = e;
-                    self.remote_for.clear();
-                }
+                // It stays the page that was asked for, or the next refresh would ask again
+                // without anybody having pressed for it.
+                Err(e) => self.remote_error = e,
             }
             changed = true;
         }
+        changed |= self.rest_arrived();
         while let Ok((id, path)) = self.card_art_results.try_recv() {
             self.card_art_pending.remove(&id);
             if let Some(path) = path {
@@ -2156,13 +2152,14 @@ impl PlayerApp {
                 changed = true;
             }
         }
-        while let Ok((v, result)) = self.card_results.try_recv() {
-            if v != self.card_version {
-                continue;
-            }
-            if let Ok(cards) = result {
-                self.request_card_art(&cards);
-                self.cards = cards;
+        while let Some(result) = self.cards_asked.next() {
+            self.cards_busy = false;
+            match result {
+                Ok(cards) => {
+                    self.request_card_art(&cards);
+                    self.cards = cards;
+                }
+                Err(e) => self.cards_error = e,
             }
             changed = true;
         }
@@ -2174,6 +2171,7 @@ impl PlayerApp {
                 let cards: Vec<crate::source::Card> =
                     shelves.iter().flat_map(|s| s.cards.clone()).collect();
                 self.request_card_art(&cards);
+                self.wholes.retain(|key, _| !key.starts_with("home-"));
                 self.home_shelves = shelves;
             }
             changed = true;
@@ -2191,7 +2189,8 @@ impl PlayerApp {
                     if saved.is_empty() && !found.more { self.library_hits(&found.query) } else { saved }
                 }
                 Err(e) => {
-                    self.status = provider::explain(&e);
+                    // The page and the list under the field say it, with a way to try again.
+                    self.search_error = provider::explain(&e);
                     self.library_hits(&found.query)
                 }
             };
@@ -2545,6 +2544,8 @@ impl PlayerApp {
             || self.remote_loading
             || !self.card_art_pending.is_empty()
             || self.searching
+            || self.cards_busy
+            || self.rest_pending()
             || self.home_loading
             || self.radio_loading
             || self.refill.busy()
@@ -2755,6 +2756,7 @@ impl PlayerApp {
                 .count_groups("Album")
                 .unwrap_or(self.groups.len()),
             Page::Playlist(id) => self.store.count_playlist(id),
+            Page::Group { kind: "Artist", ref name } => self.store.count_by(name).unwrap_or(self.rows.len()),
             Page::Group { kind, ref name } => self
                 .store
                 .count_group(kind, name)
@@ -3315,6 +3317,43 @@ impl PlayerApp {
             .unwrap_or(usize::MAX);
         (line, word)
     }
+    /// Nothing of the search before is waited for, and what went wrong with it is over.
+    pub(super) fn forget_search(&mut self) {
+        self.seek.cancel();
+        self.cards_asked.cancel();
+        self.cards_busy = false;
+        self.search_error.clear();
+        self.cards_error.clear();
+    }
+    /// The artists, records and playlists the words match, which only YouTube Music says.
+    fn ask_cards(&mut self, query: &str) {
+        if self.source != provider::MUSIC {
+            return;
+        }
+        self.cards_error.clear();
+        self.cards_busy = true;
+        let query = query.to_owned();
+        self.cards_asked.ask("rillune-cards", move |ticket| crate::source::ytm::overview(&query, ticket).map_err(|e| e.to_string()));
+    }
+    /// Retry: asks once more for whatever of the search did not come.
+    pub(super) fn search_again(&mut self, cx: &mut Context<Self>) {
+        let query = self.search.read(cx).value().to_string();
+        if query.trim().is_empty() || self.settings.offline {
+            return;
+        }
+        let (songs, cards) = (!self.search_error.is_empty(), !self.cards_error.is_empty());
+        if cards {
+            crate::source::ytm::ask_again();
+            self.ask_cards(&query);
+        }
+        if songs {
+            self.search_error.clear();
+            self.seek.again(self.tools(), &query, &self.source);
+            self.searching = true;
+        }
+        self.wake(cx);
+        cx.notify();
+    }
     /// The library's songs for a search: all it has when the library is the source, and
     /// otherwise the few shown when the service found nothing.
     fn library_hits(&self, query: &str) -> Vec<Track> {
@@ -3831,7 +3870,7 @@ impl Render for PlayerApp {
         // search cannot name a frame number.
         let reached = self.frames >= self.probe_frame;
         let waited = self.probe_started.elapsed().as_millis() as u64 >= self.probe_after;
-        let quiet = self.search_deadline.is_none() && !self.searching;
+        let quiet = self.search_deadline.is_none() && !self.searching && !self.cards_busy;
         let settled = self.probe_settled && self.frames >= 1 && quiet && (reached || waited);
         // Frames are only drawn when something needs one, so an app that settles early
         // may never reach a numbered frame at all. The probe answers at the first frame

@@ -7002,7 +7002,7 @@ dependencies = [
 
 [[package]]
 name = "rillune"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7039,7 +7039,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-core"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "async-channel 2.5.0",
@@ -7075,7 +7075,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-lite"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "fastrand 2.5.0",
@@ -7091,7 +7091,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-mobile"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "fastrand 2.5.0",
@@ -7104,7 +7104,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-plugins"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "rillune-core",
@@ -7115,7 +7115,7 @@ dependencies = [
 
 [[package]]
 name = "rillune-slim"
-version = "0.7.0"
+version = "0.8.0"
 dependencies = [
  "anyhow",
  "chrono",

@@ -108,13 +108,15 @@ component Stop inherits FocusScope {
     property <int> level;
     property <bool> waits;
     property <int> returns: Layers.returns;
+    // It is about to be taken away: the keyboard would go with it, and nothing would hear a key.
+    in property <bool> going;
     focus-on-click: false;
     changed has-focus => {
         if (self.has-focus) { root.level = Layers.open; root.waits = false; }
         else if (Layers.open > root.level) { root.waits = true; }
     }
     changed returns => {
-        if (root.waits && Layers.open == root.level) { root.waits = false; self.focus(); }
+        if (root.waits && Layers.open == root.level) { root.waits = false; if (!root.going) { self.focus(); } }
     }
 }
 

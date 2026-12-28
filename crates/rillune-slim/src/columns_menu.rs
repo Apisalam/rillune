@@ -10,7 +10,7 @@ use crate::{
     songs::clock,
 };
 use rillune_core::{audio::Command, model::Track, source::tidal};
-use slint::{ComponentHandle, ModelRc, SharedString, VecModel};
+use slint::{ComponentHandle, ModelRc, VecModel};
 
 /// The sizes a cover is drawn at here: over a record, among the facts, and in the details.
 pub(crate) const RECORD: u32 = 40;
@@ -116,12 +116,13 @@ pub(crate) fn song_entries(track: &Track, place: Place, liked: bool) -> Vec<Colu
     }
     out
 }
-/// The menu of the headings: every column but the title, and the records.
-pub(crate) fn heading_entries(layout: &ColumnsLayout) -> Vec<ColumnsEntry> {
+/// The menu of the headings: every column but the title, the records, and how songs meet.
+pub(crate) fn heading_entries(layout: &ColumnsLayout, automix: bool) -> Vec<ColumnsEntry> {
     let check = |key: String, label: &str, checked: bool, line: bool| ColumnsEntry { key: shared(&key), label: shared(label), check: true, checked, line, ..ColumnsEntry::default() };
     let mut out: Vec<ColumnsEntry> =
         layout.columns.iter().filter(|c| c.key != "title").map(|c| check(format!("column:{}", c.key), if c.key == "index" { "Number" } else { heading(&c.key) }, c.shown, false)).collect();
     out.push(check("grouped".into(), "Group by album", layout.grouped, true));
+    out.push(check("automix".into(), "Automix", automix, false));
     out
 }
 fn playlist_entries(app: &App) -> Vec<ColumnsEntry> {
@@ -154,7 +155,7 @@ pub(crate) fn tab_menu(ui: &AppWindow) {
     put(ui, tab_entries());
 }
 pub(crate) fn heading_menu(ui: &AppWindow, app: &App) {
-    put(ui, heading_entries(&app.columns.layout));
+    put(ui, heading_entries(&app.columns.layout, app.settings.automix));
 }
 
 /// Do what an item says.
@@ -168,6 +169,12 @@ pub(crate) fn pick(ui: &AppWindow, app: &mut App, what: &str) {
     }
     if what == "grouped" {
         columns::group(ui, app);
+        return heading_menu(ui, app);
+    }
+    if what == "automix" {
+        let on = !app.settings.automix;
+        crate::prefs::set(ui, app, "automix", if on { "true" } else { "false" });
+        ui.global::<crate::Mixing>().set_on(on);
         return heading_menu(ui, app);
     }
     if let Some(what) = what.strip_prefix("tab:") {
@@ -234,11 +241,9 @@ pub(crate) fn pick(ui: &AppWindow, app: &mut App, what: &str) {
             },
             _ => {}
         },
-        "Artist" | "Album" => {
-            let name = Some(if what == "Artist" { track.artist.trim() } else { track.album.trim() }.to_owned());
-            let facet = if what == "Artist" { Facet { artist: name, ..Facet::default() } } else { Facet { album: name, ..Facet::default() } };
-            columns::go_library(ui, app, facet);
-        }
+        // The same way as a press on the name.
+        "Artist" => crate::pages::artist(ui, app, &track),
+        "Album" => columns::go_library(ui, app, Facet { album: Some(track.album.trim().to_owned()), ..Facet::default() }),
         "Tidal" => crate::outside::open(&track.location),
         "Download" => saving::sheet(ui, app, vec![track]),
         "Folder" => columns::show_file(app, index),
@@ -314,14 +319,18 @@ fn block(ui: &AppWindow, app: &mut App, saved: &Track) {
 
 fn fact(label: &str, value: impl AsRef<str>) -> ColumnsFact {
     let value = value.as_ref();
-    ColumnsFact { heading: SharedString::default(), label: shared(label), value: shared(if value.is_empty() { "\u{2014}" } else { value }) }
+    ColumnsFact { label: shared(label), value: shared(if value.is_empty() { "\u{2014}" } else { value }), ..ColumnsFact::default() }
 }
 /// The four facts of a song's own card.
 fn details(ui: &AppWindow, app: &App, track: &Track) {
     let g = ui.global::<Global>();
     let art = app.covers.borrow_mut().of(track, DETAILS);
     g.set_d_title(shared(&track.title));
-    g.set_d_artist(shared(&track.artist));
+    let by = crate::artists::names(track);
+    g.set_d_artist(by.artist);
+    g.set_d_artist_id(by.id);
+    g.set_d_known(by.known);
+    g.set_d_artists(by.artists);
     g.set_d_album(shared(&track.album));
     g.set_d_has_cover(art.is_some());
     g.set_d_cover(art.unwrap_or_default());
@@ -354,7 +363,8 @@ pub(crate) fn properties(track: &Track, plays: u32, genre: Option<&str>, liked: 
     let mut out = vec![
         head("METADATA"),
         fact("Title", &track.title),
-        fact("Artist", &track.artist),
+        // The names are links, which the panel has beside the facts.
+        if track.artist.trim().is_empty() { fact("Artist", "") } else { ColumnsFact { label: "Artist".into(), by: true, ..ColumnsFact::default() } },
         fact("Album", &track.album),
         fact("Length", if track.duration > 0. { clock(track.duration) } else { String::new() }),
         fact("Plays", some(plays, "")),
@@ -422,11 +432,13 @@ mod tests {
     #[test]
     fn the_headings_menu_has_every_column_but_the_title() {
         let layout = ColumnsLayout::default();
-        let entries = heading_entries(&layout);
-        assert_eq!(entries.len(), layout.columns.len());
+        let entries = heading_entries(&layout, false);
+        assert_eq!(entries.len(), layout.columns.len() + 1);
         assert!(entries.iter().all(|e| e.check && e.key != "column:title" && !e.label.is_empty()));
         assert!(entries.iter().any(|e| e.key == "column:rate" && !e.checked));
-        assert!(entries.last().is_some_and(|e| e.key == "grouped" && e.line && e.checked));
+        assert!(entries.iter().any(|e| e.key == "grouped" && e.line && e.checked));
+        assert!(entries.last().is_some_and(|e| e.label == "Automix" && !e.checked));
+        assert!(heading_entries(&layout, true).last().is_some_and(|e| e.label == "Automix" && e.checked));
     }
 
     #[test]
@@ -439,6 +451,9 @@ mod tests {
         let of = |label: &str| facts.iter().find(|f| f.label == label).unwrap().value.to_string();
         assert_eq!((of("Plays"), of("Bitrate"), of("Quality"), of("Genre"), of("Liked")), ("\u{2014}".into(), "912 kbps".into(), "high res".into(), "Folk".into(), "Yes".into()));
         assert_eq!(of("Loudness"), "As recorded");
+        assert_eq!(of("Artist"), "\u{2014}", "nobody is no link");
+        let known = properties(&Track { artist: "Kai".into(), ..t.clone() }, 0, None, false, true);
+        assert!(known.iter().any(|f| f.by && f.label == "Artist"));
         assert_eq!(facts.iter().filter(|f| !f.heading.is_empty()).count(), 3);
     }
 }

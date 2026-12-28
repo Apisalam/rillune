@@ -431,7 +431,10 @@ impl Stage {
         Self { dir, notes, cards: Cards::default(), lent: Arc::new(Lent) }
     }
     fn open(&self) -> Decks {
-        Decks::start(self.notes.clone(), self.lent.clone(), String::new(), 1., self.cards.opener()).unwrap()
+        self.with(None)
+    }
+    fn with(&self, fetch: Option<Fetch>) -> Decks {
+        Decks::start(self.notes.clone(), self.lent.clone(), String::new(), 1., self.cards.opener(), fetch).unwrap()
     }
     fn file(&self, name: &str, bytes: &[u8]) -> Track {
         let path = self.dir.join(name);
@@ -489,6 +492,9 @@ fn a_song_is_loaded_marked_and_played() {
     println!("{:?} {} {}", deck.marks, deck.key, deck.position);
     assert!((deck.own_bpm - 120.).abs() < 0.3 && (deck.bpm - deck.own_bpm).abs() < 0.01 && !deck.playing && !deck.key.is_empty());
     assert!(deck.ring.len() == RING && deck.ring.iter().all(|v| (0. ..=1.).contains(v)) && deck.ring[5] < deck.ring[30]);
+    // The strip: so many values for a second, and a bar every two seconds at 120.
+    assert!((deck.wave.len() as f32 / WAVE as f32 - 90.).abs() < 1. && deck.wave.iter().all(|v| (0. ..=1.).contains(v)));
+    assert!(deck.bars.len() > 40 && deck.bars.windows(2).all(|w| (w[1] - w[0] - 2.).abs() < 0.02), "{:?}", &deck.bars[..4]);
     assert!((deck.position - 0.395).abs() < 0.03, "{}", deck.position);
     let found: Vec<(&str, f32)> = deck.marks.iter().map(|m| (m.name.as_str(), m.at)).collect();
     assert!(found[0].0 == "Intro" && (found[0].1 - 0.4).abs() < 0.03, "{found:?}");
@@ -549,7 +555,7 @@ fn what_cannot_be_played_is_said_in_words() {
     cut.truncate(60);
     refused(&stage.file("cut", &cut), "no sound");
     refused(&Track { location: stage.dir.join("gone.flac").to_string_lossy().into(), ..good.clone() }, "isn't there anymore");
-    refused(&Track { source: "YouTube Music".into(), location: String::new(), ..good.clone() }, "kept on this computer");
+    refused(&Track { source: "YouTube Music".into(), location: String::new(), ..good.clone() }, "Rillune is offline");
     refused(&Track { duration: 4000., ..good.clone() }, "20 minutes");
     let theirs = Track { source: crate::source::tidal::SOURCE.into(), ..good.clone() };
     refused(&theirs, "TIDAL songs are played as they are, so they can't go on a deck.");
@@ -646,7 +652,147 @@ fn an_output_that_goes_ends_in_words() {
     let s = until(&d, "gone", |s| s.said.as_deref() == Some("Phones has gone. Listening ahead is off."));
     assert!(s.ahead.is_none() && s.decks[0].playing);
     // None to begin with.
-    assert!(Decks::start(stage.notes.clone(), stage.lent.clone(), "Nowhere".into(), 1., stage.cards.opener()).is_err());
+    assert!(Decks::start(stage.notes.clone(), stage.lent.clone(), "Nowhere".into(), 1., stage.cards.opener(), None).is_err());
+}
+
+/// A song of a service that is not on this computer goes on a deck all the same: it is fetched,
+/// says how far it is, and can be let go of on the way.
+#[test]
+fn a_song_that_is_not_here_is_fetched_and_loaded() {
+    let stage = Stage::new();
+    let here = stage.wav("here", &made(120., "house", 30.).make());
+    let away = Track { id: "ytmusic:away".into(), title: "Away".into(), source: "YouTube Music".into(), location: "https://music.youtube.com/watch?v=away".into(), ..here.clone() };
+    assert_eq!((Decks::can(&here, &stage.notes), Decks::can(&away, &stage.notes)), (Can::Now, Can::Fetched));
+    let (file, half, stopped) = (PathBuf::from(&here.location), Arc::new(AtomicBool::new(false)), Arc::new(AtomicBool::new(false)));
+    let (go, saw) = (half.clone(), stopped.clone());
+    let d = stage.with(Some(Arc::new(move |t: &Track, canceled: &dyn Fn() -> bool, told: &mut dyn FnMut(u64, u64)| {
+        anyhow::ensure!(t.title != "Refused", "The service did not answer.");
+        told(50, 200);
+        while !go.load(Relaxed) {
+            if canceled() {
+                saw.store(true, Relaxed);
+                anyhow::bail!("Canceled");
+            }
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        told(200, 200);
+        Ok(file.clone())
+    })));
+    // It says how much has come, and can be let go of.
+    d.send(Do::Load(Side::Left, Box::new(away.clone())));
+    let s = until(&d, "a quarter", |s| s.decks[0].fetching == Some(0.25));
+    assert!(s.decks[0].loading && s.decks[0].track.as_ref().is_some_and(|t| t.id == away.id));
+    d.send(Do::Off(Side::Left));
+    until(&d, "let go of", |s| s.decks[0].track.is_none() && !s.decks[0].loading);
+    until(&d, "stopped", |_| stopped.load(Relaxed));
+    // All of it.
+    half.store(true, Relaxed);
+    let s = put(&d, Side::Left, &away);
+    assert!(s.decks[0].fetching.is_none() && s.decks[0].own_bpm > 0. && s.said.is_none());
+    // What does not come is said, and what lay there stays.
+    d.send(Do::Load(Side::Left, Box::new(Track { id: "ytmusic:no".into(), title: "Refused".into(), ..away.clone() })));
+    let s = until(&d, "said", |s| s.said.as_deref().is_some_and(|w| w.contains("Refused did not load")) && !s.decks[0].loading);
+    assert!(s.decks[0].track.as_ref().is_some_and(|t| t.id == away.id));
+}
+
+/// Several songs come one after the other. What is here is not asked for, a service that says no
+/// is not asked for ever, and letting go of it stops it.
+#[test]
+fn songs_are_brought_here_together() {
+    use crate::mix::gather::{Gather, Gathering};
+    use std::sync::atomic::AtomicUsize;
+    let stage = Stage::new();
+    let here = stage.wav("here", &made(120., "house", 30.).make());
+    let away = |n: usize, title: &str| Track { id: format!("ytmusic:{n}"), title: title.into(), source: "YouTube Music".into(), location: format!("https://music.youtube.com/watch?v={n}"), ..here.clone() };
+    let asked = Arc::new(AtomicUsize::new(0));
+    let (file, count) = (PathBuf::from(&here.location), asked.clone());
+    let fetch: Fetch = Arc::new(move |t: &Track, canceled: &dyn Fn() -> bool, told: &mut dyn FnMut(u64, u64)| {
+        count.fetch_add(1, Relaxed);
+        anyhow::ensure!(t.title != "No", "The service did not answer.");
+        while t.title == "Slow" {
+            anyhow::ensure!(!canceled(), "Canceled");
+            std::thread::sleep(Duration::from_millis(1));
+        }
+        told(1, 1);
+        Ok(file.clone())
+    });
+    let over = |g: &Gather| -> Gathering {
+        let from = Instant::now();
+        while !g.state().over {
+            assert!(from.elapsed() < Duration::from_secs(40), "never over: {:?}", g.state());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        g.state()
+    };
+    let s = over(&Gather::start(stage.notes.clone(), fetch.clone(), vec![here.clone(), away(1, "A"), away(2, "No"), away(3, "B")]));
+    assert_eq!((s.all, s.done, s.failed, s.now.is_none(), asked.swap(0, Relaxed)), (3, 2, 1, true, 3));
+    assert!(s.says().starts_with("2 songs loaded, 1 song did not come.") && s.says().contains("did not answer"), "{}", s.says());
+    assert!(stage.notes.get("ytmusic:1").is_some(), "its tempo is known");
+    // Three in a row did not come: the others are not asked for.
+    let s = over(&Gather::start(stage.notes.clone(), fetch.clone(), (10..20).map(|n| away(n, "No")).collect()));
+    assert_eq!((s.done, asked.swap(0, Relaxed)), (0, 3));
+    let g = Gather::start(stage.notes.clone(), fetch, vec![away(30, "Slow"), away(31, "A")]);
+    let from = Instant::now();
+    while asked.load(Relaxed) == 0 {
+        assert!(from.elapsed() < Duration::from_secs(40));
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(g.state().says(), "Loading 1 of 2");
+    drop(g);
+    std::thread::sleep(Duration::from_millis(60));
+    assert_eq!(asked.load(Relaxed), 1, "the next one is not begun");
+}
+
+/// A song is taken off, even while it plays, and put on again.
+#[test]
+fn a_song_is_taken_off_and_put_back() {
+    let stage = Stage::new();
+    let songs = [stage.wav("one", &made(120., "house", 30.).make()), stage.wav("two", &made(122., "house", 30.).make())];
+    let d = stage.open();
+    put(&d, Side::Left, &songs[0]);
+    put(&d, Side::Right, &songs[1]);
+    d.send(Do::Tempo(Side::Left, 1.05));
+    d.send(Do::Play(Side::Left));
+    until(&d, "playing", |s| s.decks[0].playing);
+    d.send(Do::Step(Side::Right, true));
+    d.send(Do::Off(Side::Left));
+    let s = until(&d, "off", |s| s.decks[0].track.is_none());
+    assert!(!s.decks[0].playing && s.decks[1].track.is_some() && s.plan.is_empty());
+    until(&d, "alone", |s| !s.decks[1].in_step);
+    d.send(Do::Play(Side::Left));
+    until(&d, "nothing there", |s| s.said.as_deref() == Some("Load a song first."));
+    // Nothing is there to take off: nothing happens.
+    d.send(Do::Off(Side::Left));
+    let s = put(&d, Side::Left, &songs[0]);
+    assert!((s.decks[0].bpm - s.decks[0].own_bpm).abs() < 0.05, "in its own tempo again");
+    d.send(Do::Play(Side::Left));
+    until(&d, "plays again", |s| s.decks[0].playing && s.decks[0].position > 0.1);
+}
+
+/// The output hears of what was taken off with its next sound. Until then it still says that
+/// the song plays: another one can be put there all the same.
+#[test]
+fn another_song_is_put_where_one_was_taken_off_this_moment() {
+    let stage = Stage::new();
+    let songs = [stage.wav("one", &made(120., "house", 30.).make()), stage.wav("two", &made(122., "house", 30.).make())];
+    let d = stage.open();
+    put(&d, Side::Left, &songs[0]);
+    d.send(Do::Play(Side::Left));
+    until(&d, "playing", |s| s.decks[0].playing);
+    let out = stage.cards.last("Speakers");
+    out.stuck.store(true, Relaxed);
+    d.send(Do::Off(Side::Left));
+    d.send(Do::Load(Side::Left, Box::new(songs[1].clone())));
+    let s = until(&d, "taken, or refused", |s| s.decks[0].track.as_ref().is_some_and(|t| t.id == "two") || s.said.is_some());
+    assert_eq!(s.said, None);
+    out.stuck.store(false, Relaxed);
+    let s = until(&d, "loaded", |s| s.decks[0].track.is_some() && !s.decks[0].loading && !s.decks[0].playing);
+    assert_eq!(s.decks[0].track.as_ref().map(|t| t.id.as_str()), Some("two"));
+    // While one plays, it stays as it was: first a pause.
+    d.send(Do::Play(Side::Left));
+    until(&d, "plays", |s| s.decks[0].playing);
+    d.send(Do::Load(Side::Left, Box::new(songs[0].clone())));
+    until(&d, "refused", |s| s.said.as_deref() == Some("Pause this side before you load another song on it."));
 }
 
 /// Two tones, one on each side, both playing, the left one on: what comes out of both outputs.
@@ -863,6 +1009,10 @@ fn what_fits_next_says_why() {
     std::fs::remove_file(&songs[0].location).unwrap();
     assert_eq!(Decks::fits(&notes, &songs[1], &all, 5).len(), 1);
     assert_eq!(Decks::fits(&notes, &songs[1], &all, 0).len(), 0);
+    // One that is heard and not kept here any more is offered when it can be loaded again.
+    all.push(Track { id: "s2".into(), source: "YouTube Music".into(), location: "https://music.youtube.com/watch?v=s2".into(), ..songs[2].clone() });
+    all.retain(|t| t.id != "s2" || t.source == "YouTube Music");
+    assert!(Decks::fits(&notes, &songs[1], &all, 5).iter().any(|f| f.track.id == "s2"));
 }
 
 /// What the decks cost, of one core. By hand, in release:
@@ -932,7 +1082,7 @@ fn real_outputs_fifty_times_without_a_sound() {
     let engine = Engine::new(crate::model::Settings { volume: 0., ..Default::default() }, crate::model::Queue::default(), stage.dir.join("audio-cache"));
     let mut seen = Vec::new();
     for n in 0..50 {
-        let d = Decks::open(stage.notes.clone(), &engine).unwrap();
+        let d = Decks::open(stage.notes.clone(), &engine, None).unwrap();
         put(&d, Side::Left, &t);
         d.send(Do::Play(Side::Left));
         until(&d, "plays", |s| s.decks[0].playing && s.decks[0].position > 0.5);

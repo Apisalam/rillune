@@ -11,12 +11,14 @@ import 'package:rillune/app_state.dart';
 import 'package:rillune/dj_mix.dart';
 import 'package:rillune/home.dart';
 import 'package:rillune/lyrics.dart';
+import 'package:rillune/parts.dart' show Flip;
 import 'package:rillune/player.dart';
 import 'package:rillune/queue.dart';
 import 'package:rillune/recap.dart';
-import 'package:rillune/settings.dart' show PlayingSettings;
+import 'package:rillune/settings.dart' show PlayingSettings, SettingsScreen;
 import 'package:rillune/share_words.dart';
 import 'package:rillune/songs.dart';
+import 'package:rillune/sound.dart';
 import 'package:rillune/stats.dart';
 
 import 'ease_test.dart' show listen, said, sideways, small, wait;
@@ -434,6 +436,61 @@ void mixing() {
     await tester.tap(find.text('Automix'));
     await wait(tester);
     expect(said.firstWhere((s) => s.$1 == 'set').$2['values'], {'automix': true});
+    await away(tester);
+  });
+
+  testWidgets('who looks for it in Settings is led to its switch', (tester) async {
+    App.it.settings = {};
+    listen();
+    await show(tester, const SettingsScreen());
+    await tester.tap(find.bySemanticsLabel('Find a setting'));
+    await wait(tester);
+    await tester.enterText(find.byType(TextField), 'automix');
+    await wait(tester);
+    await tester.tap(find.text('Automix'));
+    await wait(tester);
+    expect(find.byType(PlayingSettings), findsOneWidget);
+    // Right under Crossfade, before anything else.
+    double top(String words) => tester.getTopLeft(find.descendant(of: find.byType(PlayingSettings), matching: find.text(words))).dy;
+    expect(top('Crossfade') < top('Automix') && top('Automix') < top('Even loudness'), isTrue);
+    await away(tester);
+  });
+
+  testWidgets('the Sound Lab has its switch, and Reset leaves it alone', (tester) async {
+    App.it.settings = {'eq': List.filled(10, 0.0), 'speed': 1.0, 'linked': true, 'crossfade': 4.0};
+    // The core keeps what it is told.
+    listen({'set': (more) {
+      App.it.settings = {...App.it.settings, ...(more['values'] as Map).cast<String, dynamic>()};
+      return true;
+    }});
+    await show(tester, const HomeScreen());
+    final flip = find.byWidgetPredicate((w) => w is Flip && w.label == 'Automix');
+    Future<void> lab() async {
+      soundSheet(tester.element(find.byType(HomeScreen)));
+      await wait(tester, 12);
+      await tester.ensureVisible(flip);
+      await tester.pump();
+    }
+
+    bool on() => tester.widget<Flip>(flip).on;
+    await lab();
+    expect(on(), isFalse, reason: 'off until somebody turns it on');
+    await tester.tap(flip);
+    await wait(tester);
+    expect(said.firstWhere((s) => s.$1 == 'set').$2['values'], {'automix': true});
+    expect(on(), isTrue);
+    await tester.ensureVisible(find.text('Reset'));
+    await tester.pump();
+    await tester.tap(find.text('Reset'));
+    await wait(tester);
+    expect((said.lastWhere((s) => s.$1 == 'set').$2['values'] as Map).containsKey('automix'), isFalse);
+    expect(on(), isTrue);
+    // Turned off in Settings, it is off here.
+    Navigator.of(tester.element(find.byType(HomeScreen)), rootNavigator: true).pop();
+    await wait(tester);
+    App.it.settings = {...App.it.settings, 'automix': false};
+    await lab();
+    expect(on(), isFalse);
     await away(tester);
   });
 

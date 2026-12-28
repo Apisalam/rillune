@@ -69,6 +69,13 @@ macro_rules! liked {
 }
 const SHOWN: &str = shown!();
 const LIKED: &str = liked!();
+/// The songs somebody is credited on beside others, by name: ?1 as it stands in the song, which
+/// is looked for first and opens nearly none of them, and ?2 as it is. It reads every song, so
+/// it is asked only for a name that has no songs of its own.
+const CREDITED: &str = "instr(data,?1)>0 AND EXISTS(SELECT 1 FROM json_each(CASE WHEN json_valid(data) THEN data ELSE '{}' END,'$.credits') c WHERE json_extract(c.value,'$.name')=?2)";
+fn quoted(name: &str) -> String {
+    serde_json::to_string(name).unwrap_or_default()
+}
 
 /// Every list, count and search is read out of one of these, without opening the songs it does
 /// not show: with 50,000 songs that was a tenth of a second each time.
@@ -791,11 +798,26 @@ impl Store {
         let column = Self::group_column(kind)
             .ok_or_else(|| anyhow::anyhow!("Nothing is grouped by {kind}"))?;
         let order = Self::order_clause(sort);
+        let limit = limit.min(crate::theme::PAGE_ROWS) as i64;
         let mut statement = self.connection.prepare_cached(&format!(
             "SELECT data FROM tracks WHERE {column}=?1 COLLATE NOCASE AND {column}=?1 AND {SHOWN} ORDER BY {order} LIMIT ?2 OFFSET ?3"
         ))?;
-        let rows = statement.query(params![name, limit.min(crate::theme::PAGE_ROWS) as i64, offset as i64])?;
-        Ok(crate::recommend::unique(songs(rows)?))
+        let own = songs(statement.query(params![name, limit, offset as i64])?)?;
+        if own.is_empty() && kind == "Artist" && self.count_group(kind, name)? == 0 {
+            let mut statement = self.connection.prepare_cached(&format!("SELECT data FROM tracks WHERE {CREDITED} AND {SHOWN} ORDER BY {order} LIMIT ?3 OFFSET ?4"))?;
+            return Ok(crate::recommend::unique(songs(statement.query(params![quoted(name), name, limit, offset as i64])?)?));
+        }
+        Ok(crate::recommend::unique(own))
+    }
+    /// How many songs an artist's page by name is made of: their own or, when they have none
+    /// here, those they are credited on.
+    pub fn count_by(&self, name: &str) -> Result<usize> {
+        let own = self.count_group("Artist", name)?;
+        if own > 0 {
+            return Ok(own);
+        }
+        let mut statement = self.connection.prepare_cached(&format!("SELECT count(*) FROM tracks WHERE {CREDITED} AND {SHOWN}"))?;
+        Ok(statement.query_row(params![quoted(name), name], |r| r.get::<_, i64>(0))? as usize)
     }
     /// How many songs one artist or record holds, hidden ones aside. The name is asked for twice,
     /// here and wherever a group is read: without regard to case, which the index answers, and as
@@ -877,7 +899,12 @@ impl Store {
         let mut statement = self.connection.prepare(&format!(
             "SELECT data FROM tracks WHERE {column}=?1 COLLATE NOCASE AND {column}=?1 AND {SHOWN} ORDER BY title COLLATE NOCASE LIMIT 5000"
         ))?;
-        songs(statement.query(params![name])?)
+        let own = songs(statement.query(params![name])?)?;
+        if own.is_empty() && kind == "Artist" {
+            let mut statement = self.connection.prepare(&format!("SELECT data FROM tracks WHERE {CREDITED} AND {SHOWN} ORDER BY title COLLATE NOCASE LIMIT 5000"))?;
+            return songs(statement.query(params![quoted(name), name])?);
+        }
+        Ok(own)
     }
     /// A page of a playlist, in the order it was saved.
     pub fn playlist_page(&self, id: i64, offset: usize, limit: usize) -> Result<Vec<Track>> {
@@ -1242,6 +1269,16 @@ fn a_group_answers_with_its_songs_a_page_at_a_time() {
     );
     assert_eq!(store.count_group("Artist", "Nobody").unwrap(), 0);
     assert!(store.group_page("Year", "Kai", "Title", 0, 10).is_err());
+    // Somebody who only sings on songs of others has a page of those by name.
+    let credit = |name: &str| crate::model::Credit { name: name.into(), ..Default::default() };
+    for (title, blocked) in [("Echo", false), ("Foil", false), ("Gone", true)] {
+        let song = Track { id: title.into(), title: title.into(), artist: "Kai & Mo \"M\"".into(), credits: vec![credit("Kai"), credit("Mo \"M\"")], source: "Local".into(), location: format!("/music/{title}.flac"), blocked, ..Track::default() };
+        store.upsert(&song).unwrap();
+    }
+    let by = |name: &str, offset, limit| store.group_page("Artist", name, "Title", offset, limit).unwrap().into_iter().map(|t| t.title).collect::<Vec<_>>();
+    assert_eq!((by("Mo \"M\"", 0, 1), by("Mo \"M\"", 1, 9), store.count_by("Mo \"M\"").unwrap()), (vec!["Echo".to_owned()], vec!["Foil".to_owned()], 2));
+    assert_eq!((store.group_songs("Artist", "Mo \"M\"").unwrap().len(), store.count_by("Mo").unwrap(), by("Mo", 0, 9).len()), (2, 0, 0), "a part of a name is nobody");
+    assert_eq!((by("Kai", 0, 9), by("Kai", 3, 9).len(), store.count_by("Kai").unwrap()), (vec!["Arrow".to_owned(), "Beacon".into(), "Delta".into()], 0, 3), "who has songs of their own has those");
     let _ = std::fs::remove_dir_all(&root);
 }
 

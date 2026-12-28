@@ -165,6 +165,42 @@ pub fn beats(at: &[(f32, bool)], w: f32, h: f32) -> Image {
     picture(w, h, &body)
 }
 
+/// Seconds of music across a strip.
+const ACROSS: f32 = 14.;
+/// A song around where it is now, which is in the middle: `each` values for a second of it, and
+/// its bars as fine lines. `rate` is how fast it plays, so that songs in step keep their beats
+/// one above the other. Drawn as the disc is, for the same reason, and only where there is a bar.
+pub fn strip(values: &[f32], each: usize, bars: &[f32], at: f32, rate: f32, (w, h): (u32, u32), [past, next, line]: [Color; 3]) -> Image {
+    let mut out = slint::SharedPixelBuffer::<slint::Rgba8Pixel>::new(w, h);
+    let to = out.make_mut_slice();
+    let (middle, second) = (w as f32 / 2., w as f32 / ACROSS / rate.max(0.1));
+    let mut fill = |from: f32, wide: f32, tall: f32, c: Color| {
+        let (left, right) = (from.max(0.), (from + wide).min(w as f32));
+        let tall = (tall.round() as u32).clamp(1, h);
+        let top = (h - tall) / 2;
+        for x in left as u32..(right.ceil().max(0.) as u32).min(w) {
+            // How much of this column is under it, so that it glides instead of jumping.
+            let there = ((x as f32 + 1.).min(right) - (x as f32).max(left)).clamp(0., 1.);
+            let p = slint::Rgba8Pixel { r: c.red(), g: c.green(), b: c.blue(), a: (there * f32::from(c.alpha())) as u8 };
+            for y in top..top + tall {
+                to[(y * w + x) as usize] = p;
+            }
+        }
+    };
+    let reach = middle / second;
+    for b in bars.iter().skip_while(|b| **b < at - reach).take_while(|b| **b <= at + reach) {
+        fill(middle + (b - at) * second - 1., 2., h as f32, line);
+    }
+    let pitch = second / each as f32;
+    let first = ((at - reach) * each as f32).floor().max(0.) as usize;
+    let last = (((at + reach) * each as f32).ceil().max(0.) as usize).min(values.len());
+    for (i, v) in values.iter().enumerate().take(last).skip(first) {
+        let x = middle + (i as f32 / each as f32 - at) * second;
+        fill(x + pitch * 0.2, pitch * 0.6, (v * h as f32).max(2.), if x < middle { past } else { next });
+    }
+    Image::from_rgba8(out)
+}
+
 /// Lines with round ends on a square of so many pixels, in white: from where, to where, how
 /// thick. A picture made of an SVG is drawn anew every time something in front of it moves;
 /// this one is only copied, which is what turns beside the beat needs.

@@ -1,8 +1,9 @@
 //! Two decks for a listener who mixes by hand: two songs side by side, each with its tempo, its
 //! bands and its marks, a fader between them, and what fits next.
 //!
-//! Only sound that is a file on this computer already goes on a deck. Nothing is fetched for
-//! it, nothing of TIDAL's is touched, nothing counts as listened to, and nothing is ever played
+//! Only sound that is a file on this computer goes on a deck. A song that is not one yet is
+//! fetched first, whole, the way the player fetches it, and only when the listener asks for that
+//! song. Nothing of TIDAL's is touched, nothing counts as listened to, and nothing is ever played
 //! on a device of the network. The ordinary player is paused for as long as this is open.
 
 use super::{
@@ -20,10 +21,10 @@ use anyhow::{Context, Result};
 use std::{
     any::Any,
     collections::VecDeque,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{
         Arc, Mutex,
-        atomic::{AtomicBool, Ordering::{Acquire, Relaxed, Release}},
+        atomic::{AtomicBool, AtomicU32, Ordering::{Acquire, Relaxed, Release}},
         mpsc,
     },
     thread::JoinHandle,
@@ -50,7 +51,11 @@ pub enum Band {
 /// What the listener does.
 pub enum Do {
     /// Put a song on a side, stopped at its first beat. A side that plays is not loaded over.
+    /// One that is not on this computer yet is fetched first.
     Load(Side, Box<Track>),
+    /// Take the song off a side, playing or not. One that is on its way is let go of, and what
+    /// lay there before it stays.
+    Off(Side),
     Play(Side),
     Pause(Side),
     /// To this many seconds into the song. In step it lands on the same beat of the bar.
@@ -90,6 +95,8 @@ pub struct Mark {
 pub struct Deck {
     pub track: Option<Track>,
     pub loading: bool,
+    /// How much of it has come, 0 to 1, while it is being fetched. Nothing otherwise.
+    pub fetching: Option<f32>,
     pub playing: bool,
     /// In seconds of the song, as it is heard.
     pub position: f32,
@@ -100,6 +107,9 @@ pub struct Deck {
     pub key: String,
     /// How loud it is all the way round the disc: `RING` values from 0 to 1.
     pub ring: Arc<[f32]>,
+    /// The same finer, `WAVE` values for each second of the song, and where its bars begin.
+    pub wave: Arc<[f32]>,
+    pub bars: Arc<[f32]>,
     pub marks: Vec<Mark>,
     pub in_step: bool,
     /// High, middle and bass.
@@ -109,7 +119,7 @@ pub struct Deck {
 }
 impl Default for Deck {
     fn default() -> Self {
-        Self { track: None, loading: false, playing: false, position: 0., length: 0., bpm: 0., own_bpm: 0., key: String::new(), ring: Arc::from([]), marks: Vec::new(), in_step: false, bands: [0.; 3], beat: 0. }
+        Self { track: None, loading: false, fetching: None, playing: false, position: 0., length: 0., bpm: 0., own_bpm: 0., key: String::new(), ring: Arc::from([]), wave: Arc::from([]), bars: Arc::from([]), marks: Vec::new(), in_step: false, bands: [0.; 3], beat: 0. }
     }
 }
 #[derive(Clone, Default)]
@@ -140,6 +150,7 @@ pub struct Fits {
 }
 
 pub const RING: usize = 96;
+pub const WAVE: usize = 16;
 /// Songs are held in memory whole. Nobody mixes longer ones.
 const LONGEST: f64 = 20. * 60.;
 /// So many marks of the listener's own in one song.
@@ -168,6 +179,24 @@ fn short(name: &str) -> &str {
     name.split(" (").next().filter(|n| !n.is_empty()).unwrap_or("The output")
 }
 
+/// Brings a song onto this computer and says where it lies. It is told whether it is still
+/// wanted, and tells how many bytes have come out of how many.
+pub type Fetch = Arc<dyn Fn(&Track, &dyn Fn() -> bool, &mut dyn FnMut(u64, u64)) -> Result<PathBuf> + Send + Sync>;
+/// The way the player does it: into the cache, or from the listener's own better copy.
+pub fn fetch(tools: crate::provider::Tools, cache: PathBuf, quality: crate::source::Quality) -> Fetch {
+    Arc::new(move |t, canceled, told| crate::render::recording(&tools, t, &cache, quality, canceled, told).map(|(_, path)| path))
+}
+/// Whether a song can go on a deck.
+#[derive(Clone, PartialEq, Eq, Debug)]
+pub enum Can {
+    /// Its file is here.
+    Now,
+    /// It has to be fetched first.
+    Fetched,
+    /// Never, and in words why not.
+    Not(String),
+}
+
 enum Message {
     Do(Do),
     Loaded(usize, u64, Result<Box<Loaded>, String>),
@@ -183,19 +212,20 @@ pub struct Decks {
 }
 impl Decks {
     /// Pauses the ordinary player first; both never sound together.
-    pub fn open(notes: Arc<Notes>, engine: &Engine) -> Result<Self> {
+    /// Without a `fetch`, as offline, only songs that are here already go on a deck.
+    pub fn open(notes: Arc<Notes>, engine: &Engine, fetch: Option<Fetch>) -> Result<Self> {
         let lent = Arc::new(Lent);
         let (reply, device) = mpsc::sync_channel(1);
         engine.send(Command::Lend(Arc::downgrade(&lent), reply))?;
         let (device, volume) = device.recv_timeout(Duration::from_secs(4)).map_err(|_| anyhow::anyhow!("The player is busy. Try again in a moment."))?;
-        Self::start(notes, lent, device, volume, Box::new(card))
+        Self::start(notes, lent, device, volume, Box::new(card), fetch)
     }
-    fn start(notes: Arc<Notes>, lent: Arc<Lent>, device: String, volume: f32, open: Opener) -> Result<Self> {
+    fn start(notes: Arc<Notes>, lent: Arc<Lent>, device: String, volume: f32, open: Opener, fetch: Option<Fetch>) -> Result<Self> {
         let (send, messages) = mpsc::channel();
         let (ready, opened) = mpsc::sync_channel(1);
         let (state, own) = (Arc::new(Mutex::new(State::default())), send.clone());
         let known = state.clone();
-        let thread = std::thread::Builder::new().name("rillune-decks".into()).spawn(move || match Owner::new(notes, lent, device, volume, open, known, own) {
+        let thread = std::thread::Builder::new().name("rillune-decks".into()).spawn(move || match Owner::new(notes, lent, device, volume, open, fetch, known, own) {
             Ok(mut owner) => {
                 if ready.send(Ok(owner.shown.clone())).is_ok() {
                     owner.run(&messages);
@@ -234,18 +264,32 @@ impl Decks {
     pub fn outputs() -> Vec<String> {
         crate::audio::devices()
     }
-    /// Whether a song can go on a deck, and in words why not.
-    pub fn may(track: &Track, notes: &Notes) -> Result<(), String> {
+    /// Whether a song can go on a deck: at once, or once it has been fetched.
+    pub fn can(track: &Track, notes: &Notes) -> Can {
         if !super::keep::may(track) {
-            return Err("TIDAL songs are played as they are, so they can't go on a deck.".into());
+            return Can::Not("TIDAL songs are played as they are, so they can't go on a deck.".into());
         }
         if track.duration > LONGEST {
-            return Err(TOO_LONG.into());
+            return Can::Not(TOO_LONG.into());
         }
-        if notes.file(track).is_none() {
-            return Err(if track.is_local() { "The file of this song isn't there anymore.".into() } else { "Only songs that are kept on this computer can go on a deck.".into() });
+        if notes.file(track).is_some() {
+            return Can::Now;
         }
-        Ok(())
+        if track.is_local() {
+            return Can::Not("The file of this song isn't there anymore.".into());
+        }
+        match crate::render::may(track) {
+            Ok(()) => Can::Fetched,
+            Err(why) => Can::Not(why.into()),
+        }
+    }
+    /// Whether it can go on one now, and in words why not.
+    pub fn may(track: &Track, notes: &Notes) -> Result<(), String> {
+        match Self::can(track, notes) {
+            Can::Now => Ok(()),
+            Can::Fetched => Err("This song isn't on this computer yet.".into()),
+            Can::Not(why) => Err(why),
+        }
     }
     /// The songs among these that go best after this one, the best first. It looks through
     /// what Rillune has heard already: a whole library takes a moment, so not on the thread
@@ -262,8 +306,9 @@ impl Decks {
             })
             .collect();
         found.sort_by(|a, b| a.0.total_cmp(&b.0));
-        // The disk is asked last, and only about as many as are shown.
-        found.into_iter().filter(|(_, t, _)| notes.file(t).is_some()).map(|(_, _, f)| f).take(most).collect()
+        // The disk is asked last, and only about as many as are shown. One that was here once and
+        // has made room since can be fetched again.
+        found.into_iter().filter(|(_, t, _)| !matches!(Self::can(t, notes), Can::Not(_))).map(|(_, _, f)| f).take(most).collect()
     }
 }
 impl Drop for Decks {
@@ -329,6 +374,8 @@ struct Loaded {
     sound: Arc<Sound>,
     heard: Option<Arc<Analysis>>,
     ring: Arc<[f32]>,
+    wave: Arc<[f32]>,
+    bars: Arc<[f32]>,
     marks: Vec<Mark>,
     first: f64,
 }
@@ -427,12 +474,14 @@ fn load(track: &Track, path: &Path, notes: &Notes, rate: u32, over: &dyn Fn() ->
     let heard = notes.of(&track.id, path).or_else(|| notes.hear_while(&track.id, path, over).ok());
     let beats = heard.as_deref().and_then(Beats::of);
     let ring = ring(&samples);
+    let wave = wave(&samples, rate);
+    let bars = beats.as_ref().map(|b| bars(b, samples.len() as f64 / 2. / f64::from(rate))).unwrap_or_default();
     let first = heard.as_deref().map_or(0., |a| first(a, beats.as_ref()));
     let mut marks = heard.as_deref().map(|a| found(a, beats.as_ref())).unwrap_or_default();
     let seconds = samples.len() as f32 / 2. / rate as f32;
     marks.extend(notes.marks(&track.id).into_iter().filter(|at| *at < seconds).map(own));
     let bpm = heard.as_deref().filter(|_| beats.is_some()).map_or(0., |a| f64::from(a.bpm));
-    Ok(Loaded { sound: Arc::new(Sound { samples, rate, beats, bpm }), heard, ring, marks, first: (first - f64::from(LEAD)).max(0.) })
+    Ok(Loaded { sound: Arc::new(Sound { samples, rate, beats, bpm }), heard, ring, wave, bars, marks, first: (first - f64::from(LEAD)).max(0.) })
 }
 /// Its loudness in so many parts, from the quietest that counts to the loudest.
 fn ring(samples: &[i16]) -> Arc<[f32]> {
@@ -445,6 +494,19 @@ fn ring(samples: &[i16]) -> Arc<[f32]> {
         .collect();
     let top = parts.iter().copied().fold(1., f32::max);
     parts.iter().map(|v| ((20. * (v.max(1e-3) / top).log10() + 30.) / 30.).clamp(0., 1.)).collect()
+}
+/// How loud it is from moment to moment, 0 to 1 of its loudest. In proportion, so that a beat
+/// stands out of what is between two of them.
+fn wave(samples: &[i16], rate: u32) -> Arc<[f32]> {
+    let each = (rate as usize / WAVE).max(1) * 2;
+    let parts: Vec<f32> = samples.chunks(each).map(|p| (p.iter().map(|s| f32::from(*s).powi(2)).sum::<f32>() / p.len() as f32).sqrt()).collect();
+    let top = parts.iter().copied().fold(1., f32::max);
+    parts.iter().map(|v| v / top).collect()
+}
+/// When each bar of a song begins, in seconds.
+fn bars(beats: &Beats, seconds: f64) -> Arc<[f32]> {
+    let first = (beats.phase(0.) / 4.).ceil() as i64;
+    (first..first + 4000).map(|n| beats.time(n as f64 * 4.)).take_while(|at| *at < seconds).map(|at| at as f32).collect()
 }
 /// Where a song begins on a deck.
 fn first(a: &Analysis, beats: Option<&Beats>) -> f64 {
@@ -493,6 +555,7 @@ fn found(a: &Analysis, beats: Option<&Beats>) -> Vec<Mark> {
     out
 }
 
+const HERE: u32 = u32::MAX;
 /// What is on its way onto a side.
 struct Loading {
     track: Track,
@@ -500,6 +563,10 @@ struct Loading {
     over: Arc<AtomicBool>,
     /// Play was pressed meanwhile.
     play: bool,
+    /// How much of it has come, in thousandths; `HERE` once it is all here.
+    part: Arc<AtomicU32>,
+    /// What was shown of that last.
+    seen: u32,
     thread: Option<JoinHandle<()>>,
 }
 #[derive(Default)]
@@ -533,6 +600,7 @@ struct Owner {
     _lent: Arc<Lent>,
     device: String,
     open: Opener,
+    fetch: Option<Fetch>,
     state: Arc<Mutex<State>>,
     own: mpsc::Sender<Message>,
     table: Arc<Mutex<Table>>,
@@ -561,7 +629,7 @@ struct Owner {
     changed: bool,
 }
 impl Owner {
-    fn new(notes: Arc<Notes>, lent: Arc<Lent>, device: String, volume: f32, mut open: Opener, state: Arc<Mutex<State>>, own: mpsc::Sender<Message>) -> Result<Self> {
+    fn new(notes: Arc<Notes>, lent: Arc<Lent>, device: String, volume: f32, mut open: Opener, fetch: Option<Fetch>, state: Arc<Mutex<State>>, own: mpsc::Sender<Message>) -> Result<Self> {
         let card = open(&device)?;
         // Beyond this nobody hears the difference, and it costs twice as much.
         let rate = if card.rate > 100_000 { card.rate / card.rate.div_ceil(100_000) } else { card.rate.max(8_000) };
@@ -571,6 +639,7 @@ impl Owner {
             _lent: lent,
             device,
             open,
+            fetch,
             state,
             own,
             table: Arc::new(Mutex::new(table)),
@@ -689,6 +758,11 @@ impl Owner {
     fn look(&mut self) {
         self.watch();
         self.speak();
+        for l in self.halves.iter_mut().filter_map(|h| h.loading.as_mut()) {
+            let part = l.part.load(Relaxed);
+            self.changed |= part != l.seen;
+            l.seen = part;
+        }
         if self.out.is_none() {
             self.table.lock().unwrap_or_else(|p| p.into_inner()).still();
         }
@@ -745,13 +819,15 @@ impl Owner {
     fn publish(&mut self) {
         self.changed = false;
         let decks = self.halves.each_ref().map(|h| match (&h.loading, &h.song) {
-            (Some(l), _) => Deck { track: Some(l.track.clone()), loading: true, length: l.track.duration as f32, ..Deck::default() },
+            (Some(l), _) => Deck { track: Some(l.track.clone()), loading: true, fetching: (l.seen != HERE).then_some(l.seen as f32 / 1000.), length: l.track.duration as f32, ..Deck::default() },
             (None, Some(s)) => Deck {
                 track: h.track.clone(),
                 length: s.sound.seconds() as f32,
                 own_bpm: s.sound.bpm as f32,
                 key: s.heard.as_ref().and_then(|a| a.key).map(|k| k.code()).unwrap_or_default(),
                 ring: s.ring.clone(),
+                wave: s.wave.clone(),
+                bars: s.bars.clone(),
                 marks: s.marks.clone(),
                 ..Deck::default()
             },
@@ -766,6 +842,7 @@ impl Owner {
         let clean = |v: f32, from: f32, to: f32| if v.is_nan() { None } else { Some(v.clamp(from, to)) };
         match what {
             Do::Load(side, track) => self.load(side as usize, *track)?,
+            Do::Off(side) => self.off(side as usize),
             Do::Play(side) => {
                 let i = side as usize;
                 if let Some(l) = &mut self.halves[i].loading {
@@ -894,23 +971,58 @@ impl Owner {
     }
 
     fn load(&mut self, i: usize, track: Track) -> Result<()> {
-        anyhow::ensure!(!self.shown.running(i), "Pause this side before you load another song on it.");
-        Decks::may(&track, &self.notes).map_err(anyhow::Error::msg)?;
-        let path = self.notes.file(&track).context("The file of this song isn't there anymore.")?;
-        if let Some(l) = self.halves[i].loading.take() {
-            l.over.store(true, Relaxed);
-            self.old.extend(l.thread);
-        }
+        // What was taken off a moment ago may still be said to play: the output has not heard of it yet.
+        anyhow::ensure!(self.halves[i].song.is_none() || !self.shown.running(i), "Pause this side before you load another song on it.");
+        let path = self.notes.file(&track);
+        let fetch = match Decks::can(&track, &self.notes) {
+            Can::Now => None,
+            Can::Fetched => Some(self.fetch.clone().context("This song isn't on this computer, and Rillune is offline.")?),
+            Can::Not(why) => anyhow::bail!(why),
+        };
+        self.let_be(i);
         self.count += 1;
-        let (id, over) = (self.count, Arc::new(AtomicBool::new(false)));
-        let (notes, rate, send, t, stop) = (self.notes.clone(), self.rate, self.own.clone(), track.clone(), over.clone());
+        let (id, over, part) = (self.count, Arc::new(AtomicBool::new(false)), Arc::new(AtomicU32::new(if fetch.is_some() { 0 } else { HERE })));
+        let (notes, rate, send, t, stop, come) = (self.notes.clone(), self.rate, self.own.clone(), track.clone(), over.clone(), part.clone());
         let thread = std::thread::Builder::new().name("rillune-deck-load".into()).spawn(move || {
-            let done = crate::outside::guarded(&format!("{} can't be read. The file may be damaged.", t.title), || load(&t, &path, &notes, rate, &|| stop.load(Relaxed)));
+            let done = crate::outside::guarded(&format!("{} can't be read. The file may be damaged.", t.title), || {
+                let path = match (path, fetch) {
+                    (_, Some(fetch)) => fetch(&t, &|| stop.load(Relaxed), &mut |have, all| {
+                        // The last of it is said when it is there: until then it is not all of it.
+                        come.store(if all > 0 { (have.saturating_mul(1000) / all).min(999) as u32 } else { 0 }, Relaxed);
+                    })
+                    .with_context(|| format!("{} did not load", t.title))?,
+                    (Some(path), None) => path,
+                    (None, None) => anyhow::bail!("The file of this song isn't there anymore."),
+                };
+                come.store(HERE, Relaxed);
+                load(&t, &path, &notes, rate, &|| stop.load(Relaxed))
+            });
             let _ = send.send(Message::Loaded(i, id, done.map(Box::new).map_err(|e| crate::outside::said(&e))));
         })?;
-        self.halves[i].loading = Some(Loading { track, id, over, play: false, thread: Some(thread) });
+        let seen = part.load(Relaxed);
+        self.halves[i].loading = Some(Loading { track, id, over, play: false, part, seen, thread: Some(thread) });
         self.changed = true;
         Ok(())
+    }
+    /// What is on its way to a side is not wanted any more. Whether anything was.
+    fn let_be(&mut self, i: usize) -> bool {
+        let Some(l) = self.halves[i].loading.take() else { return false };
+        l.over.store(true, Relaxed);
+        self.old.extend(l.thread);
+        self.changed = true;
+        true
+    }
+    fn off(&mut self, i: usize) {
+        if self.let_be(i) || self.halves[i].song.is_none() {
+            return;
+        }
+        // It fades out in a moment; the table then lets go of its tempo and of being in step.
+        self.act(Act::Put(i, None, 0.));
+        if let Some(song) = self.halves[i].song.take() {
+            self.kept.push(song.sound);
+        }
+        self.halves[i].track = None;
+        self.changed = true;
     }
     fn loaded(&mut self, i: usize, id: u64, result: Result<Box<Loaded>, String>) {
         let Some(l) = self.halves[i].loading.take_if(|l| l.id == id) else { return };

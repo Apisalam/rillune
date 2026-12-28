@@ -5,13 +5,19 @@
 use crate::{App, AppWindow, MixRow, Mixing, Nav, Page, clock, covers, draw, home, prefs, shared};
 use rillune_core::{
     audio::{Command, State},
-    mix::{Analysis, Ask, Live, Row, Style, Transition, live},
+    mix::{
+        Analysis, Ask, Live, Row, Style, Transition,
+        decks::{Can, Decks},
+        gather::Gather,
+        live,
+    },
     model::Track,
     source::tidal::is_tidal,
 };
 use slint::{ComponentHandle, ModelRc, VecModel};
 use std::{
     cell::{Cell, RefCell},
+    collections::HashSet,
     path::PathBuf,
     rc::Rc,
     time::{Duration, Instant},
@@ -54,10 +60,15 @@ pub(crate) struct Mixer {
     fan: Vec<PathBuf>,
     /// The two songs whose outlines are drawn, and how they meet.
     waves: Option<(String, String, Transition)>,
+    /// Songs of the list that can be loaded onto this computer, and those on their way. They go
+    /// on when another list is opened: they were asked for.
+    missing: Vec<Track>,
+    gather: Option<Gather>,
+    gathered: usize,
 }
 impl Mixer {
     pub(crate) fn new() -> Self {
-        Self { shown: None, version: 0, asked: None, busy: false, turn: 0, hearing: 0, energies: Vec::new(), ids: Vec::new(), line: (0, None), wide: Rc::default(), fan: Vec::new(), waves: None }
+        Self { shown: None, version: 0, asked: None, busy: false, turn: 0, hearing: 0, energies: Vec::new(), ids: Vec::new(), line: (0, None), wide: Rc::default(), fan: Vec::new(), waves: None, missing: Vec::new(), gather: None, gathered: 0 }
     }
 }
 
@@ -78,6 +89,7 @@ pub(crate) fn step(ui: &AppWindow, app: &mut App, st: &State) {
         g.set_on(on);
     }
     next(ui, app, st);
+    getting(ui, app);
     if !on || !offered(app) {
         if app.mixing.shown.take().is_some() {
             app.mixing.turn += 1;
@@ -85,6 +97,8 @@ pub(crate) fn step(ui: &AppWindow, app: &mut App, st: &State) {
             app.mixing.energies.clear();
             app.mixing.ids.clear();
             app.mixing.fan.clear();
+            app.mixing.missing.clear();
+            g.set_missing(0);
             g.set_rows(ModelRc::default());
             g.set_note(Default::default());
             g.set_hearing(0);
@@ -132,9 +146,13 @@ fn ask(app: &mut App, learn: bool) {
                 _ => Heard::Never,
             })
             .collect();
+        let mut seen = HashSet::new();
+        let missing: Vec<Track> = tracks.iter().zip(&heard).filter(|(t, h)| **h == Heard::Away && seen.insert(t.id.as_str()) && Decks::can(t, &notes) == Can::Fetched).map(|(t, _)| t.clone()).collect();
         Box::new(move |ui, app| {
             if app.mixing.turn == turn {
                 show(ui, app, &tracks, &rows, &heard);
+                ui.global::<Mixing>().set_missing(if app.settings.offline { 0 } else { missing.len() as i32 });
+                app.mixing.missing = missing;
             }
         })
     });
@@ -207,12 +225,42 @@ fn row(r: &Row, this: Heard, next: Option<Heard>) -> MixRow {
         } else if either(Heard::Never) {
             "Rillune could not hear one of them"
         } else if either(Heard::Away) {
-            "Known once both have been played"
+            "Known once both are on this computer"
         } else {
             "Being heard"
         });
     }
     out
+}
+
+/// The songs that are on their way: how far they are, and when one has come the list is looked
+/// at again.
+fn getting(ui: &AppWindow, app: &mut App) {
+    let Some(st) = app.mixing.gather.as_ref().map(Gather::state) else { return };
+    let g = ui.global::<Mixing>();
+    if st.done != app.mixing.gathered {
+        app.mixing.gathered = st.done;
+        app.mixing.version = u64::MAX;
+    }
+    let words = st.says();
+    if st.over {
+        app.mixing.gather = None;
+        g.set_getting(Default::default());
+        ui.global::<Nav>().invoke_say(shared(&words));
+    } else if g.get_getting() != words.as_str() {
+        g.set_getting(shared(&words));
+    }
+}
+/// Load what is missing, or stop doing so.
+fn get_missing(ui: &AppWindow, app: &mut App) {
+    if app.mixing.gather.take().is_some() {
+        ui.global::<Mixing>().set_getting(Default::default());
+        return ui.global::<Nav>().invoke_say("Stopped. What was loaded stays.".into());
+    }
+    let Some(fetch) = crate::decks::fetch(app).filter(|_| !app.mixing.missing.is_empty()) else { return };
+    app.mixing.gathered = 0;
+    app.mixing.gather = Some(Gather::start(app.engine.notes(), fetch, app.mixing.missing.clone()));
+    getting(ui, app);
 }
 
 /// The line over the list, when it is another one, or another song plays.
@@ -265,7 +313,11 @@ fn next(ui: &AppWindow, app: &mut App, st: &State) {
         app.want_art([&new]);
         let cover = app.covers.borrow_mut().get(new.cover.as_deref(), covers::ROW);
         g.set_next_title(shared(&new.title));
-        g.set_next_artist(shared(&new.artist));
+        let by = crate::artists::names(&new);
+        g.set_next_artist(by.artist);
+        g.set_next_artist_id(by.id);
+        g.set_next_known(by.known);
+        g.set_next_artists(by.artists);
         g.set_next_has_cover(cover.is_some());
         g.set_next_cover(cover.unwrap_or_default());
         g.set_waves(!m.plan.join);
@@ -382,6 +434,11 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let Some(ui) = weak.upgrade() else { return };
         order(&ui, &mut a.borrow_mut());
     });
+    let (a, weak) = (app.clone(), ui.as_weak());
+    g.on_get_missing(move || {
+        let Some(ui) = weak.upgrade() else { return };
+        get_missing(&ui, &mut a.borrow_mut());
+    });
     let a = app.clone();
     g.on_ask(move |what| {
         let ask = match what.as_str() {
@@ -416,7 +473,7 @@ mod tests {
         assert_eq!((tidal.bpm.as_str(), tidal.key.as_str(), tidal.word.as_str(), tidal.kind), ("", "", "Not mixed", 0));
         assert!(tidal.join.starts_with("TIDAL") && row(&known(Some(100.), None), Heard::Known, Some(Heard::Tidal)).join.starts_with("TIDAL"));
         assert_eq!(row(&Row::default(), Heard::Coming, Some(Heard::Known)).join, "Being heard");
-        assert_eq!(row(&Row::default(), Heard::Coming, Some(Heard::Away)).join, "Known once both have been played");
+        assert_eq!(row(&Row::default(), Heard::Coming, Some(Heard::Away)).join, "Known once both are on this computer");
         assert_eq!(row(&Row::default(), Heard::Coming, None).join, "");
     }
 

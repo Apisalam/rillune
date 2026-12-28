@@ -5,7 +5,7 @@ import { Theme, Type, Metrics, Reach, Turn, More, RowKeys, CardKeys, Lit } from 
 import { Icons } from "icons.slint";
 import { JoinLine, EnergyLine } from "mixing.slint";
 import { Page, Song, Tile, Player, Nav, Lists, Prefs, Menu, Stats, About, AboutWork, Scrolled, Fills, Mixing, Decks } from "state.slint";
-import { Ghost, GhostRows, Shadow, IconButton, Button, Chip, Cover, Field, IdeaRow, SongRow, TrackRow, QuickTile, BackTile, Card, ShelfHeader, Empty, Bar } from "widgets.slint";
+import { ArtistLinks, Ghost, GhostCards, GhostRows, Mishap, Shadow, IconButton, Button, Chip, Cover, Field, IdeaRow, SongRow, TrackRow, QuickTile, BackTile, Card, ShelfHeader, Empty, Bar, Switch } from "widgets.slint";
 import { LyricLines, PlainLyrics } from "shell.slint";
 
 // A page heading at the display size, smaller on a phone.
@@ -491,15 +491,20 @@ export component SearchPage inherits ScrollView {
     // All, the library, songs, SoundCloud, artists, albums, playlists.
     property <int> part;
     // How many songs stand over the artists and albums, once there are any.
-    property <int> first: Lists.found-cards.length > 0 ? 6 : 1000;
+    property <int> first: Lists.found-cards.length > 0 || Lists.cards-busy ? 6 : 1000;
+    // SoundCloud's few, and more of them when there is nothing before them.
+    property <int> few: Lists.search-failed ? 12 : 4;
     function show(y: length, tall: length) {
         if (y < root.absolute-position.y + 12px) { root.content-y = min(0px, root.content-y + root.absolute-position.y + 60px - y); }
         else if (y + tall > root.absolute-position.y + root.visible-height) { root.content-y -= y + tall + 12px - root.absolute-position.y - root.visible-height; }
     }
     property <length> one-row: max(52px, 64px * (0.8 + 0.2 * Theme.density));
-    // It looked and there is nothing at all.
+    // It looked and there is nothing at all, or nothing came.
     property <bool> nothing: !Lists.searching && Lists.search-note != "" && Lists.found-online.length == 0
-        && (root.part == 2 || (Lists.found-local.length == 0 && Lists.found-cloud.length == 0 && Lists.found-cards.length == 0));
+        && (root.part == 2 || (!Lists.cards-busy && !Lists.cloud-busy && Lists.found-local.length == 0 && Lists.found-cloud.length == 0 && Lists.found-cards.length == 0));
+    // The kind of card a chip keeps to, and whether any of them were found.
+    property <string> kind: ["", "", "", "", "Artists", "Albums", "Playlists"][root.part];
+    property <bool> found-kind: Lists.found-cards[0].title == root.kind || Lists.found-cards[1].title == root.kind || Lists.found-cards[2].title == root.kind;
     property <string> asked: Lists.query;
     changed asked => { if (root.asked == "") { root.part = 0; } }
     property <int> browse-columns: self.visible-width > 900px ? 4 : 2;
@@ -566,15 +571,30 @@ export component SearchPage inherits ScrollView {
             // (Part 1 was the library's.)
             for t in [{ text: "All", part: 0 }, { text: "Songs", part: 2 }, { text: "SoundCloud", part: 3 }, { text: "Artists", part: 4 }, { text: "Albums", part: 5 }, { text: "Playlists", part: 6 }]: Chip {
                 // On TIDAL no SoundCloud: TIDAL is never shown beside another service.
-                visible: (t.part < 4 && (t.part != 3 || Lists.source != "TIDAL")) || (t.part >= 4 && Lists.found-cards.length > 0);
+                visible: (t.part < 4 && (t.part != 3 || Lists.source != "TIDAL")) || (t.part >= 4 && (Lists.found-cards.length > 0 || Lists.cards-busy || root.part == t.part));
                 text: t.text;
                 selected: root.part == t.part;
                 clicked => { root.part = t.part; }
             }
         }
+        if Lists.query != "" && root.part >= 4 && !root.found-kind: VerticalLayout {
+            if Lists.cards-busy: GhostCards { round: root.part == 4; }
+            if !Lists.cards-busy && Lists.cards-failed != "": Empty {
+                icon: Icons.toast-warning;
+                title: root.kind + " did not come";
+                note: Lists.cards-failed;
+                action: "Try again";
+                act => { Lists.search-again(); }
+            }
+            if !Lists.cards-busy && Lists.cards-failed == "": Empty {
+                icon: Icons.search;
+                title: Lists.offline ? "Offline: only your library is searched." : "No " + (root.part == 4 ? "artists" : root.part == 5 ? "albums" : "playlists") + " found there.";
+                note: Lists.offline ? "" : "Check how it is written, or try fewer words.";
+            }
+        }
         if Lists.query != "" && root.part >= 4: VerticalLayout {
             for s in Lists.found-cards: Rectangle {
-                property <bool> on: s.title == ["", "", "", "", "Artists", "Albums", "Playlists"][root.part];
+                property <bool> on: s.title == root.kind;
                 property <int> columns: max(1, floor((root.visible-width - 2 * root.pad + 8px) / 216px));
                 visible: self.on;
                 height: self.on ? ceil(s.tiles.length / self.columns) * 280px : 0px;
@@ -601,12 +621,18 @@ export component SearchPage inherits ScrollView {
         }
         if Lists.query != "" && root.part < 4: VerticalLayout {
             spacing: 24px;
+            // The service did not answer: why, over what the others found.
+            if Lists.search-failed && !root.nothing && root.part != 3: Mishap {
+                title: Lists.source + " did not answer";
+                note: Lists.search-note;
+                again => { Lists.search-again(); }
+            }
             // Only when the service has nothing (offline, or it failed): the library's songs, so
             // that a search still finds something to play.
             if root.part == 0 && !Lists.searching && Lists.found-online.length == 0 && Lists.found-local.length > 0: VerticalLayout {
                 spacing: 0px;
                 Text {
-                    text: Lists.source + " found nothing; these are from your library.";
+                    text: Lists.search-failed || Lists.offline ? "These are from your library." : Lists.source + " found nothing; these are from your library.";
                     font-size: Type.small;
                     color: Theme.muted;
                     height: 40px;
@@ -657,14 +683,21 @@ export component SearchPage inherits ScrollView {
                 }
                 }
                 }
-                if root.nothing: Empty {
+                if root.nothing && !Lists.search-failed: Empty {
                     icon: Icons.search;
                     title: Lists.search-note;
                     note: "Check how it is written, or try fewer words.";
                     action: "Search again";
                     act => { Lists.focus-search += 1; }
                 }
-                if Lists.search-note != "" && !root.nothing: Text {
+                if root.nothing && Lists.search-failed: Empty {
+                    icon: Icons.toast-warning;
+                    title: Lists.source + " did not answer";
+                    note: Lists.search-note;
+                    action: "Try again";
+                    act => { Lists.search-again(); }
+                }
+                if Lists.search-note != "" && !root.nothing && !Lists.search-failed: Text {
                     text: Lists.search-note;
                     font-size: Type.small;
                     color: Theme.muted;
@@ -674,6 +707,17 @@ export component SearchPage inherits ScrollView {
             // The service's artists, albums and playlists, before another service's songs.
             if root.part == 0: VerticalLayout {
                 spacing: 24px;
+                if Lists.cards-busy && Lists.found-cards.length == 0: VerticalLayout {
+                    spacing: 14px;
+                    Section { title: "Artists"; }
+                    GhostCards { round: true; }
+                }
+                // The songs came and these did not. When neither did, it is said once.
+                if Lists.cards-failed != "" && !Lists.cards-busy && !Lists.search-failed: Mishap {
+                    title: "Artists, albums and playlists did not come";
+                    note: Lists.cards-failed;
+                    again => { Lists.search-again(); }
+                }
                 for s in Lists.found-cards: VerticalLayout {
                     spacing: 14px;
                     Section { title: s.title; }
@@ -690,9 +734,9 @@ export component SearchPage inherits ScrollView {
                     height: 40px;
                     vertical-alignment: center;
                 }
-                if root.part == 3 && Lists.searching && Lists.found-cloud.length == 0: Rectangle { height: 5 * 56px; clip: true; GhostRows { x: -50px; width: parent.width + 50px; rows: 5; } }
+                if root.part == 3 && Lists.cloud-busy && Lists.found-cloud.length == 0: Rectangle { height: 5 * 56px; clip: true; GhostRows { x: -50px; width: parent.width + 50px; rows: 5; } }
                 cloud := RowKeys {
-                    count: root.part == 3 ? Lists.found-cloud.length : min(4, Lists.found-cloud.length);
+                    count: root.part == 3 ? Lists.found-cloud.length : min(root.few, Lists.found-cloud.length);
                     height: self.count * root.one-row;
                     play(i) => { Lists.play("found-cloud", i); }
                     more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * root.one-row; Lists.menu("found-cloud", i); }
@@ -700,7 +744,7 @@ export component SearchPage inherits ScrollView {
                 VerticalLayout {
                 alignment: start;
                 for song[i] in Lists.found-cloud: SongRow {
-                    visible: root.part == 3 || i < 4;
+                    visible: root.part == 3 || i < root.few;
                     height: self.visible ? max(52px, 64px * (0.8 + 0.2 * Theme.density)) : 0px;
                     song: song;
                     index: i;
@@ -713,7 +757,8 @@ export component SearchPage inherits ScrollView {
                 }
                 }
                 }
-                if root.part == 3 && Lists.found-cloud.length == 0 && Lists.cloud-note != "": Text {
+                if root.part == 3 && Lists.cloud-failed && !Lists.cloud-busy: Mishap { title: "SoundCloud did not answer"; note: Lists.cloud-note; again => { Lists.search-again(); } }
+                if root.part == 3 && Lists.found-cloud.length == 0 && Lists.cloud-note != "" && !Lists.cloud-failed: Text {
                     text: Lists.cloud-note;
                     font-size: Type.small;
                     color: Theme.muted;
@@ -913,20 +958,96 @@ export component LibraryPage inherits Rectangle {
     }
 }
 
+// The songs of a page that scrolls as a whole: a few hundred take their room, and only those in
+// sight are there. Each row keeps its song until it is scrolled out, and then takes the next.
+component SongRows inherits RowKeys {
+    in property <string> list: "songs";
+    in property <bool> covers;
+    in property <bool> albums;
+    in property <bool> wide;
+    // Where the page is seen: the top of it in the window, and how much of it.
+    in property <length> top;
+    in property <length> tall;
+    property <int> rows: min(root.count, ceil(root.tall / 56px) + 2);
+    property <int> first: clamp(floor((root.top - root.absolute-position.y) / 56px), 0, max(0, root.count - root.rows));
+    // A row the keyboard has come to is brought into sight.
+    callback came(length, length);
+    height: root.count * 56px;
+    play(i) => { Lists.play(root.list, i); }
+    more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * 56px; Lists.menu(root.list, i); }
+    show(i) => { root.came(self.absolute-position.y + i * 56px, 56px); }
+    for k in root.rows: TrackRow {
+        property <int> at: root.first + mod(k - root.first, max(1, root.rows));
+        x: 0;
+        y: self.at * 56px;
+        width: root.width;
+        song: Lists.songs[self.at];
+        index: self.at;
+        list: root.list;
+        covers: root.covers;
+        albums: root.albums;
+        wide: root.wide;
+        play => { Lists.play(root.list, self.at); }
+        like => { Lists.like(root.list, self.at); }
+        more => { Lists.menu(root.list, self.at); }
+        if root.lit == self.at: Lit { border-radius: parent.border-radius; }
+    }
+}
+
+// All of a shelf: its cards in rows under each other.
+component CardGrid inherits Rectangle {
+    in property <[Tile]> tiles;
+    in property <length> top;
+    in property <length> tall;
+    callback came(length, length);
+    property <length> step: Metrics.card + 22px;
+    property <length> pitch: Metrics.card + 88px;
+    property <int> columns: max(1, floor((root.width + 22px) / root.step));
+    property <length> above: root.top - root.absolute-position.y;
+    height: ceil(root.tiles.length / root.columns) * root.pitch;
+    for tile[i] in root.tiles: Card {
+        property <length> down: floor(i / root.columns) * root.pitch;
+        x: mod(i, root.columns) * root.step - 8px;
+        y: self.down;
+        // Only what can be seen, and a little around it, is drawn.
+        visible: self.down > root.above - 2 * root.pitch && self.down < root.above + root.tall + root.pitch;
+        tile: tile;
+        open => { Nav.open(tile.kind, tile.key); }
+        play => { Nav.open("play-" + tile.kind, tile.key); }
+        if cards.lit == i: Lit { border-radius: parent.border-radius; }
+    }
+    cards := CardKeys {
+        count: root.tiles.length;
+        across: root.columns;
+        show(i) => { root.came(root.absolute-position.y + floor(i / root.columns) * root.pitch, root.pitch - 12px); }
+        open(i) => { Nav.open(root.tiles[i].kind, root.tiles[i].key); }
+        more(i) => {
+            Menu.x = root.absolute-position.x + mod(i, root.columns) * root.step + 40px;
+            Menu.y = root.absolute-position.y + floor(i / root.columns) * root.pitch + 60px;
+            Menu.tile(root.tiles[i].kind, root.tiles[i].key);
+        }
+    }
+}
+
 // Liked Songs, Recently played and every album, artist or playlist: the main
 // design's header (a big cover, the name at display size, who and how long) over the
 // track table, on a wash of the cover's colour.
 // A page of the service: its songs, the first of them, and the shelves under them.
 component ServicePage inherits ScrollView {
+    // Where it was left, when it is come back to (`Scrolled`).
+    property <int> turned: Scrolled.turns;
+    property <int> settled: Scrolled.settles;
+    init => { self.content-y = Scrolled.to; Scrolled.now = Scrolled.to; }
+    changed turned => { self.content-y = Scrolled.to; }
+    changed settled => { self.content-y = max(self.content-y, min(0px, self.visible-height - self.content-height)); }
+    changed content-y => { Scrolled.now = self.content-y; }
     in property <length> art;
-    property <bool> all;
-    property <int> songs: root.all ? Lists.songs.length : min(5, Lists.songs.length);
     function show(y: length, tall: length) {
         if (y < root.absolute-position.y + 12px) { root.content-y = min(0px, root.content-y + root.absolute-position.y + 60px - y); }
         else if (y + tall > root.absolute-position.y + root.visible-height) { root.content-y -= y + tall + 12px - root.absolute-position.y - root.visible-height; }
     }
-    property <string> key: Lists.page-key;
-    changed key => { root.all = false; root.content-y = 0; }
+    // What has become shorter over the pointer is looked at from its top.
+    function back-to(y: length) { if (y < root.absolute-position.y) { root.content-y = min(0px, root.content-y + root.absolute-position.y + 20px - y); } }
     VerticalLayout {
         width: root.visible-width;
         padding-bottom: 40px;
@@ -997,31 +1118,27 @@ component ServicePage inherits ScrollView {
             padding-left: 24px;
             padding-right: 24px;
             alignment: start;
-            keys := RowKeys {
-                count: root.songs;
-                height: root.songs * 56px;
-                play(i) => { Lists.play("songs", i); }
-                more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * 56px; Lists.menu("songs", i); }
-                show(i) => { root.show(self.absolute-position.y + i * 56px, 56px); }
-            VerticalLayout {
-            alignment: start;
-            for i in root.songs: TrackRow {
-                song: Lists.songs[i];
-                index: i;
-                list: "songs";
+            if Lists.header-kind == "Artist" && Lists.songs.length > 0: HorizontalLayout {
+                padding-left: 8px;
+                padding-top: 8px;
+                padding-bottom: 12px;
+                Section { title: "Popular"; }
+            }
+            keys := SongRows {
+                count: min(Lists.page-songs, Lists.songs.length);
+                top: root.absolute-position.y;
+                tall: root.visible-height;
                 covers: Lists.header-kind != "Album" && Lists.header-kind != "Single";
                 albums: root.visible-width > 700px && Lists.header-kind == "Artist";
-                play => { Lists.play("songs", i); }
-                like => { Lists.like("songs", i); }
-                more => { Lists.menu("songs", i); }
-                if keys.lit == i: Lit { border-radius: parent.border-radius; }
+                came(y, tall) => { root.show(y, tall); }
             }
-            }
-            }
-            if Lists.songs.length > 5: HorizontalLayout {
+            if Lists.songs-button != "" || Lists.songs-fewer: HorizontalLayout {
                 padding-top: 8px;
+                spacing: 4px;
                 alignment: start;
-                Button { ghost: true; font-size: 13px; text: root.all ? "Show fewer" : "Show all " + Lists.songs.length; clicked => { root.all = !root.all; } }
+                if Lists.songs-button != "": Button { ghost: true; font-size: 13px; text: Lists.songs-button; enabled: !Lists.songs-busy; clicked => { Lists.more-songs(); } }
+                if Lists.songs-fewer: Button { ghost: true; font-size: 13px; text: "Show less"; clicked => { Lists.fewer-songs(); root.back-to(keys.absolute-position.y); } }
+                if Lists.songs-failed != "": Text { text: Lists.songs-failed; font-size: 13px; color: Theme.muted; vertical-alignment: center; overflow: elide; }
             }
         }
         VerticalLayout {
@@ -1029,10 +1146,26 @@ component ServicePage inherits ScrollView {
             padding-right: 32px;
             padding-top: 26px;
             spacing: 26px;
-            for s in Lists.page-shelves: VerticalLayout {
+            for s[i] in Lists.page-shelves: whole := VerticalLayout {
                 spacing: 14px;
-                Section { title: s.title; action: s.note; activated => { Nav.open("remote", s.key); } }
-                Shelf { tiles: s.tiles; came(y, tall) => { root.show(y, tall); } }
+                // A shelf that has a page of its own (TIDAL's) leads there; another opens here.
+                Section {
+                    title: s.title;
+                    action: s.open ? "Show less" : s.key != "" || s.more || s.tiles.length * (Metrics.card + 22px) - 22px > root.visible-width - 64px ? "Show all" : "";
+                    activated => {
+                        if (s.key != "") { Nav.open("remote", s.key); }
+                        else { Lists.unfold(i); }
+                    }
+                }
+                if !s.open: Shelf { tiles: s.tiles; came(y, tall) => { root.show(y, tall); } }
+                if s.open: CardGrid { tiles: s.tiles; top: root.absolute-position.y; tall: root.visible-height; came(y, tall) => { root.show(y, tall); } }
+                if s.open: HorizontalLayout {
+                    spacing: 4px;
+                    alignment: start;
+                    if s.button != "": Button { ghost: true; font-size: 13px; text: s.button; enabled: !s.busy; clicked => { Lists.more-cards(i); } }
+                    Button { ghost: true; font-size: 13px; text: "Show less"; clicked => { root.back-to(whole.absolute-position.y); Lists.unfold(i); } }
+                    if s.failed != "": Text { text: s.failed; font-size: 13px; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+                }
             }
             if Lists.page-about != "": VerticalLayout {
                 spacing: 10px;
@@ -1075,7 +1208,7 @@ export component CollectionPage inherits Rectangle {
     // An artist page whose body is the track table, not a service page of shelves: the About
     // section sits under the songs, one scroll. A TIDAL artist with no shelves lands here too.
     property <bool> artist-page: root.kind == "Artist" || root.kind == "TIDAL artist";
-    property <bool> service: Nav.page == Page.collection && Lists.page-kind == "remote" && Lists.page-shelves.length > 0;
+    property <bool> service: Nav.page == Page.collection && Lists.page-kind == "remote" && (Lists.page-shelves.length > 0 || root.kind == "Artist");
     // It is on its way, or did not come.
     property <bool> bare: Nav.page == Page.collection && (Lists.page-kind == "remote" || Lists.page-kind == "smart") && (Lists.page-loading || Lists.page-failed != "");
     if root.bare && Lists.page-loading: Rectangle {
@@ -1146,19 +1279,16 @@ export component CollectionPage inherits Rectangle {
                 HorizontalLayout {
                     spacing: 8px;
                     alignment: start;
-                    if root.artist != "": Text {
-                        text: root.artist;
+                    if root.artist != "": ArtistLinks {
+                        artist: root.artist;
+                        artist-id: Lists.header-artist-id;
+                        artists: Lists.header-artists;
+                        known: Lists.header-known;
                         font-size: 14px;
                         font-weight: 700;
-                        color: byt.has-hover ? Theme.lit : Theme.foreground;
-                        accessible-role: button;
-                        accessible-label: "Go to " + root.artist;
-                        accessible-action-default => { Lists.by(); }
-                        byt := TouchArea {
-                            mouse-cursor: pointer;
-                            clicked => { Lists.by(); }
-                        }
-                        Reach { radius: 4px * Theme.corner; used => { Lists.by(); } }
+                        ink: Theme.foreground;
+                        lit: Theme.lit;
+                        keys: true;
                     }
                     Text {
                         text: root.subtitle + (root.mixed && Mixing.note != "" ? " · " + Mixing.note : "");
@@ -1187,12 +1317,13 @@ export component CollectionPage inherits Rectangle {
                 label: self.on ? "Pause" : "Play " + root.title;
                 clicked => { if (root.mixed && Mixing.plays) { Player.toggle(); } else { Lists.play-all(false); } }
             }
-            if Mixing.offered && Lists.chosen <= 1 && (root.mixed || root.width > 820px): Button {
+            if Mixing.offered && Lists.chosen <= 1 && (root.mixed || root.width > 640px): Button {
                 y: (parent.height - self.height) / 2;
                 primary: root.mixed;
                 has-icon: true;
                 icon: Icons.mix;
-                text: "Mixed";
+                text: "Automix";
+                accessible-description: "Songs run into each other";
                 accessible-checkable: true;
                 accessible-checked: root.mixed;
                 clicked => { Mixing.turn(); }
@@ -1203,6 +1334,15 @@ export component CollectionPage inherits Rectangle {
                 icon: Icons.mix-order;
                 text: "Order for mixing";
                 clicked => { Mixing.order(); }
+            }
+            // What is not on this computer yet cannot be heard before it plays.
+            if root.mixed && Lists.chosen <= 1 && (Mixing.missing > 0 || Mixing.getting != ""): Button {
+                y: (parent.height - self.height) / 2;
+                has-icon: true;
+                icon: Mixing.getting != "" ? Icons.close : Icons.download;
+                text: Mixing.getting != "" ? Mixing.getting : Mixing.missing == 1 ? "Load 1 missing song" : "Load " + Mixing.missing + " missing songs";
+                accessible-description: Mixing.getting != "" ? "Stop loading" : "Load them onto this computer, so that all of them can be mixed";
+                clicked => { Mixing.get-missing(); }
             }
             if root.mixed && Lists.chosen <= 1: IconButton {
                 y: (parent.height - self.height) / 2;
@@ -1238,13 +1378,13 @@ export component CollectionPage inherits Rectangle {
                     Menu.tile(Lists.page-kind, Lists.page-key);
                 }
             }
-            if Mixing.offered && !root.mixed && Lists.chosen <= 1 && root.width <= 820px: IconButton {
+            if Mixing.offered && !root.mixed && Lists.chosen <= 1 && root.width <= 640px: IconButton {
                 y: (parent.height - self.height) / 2;
                 icon: Icons.mix;
                 size: 40px;
                 glyph: 22px;
                 tint: Theme.muted;
-                label: "Mix the songs into each other";
+                label: "Automix: songs run into each other";
                 clicked => { Mixing.turn(); }
             }
             if (Lists.page-kind == "mix" || Lists.page-kind == "remote") && !Lists.page-tidal && Nav.page == Page.collection && Lists.songs.length > 0 && Lists.chosen <= 1: HorizontalLayout {
@@ -1479,30 +1619,26 @@ export component CollectionPage inherits Rectangle {
                     padding-bottom: 36px;
                     alignment: start;
                     spacing: 0px;
-                    theirs := RowKeys {
+                    if Lists.songs.length > 0: SongRows {
                         count: Lists.songs.length;
-                        height: self.count * 56px;
-                        play(i) => { Lists.play(root.list, i); }
-                        more(i) => { Menu.y = self.absolute-position.y + (i + 0.5) * 56px; Lists.menu(root.list, i); }
-                        show(i) => {
-                            if (i * 56px < -about-view.content-y) { about-view.content-y = -i * 56px; }
-                            else if ((i + 1) * 56px > about-view.visible-height - about-view.content-y) { about-view.content-y = about-view.visible-height - (i + 1) * 56px; }
-                        }
-                    VerticalLayout {
-                    alignment: start;
-                    for song[i] in Lists.songs: TrackRow {
-                        song: song;
-                        index: i;
-                        wide: root.plays;
                         list: root.list;
+                        top: about-view.absolute-position.y;
+                        tall: about-view.visible-height;
                         covers: root.covers;
                         albums: root.albums;
-                        play => { Lists.play(root.list, i); }
-                        like => { Lists.like(root.list, i); }
-                        more => { Lists.menu(root.list, i); }
-                        if theirs.lit == i: Lit { border-radius: parent.border-radius; }
+                        wide: root.plays;
+                        came(y, tall) => {
+                            if (y < about-view.absolute-position.y) { about-view.content-y += about-view.absolute-position.y - y; }
+                            else if (y + tall > about-view.absolute-position.y + about-view.visible-height) { about-view.content-y -= y + tall - about-view.absolute-position.y - about-view.visible-height; }
+                        }
                     }
-                    }
+                    // Nobody's page is a dead end: they are looked for where there is more.
+                    if Lists.songs.length == 0: Empty {
+                        icon: Icons.headphones;
+                        title: "Nothing by " + root.title + " in your library";
+                        note: Lists.offline ? "You are offline. Go online to look for their music." : "Their songs stand here once you play or add them.";
+                        action: Lists.offline ? "Go online" : "Search for " + root.title;
+                        act => { Lists.mend(Lists.offline ? "online" : "find"); }
                     }
                     if About.shown: Rectangle { height: 28px; }
                     if About.shown: AboutArtist { wide: root.width - 112px; }
@@ -1547,7 +1683,7 @@ component StatsRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: song.title + ", " + song.artist + ", " + song.count;
     accessible-action-default => { play(); }
-    background: song.playing ? Theme.accent.transparentize(0.86) : ta.pressed ? Theme.pressed : ta.has-hover ? Theme.hover : transparent;
+    background: song.playing ? Theme.accent.transparentize(0.86) : ta.pressed ? Theme.pressed : ta.has-hover || by.has-hover ? Theme.hover : transparent;
     animate background { duration: Theme.t-hover; }
     ta := TouchArea {
         mouse-cursor: pointer;
@@ -1575,7 +1711,7 @@ component StatsRow inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 0px;
             Text { text: root.song.title; font-size: 15px; font-weight: 500; color: root.song.playing ? Theme.lit-raised : Theme.foreground; overflow: elide; }
-            Text { text: root.song.artist; font-size: 13px; color: Theme.muted; overflow: elide; }
+            by := ArtistLinks { artist: root.song.artist; artist-id: root.song.artist-id; artists: root.song.artists; known: root.song.known; menu => { root.more(); } }
         }
         VerticalLayout {
             width: 120px;
@@ -1720,6 +1856,14 @@ export component QueuePage inherits Rectangle {
                     }
                 }
             }
+            if Lists.chosen == 0: HorizontalLayout {
+                alignment: end;
+                spacing: 10px;
+                padding-right: 10px;
+                Image { y: (parent.height - self.height) / 2; source: Icons.mix; width: 18px; height: 18px; colorize: Mixing.on ? Theme.lit : Theme.muted; }
+                Text { text: "Automix"; font-size: 14px; font-weight: 600; color: Theme.foreground; vertical-alignment: center; }
+                Switch { y: (parent.height - self.height) / 2; checked: Mixing.on; accessible-label: "Automix: songs run into each other"; toggled => { Mixing.turn(); } }
+            }
             if Lists.chosen == 0: Button { y: (parent.height - self.height) / 2; text: "Save as a playlist"; enabled: Player.has-track; clicked => { Lists.queue("save"); } }
             if Lists.chosen == 0 && Lists.up-next.length > 0: Button { y: (parent.height - self.height) / 2; ghost: true; text: "Clear"; clicked => { Lists.queue("clear"); } }
         }
@@ -1740,6 +1884,9 @@ export component QueuePage inherits Rectangle {
                 song: {
                     title: Player.title,
                     artist: Player.artist,
+                    artist-id: Player.artist-id,
+                    artists: Player.artists,
+                    known: Player.known,
                     cover: Player.cover,
                     has-cover: Player.has-cover,
                     length: Player.total,
@@ -2036,12 +2183,13 @@ export component LyricsPage inherits Rectangle {
                     horizontal-alignment: center;
                     overflow: elide;
                 }
-                Text {
-                    text: Player.artist;
+                ArtistLinks {
+                    artist: Player.artist; artist-id: Player.artist-id; artists: Player.artists; known: Player.known;
                     font-size: clamp(root.width * 0.016, 14px, 18px);
-                    color: Player.ink.with-alpha(0.7);
-                    horizontal-alignment: center;
-                    overflow: elide;
+                    ink: Player.ink.with-alpha(0.7);
+                    lit: Player.ink;
+                    centred: true;
+                    keys: true;
                 }
             }
             HorizontalLayout {

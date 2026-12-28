@@ -4,6 +4,7 @@ import 'dart:math' as math;
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
 import 'parts.dart';
 import 'player.dart';
 import 'settings.dart';
@@ -322,7 +323,7 @@ class _LyricsScreenState extends State<LyricsScreen> {
                     Tap('chevron-down', 'Close', () => Navigator.pop(context), size: 26),
                     Cover(s.art, size: 44, radius: 13),
                     const SizedBox(width: 11),
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1), Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)])),
+                    Expanded(child: SongNames(s, title: t.t1, by: t.t2)),
                     if (w.lines.isNotEmpty) Tap('translate', 'Translation', translate, on: translated),
                     Tap('more', 'More', () => sheet<void>(context, title: 'Lyrics', (c) => acts([
                           if (w.synced) Act('sync', 'Words early or late', () => setState(() => moving = !moving), note: w.offset.abs() < .05 ? '' : '${w.offset > 0 ? 'earlier' : 'later'} by ${w.offset.abs().toStringAsFixed(1)} s'),

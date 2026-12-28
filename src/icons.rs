@@ -449,6 +449,13 @@ const ICONS: &[(&str, Paint, &str, &str)] = &[
         "1.8",
         r#"<polyline points="17 1 21 5 17 9"/><path d="M3 11V9a4 4 0 0 1 4-4h14"/><polyline points="7 23 3 19 7 15"/><path d="M21 13v2a4 4 0 0 1-4 4H3"/>"#,
     ),
+    // Two songs crossing: the mark Automix has in every design.
+    (
+        "mix",
+        Paint::Line,
+        "1.8",
+        r#"<path d="M3 7c6 0 12 10 18 10M3 17c6 0 12-10 18-10"/>"#,
+    ),
     // Karaoke alignment, taken from Riff's own three buttons.
     (
         "align-left",

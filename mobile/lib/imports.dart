@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
 import 'pages.dart';
 import 'parts.dart';
 import 'tone.dart';
@@ -134,21 +135,22 @@ class _ImportState extends State<ImportScreen> {
         SliverList.builder(
           itemCount: list.length,
           itemBuilder: (_, i) {
-            final s = list[i], out = left.contains(i);
+            final s = list[i], out = left.contains(i), spot = Spot();
             return Press(
               small: .985,
               onTap: () => setState(() => out ? left.remove(i) : left.add(i)),
-              child: Opacity(
+              also: goTo(s),
+              child: Reach(spot: spot, child: Opacity(
                 opacity: out ? .45 : 1,
                 child: Padding(
                   padding: const EdgeInsets.symmetric(horizontal: 18, vertical: 7),
                   child: Row(spacing: 13, children: [
                     Cover(s.art, size: 44),
-                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1), Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)])),
+                    Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1), s.credits.isEmpty ? Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2) : ByLine(s, spot: spot)])),
                     Glyph(out ? 'close' : 'check', size: 20, color: out ? t.faint : t.lit),
                   ]),
                 ),
-              ),
+              )),
             );
           },
         ),

@@ -1,4 +1,5 @@
-# Builds what Windows cannot: the Linux packages and the macOS disk image. Runs when a
+# Builds every package but Android's, which only the publisher's own key can sign: the Windows
+# installer, the Linux packages, the macOS disk image and the unsigned iPhone app. Runs when a
 # release is published and attaches what it does not have yet; started by hand, it only
 # keeps them as artifacts of the run.
 name: Release
@@ -113,5 +114,62 @@ jobs:
           # A file that is there already was tried by hand and stays.
           there=" $(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(" ")') "
           for f in dist/*.dmg*; do
+            case "$there" in *" $(basename "$f") "*) ;; *) gh release upload "$TAG" "$f" ;; esac
+          done
+
+  windows:
+    runs-on: windows-latest
+    env:
+      RUSTFLAGS: --remap-path-prefix=D:\a\rillune\rillune=. --remap-path-prefix=C:\Users\runneradmin\.cargo=cargo
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build
+        run: cargo build --profile dist --locked
+      - name: Installer
+        shell: pwsh
+        run: |
+          if (-not (Test-Path "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe")) { choco install innosetup -y --no-progress }
+          .\tools\package-windows.ps1 -SkipBuild
+          foreach ($f in Get-ChildItem dist\Rillune-Setup-*.exe) {
+            $hash = (Get-FileHash -Algorithm SHA256 $f).Hash.ToLowerInvariant()
+            [IO.File]::WriteAllText("$f.sha256", "$hash  $($f.Name)`n")
+          }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: windows
+          path: dist/Rillune-Setup-*
+      - if: github.event_name == 'release'
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          # A file that is there already was tried by hand and stays.
+          there=" $(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(" ")') "
+          for f in dist/Rillune-Setup-*; do
+            case "$there" in *" $(basename "$f") "*) ;; *) gh release upload "$TAG" "$f" ;; esac
+          done
+
+  iphone:
+    uses: ./.github/workflows/ios.yml
+
+  iphone-package:
+    needs: iphone
+    if: github.event_name == 'release'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          name: ios-phone
+          path: ios
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ github.event.release.tag_name }}
+        run: |
+          there=" $(gh release view "$TAG" --json assets --jq '[.assets[].name] | join(" ")') "
+          find ios -name '*.ipa*' | while read -r f; do
             case "$there" in *" $(basename "$f") "*) ;; *) gh release upload "$TAG" "$f" ;; esac
           done

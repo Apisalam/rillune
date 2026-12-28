@@ -995,6 +995,13 @@ pub fn read_tags(data: &Path, stop: &dyn Fn() -> bool, told: &mut dyn FnMut(usiz
     Ok(done)
 }
 
+/// The genre of each song whose file has one, by its id.
+pub fn genre_of_each(data: &Path) -> std::collections::HashMap<String, String> {
+    let Ok(c) = Connection::open_with_flags(tags_path(data), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) else { return Default::default() };
+    c.prepare("SELECT id, genre FROM facts WHERE genre<>''")
+        .and_then(|mut st| st.query_map([], |r| Ok((r.get(0)?, r.get(1)?)))?.collect())
+        .unwrap_or_default()
+}
 /// What was read, the most frequent first, for the interface to suggest.
 pub fn genres(data: &Path) -> Vec<(String, usize)> {
     let Ok(c) = Connection::open_with_flags(tags_path(data), OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX) else { return Vec::new() };

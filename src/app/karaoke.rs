@@ -84,14 +84,12 @@ impl PlayerApp {
                             .child(track.title.clone()),
                     )
                     .child(
-                        div()
+                        self.artist_links("karaoke", &track, ink, cx)
                             .w_full()
-                            .text_align(TextAlign::Center)
+                            .justify_center()
                             .text_size(px(crate::theme::karaoke_artist(width)))
                             .line_height(px(crate::theme::karaoke_artist(width) * 1.3))
-                            .text_color(ink.opacity(crate::theme::KARAOKE_SECONDARY))
-                            .truncate()
-                            .child(track.artist.clone()),
+                            .text_color(ink.opacity(crate::theme::KARAOKE_SECONDARY)),
                     ),
             )
             .child(

@@ -5,7 +5,7 @@
 
 import { Theme, Type, Metrics, Reach, Reached } from "theme.slint";
 import { Icons } from "icons.slint";
-import { Song, Tile, Tip, Menu, Lists, Player, Nav, MixRow } from "state.slint";
+import { Song, Tile, Tip, Menu, Lists, Player, Nav, MixRow, ArtistLink } from "state.slint";
 
 component ShadowPicture inherits Image {
     in property <float> strength: 1;
@@ -487,13 +487,162 @@ component Playing inherits Rectangle {
     }
 }
 
+// One of the names in `ArtistLinks`, with the comma after it.
+component ArtistName inherits Rectangle {
+    in property <string> name;
+    in property <string> id;
+    in property <bool> last: true;
+    in property <bool> links;
+    in property <bool> keys;
+    in property <length> font-size;
+    in property <int> font-weight;
+    in property <color> ink;
+    in property <color> lit;
+    // How far it is to where the line ends.
+    in property <length> room;
+    callback menu();
+    // Pressed with Ctrl or Shift held, which is how songs are chosen in a list that says so.
+    in property <bool> chooses;
+    callback choose(bool, bool);
+    width: said.preferred-width + (root.last ? 0px : comma.preferred-width);
+    height: said.preferred-height;
+    visible: root.room > 8px;
+    said := Text {
+        x: 0;
+        y: 0;
+        width: min(self.preferred-width, max(0px, root.room));
+        text: root.name;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: ta.has-hover ? root.lit : root.ink;
+        overflow: elide;
+    }
+    comma := Text {
+        x: said.width;
+        y: 0;
+        visible: !root.last && root.width <= root.room;
+        text: ", ";
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.ink;
+    }
+    if ta.has-hover: Rectangle { x: 0; y: round(root.font-size * 1.12 / 1px) * 1px; width: said.width; height: 1px; background: root.lit; }
+    ta := TouchArea {
+        x: 0;
+        width: min(parent.width, max(0px, root.room));
+        enabled: root.links;
+        mouse-cursor: pointer;
+        property <bool> held;
+        clicked => { if (!self.held) { Nav.artist(root.name, root.id); } }
+        pointer-event(e) => {
+            if (e.kind == PointerEventKind.down) { self.held = root.chooses && (e.modifiers.control || e.modifiers.shift); }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.left && self.held && self.has-hover) { root.choose(e.modifiers.control, e.modifiers.shift); }
+            if (e.kind == PointerEventKind.up && e.button == PointerEventButton.right) {
+                Menu.x = self.absolute-position.x + self.mouse-x;
+                Menu.y = self.absolute-position.y + self.mouse-y;
+                root.menu();
+            }
+        }
+        if root.links: Rectangle {
+            accessible-role: button;
+            accessible-label: "Go to " + root.name;
+            accessible-action-default => { Nav.artist(root.name, root.id); }
+        }
+        if root.links && root.keys: Reach { radius: 4px * Theme.corner; away: 2px; used => { Nav.artist(root.name, root.id); } }
+    }
+}
+
+// Who a song is by, as one line of text in which every name leads to its artist. What does
+// not fit is elided. It lies over what plays the row, so a press on a name plays nothing and
+// pulls nothing; the row counts `has-hover` as its own, or it would go dark under a name.
+export component ArtistLinks inherits Rectangle {
+    // The names as one line, and the id of a single one. `artists` only when there are several:
+    // a long list makes no model for every row.
+    in property <string> artist;
+    in property <string> artist-id;
+    in property <[ArtistLink]> artists;
+    // Whether the names lead anywhere: "Unknown artist" does not.
+    in property <bool> known;
+    // What the line goes on with after the names.
+    in property <string> tail;
+    in property <length> font-size: 13px;
+    in property <int> font-weight: 400;
+    in property <color> ink: Theme.muted;
+    in property <color> lit: Theme.foreground;
+    in property <bool> centred;
+    // Tab comes to every name. Not in a list, which is one stop for Tab.
+    in property <bool> keys;
+    out property <bool> has-hover: names.has-hover;
+    // The right button on a name; `Menu.x` and `Menu.y` are set.
+    callback menu();
+    // In a list whose songs are chosen with Ctrl and Shift, those presses are the list's.
+    in property <bool> chooses;
+    callback choose(bool, bool);
+    property <length> tail-wide: root.tail == "" ? 0px : after.preferred-width;
+    min-width: 0px;
+    preferred-width: row.preferred-width + root.tail-wide;
+    height: max(row.preferred-height, after.preferred-height);
+    names := TouchArea {
+        x: root.centred ? max(0px, (root.width - row.preferred-width - root.tail-wide) / 2) : 0px;
+        y: 0;
+        width: min(row.preferred-width, root.width);
+        height: 100%;
+        enabled: root.known;
+        row := HorizontalLayout {
+            x: 0;
+            y: 0;
+            width: self.preferred-width;
+            if root.artists.length == 0: ArtistName {
+                name: root.artist;
+                id: root.artist-id;
+                links: root.known;
+                keys: root.keys;
+                font-size: root.font-size;
+                font-weight: root.font-weight;
+                ink: root.ink;
+                lit: root.lit;
+                room: root.width;
+                menu => { root.menu(); }
+                chooses: root.chooses;
+                choose(ctrl, shift) => { root.choose(ctrl, shift); }
+            }
+            for a[i] in root.artists: ArtistName {
+                name: a.name;
+                id: a.id;
+                last: i == root.artists.length - 1;
+                links: root.known;
+                keys: root.keys;
+                font-size: root.font-size;
+                font-weight: root.font-weight;
+                ink: root.ink;
+                lit: root.lit;
+                room: root.width - self.x;
+                menu => { root.menu(); }
+                chooses: root.chooses;
+                choose(ctrl, shift) => { root.choose(ctrl, shift); }
+            }
+        }
+    }
+    after := Text {
+        x: names.x + names.width;
+        y: 0;
+        width: max(0px, root.width - self.x);
+        visible: root.tail != "" && self.width > 8px;
+        text: root.tail;
+        font-size: root.font-size;
+        font-weight: root.font-weight;
+        color: root.ink;
+        overflow: elide;
+    }
+}
+
 // One song in a list: 44 thumb, title over artist, album column when wide, the
 // heart and the length. Riff's rows: 18 x 10 padding, 10 radius.
 export component SongRow inherits Rectangle {
     in property <Song> song;
     // The pointer is on the row, or on what the row shows only then: that would go from under
     // it if only the row's own ground counted.
-    property <bool> over: ta.has-hover || heart-cell.has-hover;
+    property <bool> over: ta.has-hover || heart-cell.has-hover || by.has-hover;
     in property <int> index;
     in property <bool> show-index;
     in property <bool> wide;
@@ -594,11 +743,10 @@ export component SongRow inherits Rectangle {
                 font-weight: 500;
                 overflow: elide;
             }
-            Text {
-                text: root.song.artist;
-                color: Theme.muted;
+            by := ArtistLinks {
+                artist: root.song.artist; artist-id: root.song.artist-id; artists: root.song.artists; known: root.song.known;
                 font-size: Type.subtitle;
-                overflow: elide;
+                menu => { root.more(); }
             }
         }
         if root.wide: Text {
@@ -808,7 +956,7 @@ export component TrackRow inherits Rectangle {
     in property <Song> song;
     // The pointer is on the row, or on what the row shows only then: that would go from under
     // it if only the row's own ground counted.
-    property <bool> over: ta.has-hover || heart-cell.has-hover || dots-cell.has-hover;
+    property <bool> over: ta.has-hover || heart-cell.has-hover || dots-cell.has-hover || by.has-hover;
     in property <int> index;
     in property <bool> wide;
     in property <string> list: "songs";
@@ -921,11 +1069,9 @@ export component TrackRow inherits Rectangle {
                 color: root.song.playing ? Theme.lit : Theme.foreground;
                 overflow: elide;
             }
-            Text {
-                text: root.song.artist;
-                font-size: 13px;
-                color: Theme.muted;
-                overflow: elide;
+            by := ArtistLinks {
+                artist: root.song.artist; artist-id: root.song.artist-id; artists: root.song.artists; known: root.song.known;
+                menu => { root.more(); }
             }
         }
         if root.albums: Text {
@@ -1048,7 +1194,7 @@ export component IdeaRow inherits Rectangle {
     accessible-role: list-item;
     accessible-label: song.title + ", " + song.artist;
     accessible-action-default => { play(); }
-    background: song.playing ? Theme.accent.transparentize(0.86) : ta.has-hover ? Theme.hover : transparent;
+    background: song.playing ? Theme.accent.transparentize(0.86) : ta.has-hover || by.has-hover ? Theme.hover : transparent;
     ta := TouchArea {
         mouse-cursor: pointer;
         clicked => { root.play(); }
@@ -1067,7 +1213,7 @@ export component IdeaRow inherits Rectangle {
         Rectangle {
             width: 44px;
             Cover { width: 44px; height: 44px; border-radius: 6px * Theme.corner; source: root.song.cover; has-cover: root.song.has-cover; }
-            if pt.has-hover || ta.has-hover: Rectangle {
+            if pt.has-hover || ta.has-hover || by.has-hover: Rectangle {
                 width: 44px;
                 height: 44px;
                 border-radius: 6px * Theme.corner;
@@ -1085,7 +1231,7 @@ export component IdeaRow inherits Rectangle {
             horizontal-stretch: 1;
             min-width: 0px;
             Text { text: root.song.title; font-size: 15px; font-weight: 500; color: root.song.playing ? Theme.lit : Theme.foreground; overflow: elide; }
-            Text { text: root.song.artist; font-size: 13px; color: Theme.muted; overflow: elide; }
+            by := ArtistLinks { artist: root.song.artist; artist-id: root.song.artist-id; artists: root.song.artists; known: root.song.known; menu => { root.more(); } }
         }
         Text { width: 48px; text: root.song.length; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
         Button { y: (parent.height - self.height) / 2; height: 32px; width: 72px; text: "Add"; clicked => { root.add(); } }
@@ -1097,8 +1243,9 @@ export component IdeaRow inherits Rectangle {
 export component Card inherits Rectangle {
     in property <Tile> tile;
     in property <length> cover-size: Metrics.card;
-    out property <bool> hovered: ta.has-hover || pta-hot;
+    out property <bool> hovered: ta.has-hover || pta-hot || by-hot;
     property <bool> pta-hot;
+    property <bool> by-hot;
     callback open();
     callback play();
     property <bool> round: tile.kind == "artist" || tile.round;
@@ -1202,7 +1349,14 @@ export component Card inherits Rectangle {
                 overflow: elide;
                 horizontal-alignment: root.round ? center : left;
             }
-            if !root.tile.badge: Text {
+            // A song says who it is by, and the names lead there.
+            if root.tile.known && !root.tile.badge: ArtistLinks {
+                artist: root.tile.artist; artist-id: root.tile.artist-id; artists: root.tile.artists; known: true; tail: root.tile.tail;
+                font-size: Type.small;
+                changed has-hover => { root.by-hot = self.has-hover; }
+                menu => { Menu.tile(root.tile.kind, root.tile.key); }
+            }
+            if !root.tile.known && !root.tile.badge: Text {
                 text: root.tile.subtitle;
                 font-size: Type.small;
                 color: Theme.muted;
@@ -1224,7 +1378,13 @@ export component Card inherits Rectangle {
                     accessible-role: image;
                     accessible-label: "TIDAL";
                 }
-                Text {
+                if root.tile.known: ArtistLinks {
+                    artist: root.tile.artist; artist-id: root.tile.artist-id; artists: root.tile.artists; known: true; tail: root.tile.tail;
+                    font-size: Type.small;
+                    changed has-hover => { root.by-hot = self.has-hover; }
+                    menu => { Menu.tile(root.tile.kind, root.tile.key); }
+                }
+                if !root.tile.known: Text {
                     text: root.tile.subtitle;
                     font-size: Type.small;
                     color: Theme.muted;
@@ -1557,6 +1717,49 @@ export component Ghost inherits Rectangle {
         interval: 900ms;
         running: Theme.rich && !Theme.reduced-motion && root.visible;
         triggered => { root.bright = !root.bright; }
+    }
+}
+// A row of cards that are on their way, as many as there is room for.
+export component GhostCards inherits Rectangle {
+    in property <bool> round;
+    property <length> step: Metrics.card + 22px;
+    height: Metrics.card + 76px;
+    clip: true;
+    for i in max(1, ceil(root.width / root.step)): Rectangle {
+        x: i * root.step;
+        y: 8px;
+        width: Metrics.card;
+        height: parent.height - 8px;
+        Ghost { x: 0; y: 0; width: Metrics.card; height: Metrics.card; border-radius: root.round ? Metrics.card / 2 : min(12px * Theme.corner, 24px); }
+        Ghost { x: root.round ? (parent.width - self.width) / 2 : 0px; y: Metrics.card + 14px; width: parent.width * (0.5 + 0.1 * mod(i * 2, 4)); height: 13px; }
+        Ghost { x: root.round ? (parent.width - self.width) / 2 : 0px; y: Metrics.card + 35px; width: parent.width * 0.35; height: 11px; }
+    }
+}
+// Something did not come, among what did: why, and the way to ask again.
+export component Mishap inherits Rectangle {
+    in property <string> title;
+    in property <string> note;
+    in property <bool> busy;
+    callback again();
+    height: 64px;
+    border-radius: 12px * Theme.corner;
+    background: Theme.raised;
+    accessible-role: groupbox;
+    accessible-label: root.title + ". " + root.note;
+    HorizontalLayout {
+        padding-left: 18px;
+        padding-right: 14px;
+        spacing: 14px;
+        Image { y: (parent.height - self.height) / 2; source: Icons.toast-warning; width: 20px; height: 20px; colorize: Theme.muted; }
+        VerticalLayout {
+            alignment: center;
+            spacing: 2px;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            Text { text: root.title; font-size: 14px; font-weight: 600; color: Theme.foreground; overflow: elide; }
+            if root.note != "": Text { text: root.note; font-size: 13px; color: Theme.muted; overflow: elide; }
+        }
+        Button { y: (parent.height - self.height) / 2; height: 36px; text: "Try again"; enabled: !root.busy; clicked => { root.again(); } }
     }
 }
 // Rows of songs that are on their way.

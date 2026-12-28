@@ -650,6 +650,9 @@ pub fn search(tools: &Tools, query: &str, source: &str, ticket: &Ticket) -> Resu
             Ok(found) if !found.tracks.is_empty() => return Ok(found.tracks),
             Ok(_) => {}
             Err(_) if ticket.canceled() => anyhow::bail!("Canceled"),
+            // The helper is for an answer that cannot be read. A service that says no, or a
+            // line that is down, says the same to it, a minute later.
+            Err(e) if !e.is::<crate::source::ytm::Unreadable>() => return Err(e),
             Err(_) => {}
         }
     }

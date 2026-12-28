@@ -111,6 +111,16 @@ fn artists_of(included: &[Value], item: &Value) -> String {
         .join(", ")
 }
 
+/// The same names, each with their page, when there is more than one.
+fn credits(included: &[Value], item: &Value) -> Vec<crate::model::Credit> {
+    let list: Vec<crate::model::Credit> = ids(&item["relationships"]["artists"])
+        .iter()
+        .filter_map(|x| included.iter().find(|i| i["type"] == "artists" && i["id"] == x.as_str()))
+        .filter_map(|x| Some(crate::model::Credit { name: x["attributes"]["name"].as_str()?.to_owned(), id: format!("tidal:artist:{}", x["id"].as_str()?) }))
+        .collect();
+    if list.len() > 1 { list } else { Vec::new() }
+}
+
 pub fn tracks_of(v: &Value) -> Vec<Track> {
     let included = v["included"].as_array().cloned().unwrap_or_default();
     let find = |kind: &str, id: &str| included.iter().find(|i| i["type"] == kind && i["id"] == id).cloned();
@@ -131,6 +141,7 @@ pub fn tracks_of(v: &Value) -> Vec<Track> {
                 // Pages of TIDAL's own, so that the record and the artist open on TIDAL.
                 album_id: album.as_ref().and_then(|x| x["id"].as_str()).map(|x| format!("tidal:album:{x}")).unwrap_or_default(),
                 artist_id: ids(&t["relationships"]["artists"]).first().map(|x| format!("tidal:artist:{x}")).unwrap_or_default(),
+                credits: credits(&included, t),
                 duration: seconds(a["duration"].as_str().unwrap_or_default()),
                 isrc: a["isrc"].as_str().unwrap_or_default().to_owned(),
                 explicit: a["explicit"].as_bool().unwrap_or(false),
@@ -330,7 +341,7 @@ pub fn yours(account: &Account) -> Vec<Shelf> {
     if cards.is_empty() {
         return Vec::new();
     }
-    vec![Shelf { title: "Your collection".into(), cards, more: "tidal:collection".into() }]
+    vec![Shelf { title: "Your collection".into(), cards, more: "tidal:collection".into(), ..Shelf::default() }]
 }
 
 /// A page of TIDAL's, opened: `tidal:collection`, `tidal:favourites`, `tidal:playlist:<id>`,
@@ -357,7 +368,7 @@ pub fn page(account: &Account, key: &str) -> Result<Page> {
             p.tracks = tracks_in_order(&every(account, "/userCollectionTracks/me/relationships/items")?);
             for (title, cards) in [("Playlists", playlists(account)), ("Albums", albums(account))] {
                 if !cards.is_empty() {
-                    p.shelves.push(Shelf { title: title.into(), cards, more: String::new() });
+                    p.shelves.push(Shelf { title: title.into(), cards, more: String::new(), ..Shelf::default() });
                 }
             }
         }
@@ -379,7 +390,7 @@ pub fn page(account: &Account, key: &str) -> Result<Page> {
                 let included = v["included"].as_array().cloned().unwrap_or_default();
                 let cards = cards(&included, &ids(&v), kind, kind_name);
                 if !cards.is_empty() {
-                    p.shelves.push(Shelf { title: title.into(), cards, more: String::new() });
+                    p.shelves.push(Shelf { title: title.into(), cards, more: String::new(), ..Shelf::default() });
                 }
             }
         }
@@ -407,14 +418,14 @@ pub fn page(account: &Account, key: &str) -> Result<Page> {
             p.tracks = vec![song];
             let record = cards(&included, &ids(&v["data"]["relationships"]["albums"]), Kind::Album, "albums");
             if !record.is_empty() {
-                p.shelves.push(Shelf { title: "From the album".into(), cards: record, more: String::new() });
+                p.shelves.push(Shelf { title: "From the album".into(), cards: record, more: String::new(), ..Shelf::default() });
             }
             // A song TIDAL knows nothing like is still a song.
             let like = "similarTracks,similarTracks.artists,similarTracks.albums,similarTracks.albums.coverArt";
             if let Ok(v) = get(account, &format!("/tracks/{id}/relationships/similarTracks"), &[("include", like)]) {
                 let songs: Vec<_> = tracks_in_order(&v).into_iter().map(|t| Card { kind: Kind::Song, id: t.id.clone(), title: t.title.clone(), subtitle: t.artist.clone(), thumbnail: t.thumbnail.clone(), track: Some(t) }).collect();
                 if !songs.is_empty() {
-                    p.shelves.push(Shelf { title: "Songs like this".into(), cards: songs, more: String::new() });
+                    p.shelves.push(Shelf { title: "Songs like this".into(), cards: songs, more: String::new(), ..Shelf::default() });
                 }
             }
         }

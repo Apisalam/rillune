@@ -3,9 +3,18 @@
 
 export enum Page { home, search, library, liked, recent, queue, lyrics, settings, collection, stats, downloads, decks }
 
+// Somebody a song is credited to, and the service's id of their page. Without an id they
+// are looked up by name.
+export struct ArtistLink { name: string, id: string }
+
 export struct Song {
     title: string,
     artist: string,
+    artist-id: string,
+    // Whether it says who made it, so that the name leads somewhere; and all of them, only
+    // where there is more than one. `ArtistLinks` draws them.
+    known: bool,
+    artists: [ArtistLink],
     album: string,
     length: string,
     cover: image,
@@ -32,6 +41,12 @@ export struct Tile {
     progress: float, // how far the listener got in it
     round: bool,    // an artist of the service
     badge: bool,    // of the listener's TIDAL: its small mark on the cover
+    // A song's: who made it, as `Song` has them, and what the line under it goes on with.
+    artist: string,
+    artist-id: string,
+    known: bool,
+    artists: [ArtistLink],
+    tail: string,
 }
 
 // A row of cards on Home.
@@ -40,6 +55,13 @@ export struct HomeShelf {
     title: string,
     note: string,
     tiles: [Tile],
+    // On an artist's page: all of it stands there, a grid instead of a row; there is more than
+    // the row has; the button under the grid, "" for none, and why it did not come.
+    open: bool,
+    more: bool,
+    button: string,
+    busy: bool,
+    failed: string,
 }
 
 export struct Line {
@@ -70,6 +92,10 @@ export struct Swatch {
 export global Player {
     in property <string> title: "Nothing playing";
     in property <string> artist;
+    // The same as a `Song` has them, for `ArtistLinks`.
+    in property <string> artist-id;
+    in property <bool> known;
+    in property <[ArtistLink]> artists;
     in property <string> album;
     in property <string> quality;     // "FLAC 24/96", shown as a badge
     in property <string> sound;       // "OPUS 160": the same for any song
@@ -180,6 +206,8 @@ export global Nav {
 
     callback navigate(Page);
     callback open(string /* kind */, string /* key */);
+    // To an artist: their page of the service by its id, or by name what is here by them.
+    callback artist(string /* name */, string /* id */);
     callback back();
     callback forward();
     callback toggle-sidebar();
@@ -318,6 +346,8 @@ export global Mixing {
     in property <[MixRow]> rows;
     in property <string> note;          // "mixed into one set", "7 still being heard"
     in property <int> hearing;          // how many are still to be heard
+    in property <int> missing;          // how many can be loaded onto this computer
+    in property <string> getting;       // "Loading 3 of 12", while they come
     in property <bool> plays;           // what plays is from the list that is open
     in property <image> fan;            // its first three covers
     in property <bool> has-fan;
@@ -333,6 +363,9 @@ export global Mixing {
     in property <string> length;        // "16 beats"
     in property <string> next-title;
     in property <string> next-artist;
+    in property <string> next-artist-id;
+    in property <bool> next-known;
+    in property <[ArtistLink]> next-artists;
     in property <image> next-cover;
     in property <bool> next-has-cover;
     in property <bool> waves;
@@ -344,6 +377,7 @@ export global Mixing {
     in property <float> to;
     callback turn();
     callback order();
+    callback get-missing();             // load them, or stop doing so
     callback ask(string);               // "now", "not", "stay", "ahead"
     callback meet(int);                 // how a song meets the next one
     callback widened(float);
@@ -409,14 +443,17 @@ export struct DeckSide {
     step: bool,
     can-step: bool,
     why-step: string,
+    fetching: string,   // "Loading onto this computer, 43 %", while it comes
+    back: string,       // the song that lay here last, when nothing does now
 }
 export struct DeckKnob { value: float, hand: image, says: string }
-export struct DeckSong { title: string, artist: string, cover: image, has-cover: bool, why: string, bpm: string, key: string, may: bool }
+export struct DeckSong { title: string, artist: string, cover: image, has-cover: bool, why: string, bpm: string, key: string, may: bool, act: string, chosen: bool }
 
 // Two decks. What moves with the music has lists of its own, so that nothing else is looked at.
 export global Decks {
     in property <[DeckSide]> sides;     // the left one and the right one
     in property <[image]> lit;          // how much of each ring has been heard
+    in property <[image]> waves;        // both songs around where they are, one above the other
     in property <[float]> beat;         // how strongly the beat is lit; 0 without effects
     in property <[DeckKnob]> knobs;     // high, middle and bass of the left one, then of the right; then Listen ahead's
     in property <float> cover: 240;     // how large the covers are, as they are decoded
@@ -438,7 +475,20 @@ export global Decks {
     in property <int> fresh;            // another list: it begins at its top
     in-out property <string> query;
     in-out property <int> finds;        // the field is asked for
-    callback sized(string, float);      // "disc" or "knob", as they are drawn
+    in property <int> tab;              // what fits, what is on this computer, what was discarded
+    in property <int> out;              // how many were discarded
+    in property <int> chosen;           // how many rows are chosen
+    in property <bool> can-get;         // some of them are not on this computer
+    in property <string> gathering;     // "Loading 3 of 12"
+    callback show-tab(int);
+    callback choose(int, bool);         // a row, and whether all from the last one to it
+    callback discard();                 // the chosen ones; among the discarded: put them back
+    callback get-chosen();
+    callback choose-none();
+    callback stop-gathering();
+    callback off(int);                  // take the song off a side
+    callback back(int);                 // put the last one on it again
+    callback sized(string, float);      // "disc", "knob" or "strip", as they are drawn
     callback play(int);                 // -1: the one that is heard
     callback pull(int, float, float, int); // from the middle; taken, moved, let go of, or not meant
     callback nudge(int, float);         // by bars
@@ -607,13 +657,23 @@ export global Lists {
     // A page of the service: what stands under its songs, and what it says of itself.
     in property <[HomeShelf]> page-shelves;
     in property <string> page-about;
+    // How many of its songs are shown, and the buttons under them: "" for none, whether more are
+    // on their way, and why they did not come.
+    in property <int> page-songs;
+    in property <string> songs-button;
+    in property <bool> songs-busy;
+    in property <string> songs-failed;
+    in property <bool> songs-fewer;
+    callback more-songs();
+    callback fewer-songs();
+    callback unfold(int);     // a shelf of the page: all of it, or the row again
+    callback more-cards(int);
     // On its way, or why it did not come; and whether the services are left alone.
     in property <bool> page-loading;
     in property <string> page-failed;
     in property <bool> offline;
     callback mend(string);  // what an empty or failed page offers to do
     in property <[HomeShelf]> found-cards;
-    callback by();          // to who made the record that is open
     // An artist page: whether it can be followed, whether it is, and the button.
     in property <bool> can-follow;
     in property <bool> following;
@@ -635,6 +695,9 @@ export global Lists {
     in property <image> header-cover;
     in property <bool> header-has-cover;
     in property <string> header-artist;
+    in property <string> header-artist-id;
+    in property <bool> header-known;
+    in property <[ArtistLink]> header-artists;
     in property <string> header-detail;
     in property <string> header-quality;
 
@@ -656,6 +719,14 @@ export global Lists {
     in property <string> other: "SoundCloud";
     callback swap-source();
     in property <string> cloud-note;
+    in property <bool> cloud-busy;
+    in property <bool> cloud-failed;
+    // The artists, albums and playlists of a search come beside its songs, and may fail alone.
+    in property <bool> cards-busy;
+    in property <string> cards-failed;
+    in property <bool> search-failed;   // `search-note` says why
+    callback search-again();            // what failed is asked for once more
+    callback search-now(string);        // Enter: without waiting for more letters
     in property <[Tile]> found-artists;
     in property <bool> searching;
     in property <string> search-note;
@@ -839,6 +910,9 @@ export struct SaveItem {
     id: string,
     title: string,
     artist: string,
+    artist-id: string,
+    known: bool,
+    artists: [ArtistLink],
     cover: image,
     has-cover: bool,
     stage: int,    // running, waiting, paused, failed, done

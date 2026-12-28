@@ -21,6 +21,7 @@ use rillune_core::{
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     hash::{DefaultHasher, Hash, Hasher},
     path::PathBuf,
     sync::{
@@ -35,7 +36,7 @@ use std::{
 /// frame of the visualiser and every page it opened.
 pub(crate) const READS: &[&str] = &[
     "state", "queue", "library", "history", "groups", "group", "playlists", "playlist", "search", "home", "page", "following", "artist_about", "computers", "steer_now", "radio",
-    "lyrics", "cover", "accounts", "update_due", "update_progress", "settings", "storage", "presets", "save", "look", "phone", "front", "songs_of", "taste", "find", "around",
+    "lyrics", "cover", "accounts", "update_due", "update_progress", "settings", "storage", "presets", "save", "look", "phone", "front", "songs_of", "taste", "find", "find_turn", "find_more", "find_page", "find_whole", "rest", "around",
     "playlist_page", "playlist_ideas", "playlist_text", "outline", "translate", "bars", "devices", "downloads", "download_news", "download_about", "stats",
 ];
 /// While a song plays the app hears from the player this often, and rests longer when none does.
@@ -52,7 +53,7 @@ pub(crate) struct Inner {
     pub(crate) engine: Engine,
     pub(crate) store: Mutex<Store>,
     pub(crate) settings: Mutex<Settings>,
-    sleep: Mutex<SleepTimer>,
+    pub(crate) sleep: Mutex<SleepTimer>,
     /// This session's plays and skips, newest first, for the recommendations.
     session: Mutex<Vec<(Track, bool)>>,
     pub(crate) data: PathBuf,
@@ -274,8 +275,10 @@ impl Inner {
             }
             t
         });
+        let decks = self.decks_now();
         let sleep = hold(&self.sleep);
-        json!({
+        let mut told = json!({
+            "decks": decks.is_some(),
             "version": hold(&self.told).version,
             "filled": rillune_core::musicbrainz::filled(),
             "track": current,
@@ -300,7 +303,13 @@ impl Inner {
             "dj_line": dj_line,
             "sleep_whole": sleep.minutes().map(|m| m * 60),
             "sleep": if sleep.is_set() { sleep.label(Instant::now()) } else { String::new() },
-        })
+        });
+        // While the decks are open they are what plays.
+        if let Some(Value::Object(now)) = decks {
+            now.into_iter().for_each(|(k, v)| told[k] = v);
+            told["mix"] = Value::Null;
+        }
+        told
     }
     pub(crate) fn queue_change(&self, change: impl FnOnce(&mut Queue)) {
         let mut q = self.engine.state().queue.as_ref().clone();
@@ -373,7 +382,7 @@ impl Player {
     /// after three, in two words, while none does.
     pub fn wait(&self, since: u64) -> Value {
         let p = &*self.0;
-        let playing = p.engine.state().playing;
+        let playing = p.engine.state().playing || p.decks_play();
         let until = Instant::now() + if playing { PLAYING } else { RESTING };
         let mut told = hold(&p.told);
         while told.version == since {
@@ -402,11 +411,15 @@ impl Player {
     }
 
     pub fn call(&self, v: &Value) -> Result<Value> {
-        let p = &*self.0;
+        let p = &self.0;
         let ticket = Ticket::detached();
         let done = |r: Result<()>| r.map(|_| Value::Bool(true));
+        if let Some(answer) = p.decks_take(v) {
+            return answer;
+        }
         let answer = match text(v, "do") {
             "state" => Ok(p.state()),
+            what if crate::decks::knows(what) => return p.decks_asked(v),
             // ---- playing
             "play" => {
                 let list = tracks(&v["tracks"])?;
@@ -483,6 +496,7 @@ impl Player {
                 Ok(json!(true))
             }
             "queue_clear" => {
+                p.another_set();
                 let _ = p.engine.send(Command::Stop);
                 p.queue_change(|q| {
                     q.clear();
@@ -520,13 +534,18 @@ impl Player {
                     kept.extend(store.playlist(id)?);
                 }
                 let mut groups: Vec<(String, String, usize)> = Vec::new();
-                for t in recommend::unique(recommend::unique_ids(kept)) {
-                    // Whoever else sings on a song is not an artist of their own.
-                    let name = if kind == "Album" { t.album.as_str() } else { t.artist.split(", ").next().unwrap_or_default() };
+                let kept = recommend::unique(recommend::unique_ids(kept));
+                let alone: HashSet<&str> = kept.iter().filter(|t| t.credits.is_empty()).map(|t| t.artist.as_str()).collect();
+                for t in &kept {
+                    // Whoever else sings on a song is not an artist of their own. A song kept before
+                    // its artists were told apart has one line for all of them, which is cut only
+                    // after somebody who has songs of their own here: "Tyler, The Creator" is one.
+                    let first = t.credits.first().map(|c| c.name.as_str()).or_else(|| t.artist.split_once(", ").map(|(first, _)| first).filter(|first| alone.contains(first)));
+                    let name = if kind == "Album" { t.album.as_str() } else { first.unwrap_or(&t.artist) };
                     if name.trim().is_empty() || name.eq_ignore_ascii_case("unknown") {
                         continue;
                     }
-                    let art = crate::more::artwork(&t);
+                    let art = crate::more::artwork(t);
                     match groups.iter_mut().find(|(n, ..)| n == name) {
                         Some(group) => {
                             group.2 += 1;
@@ -575,6 +594,10 @@ impl Player {
             // ---- the services
             "search" => {
                 let query = text(v, "query");
+                // The listener presses Try again: YouTube is asked, whatever it said before.
+                if v["again"].as_bool() == Some(true) {
+                    ytm::ask_again();
+                }
                 let kept = |list: Vec<Track>| {
                     let _ = hold(&p.store).ingest_all(&list);
                     p.known(list)
@@ -1089,6 +1112,8 @@ impl Player {
             },
         };
         if !READS.contains(&text(v, "do")) && !crate::made::only_reads(text(v, "do")) {
+            p.still_loads();
+            p.decks_still_load();
             p.raise();
         }
         answer

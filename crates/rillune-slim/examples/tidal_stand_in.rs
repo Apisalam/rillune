@@ -58,10 +58,10 @@ impl Catalogue for StandIn {
     fn yours(&self, _: &Path) -> anyhow::Result<Vec<Shelf>> {
         let mut cards = vec![card(Kind::Playlist, "tidal:favourites", "Favourites", "6 songs"), card(Kind::Playlist, "tidal:playlist:evening", "Evening", "Playlist")];
         cards.extend(records());
-        Ok(vec![Shelf { title: "Your collection".into(), cards, more: "tidal:collection".into() }])
+        Ok(vec![Shelf { title: "Your collection".into(), cards, more: "tidal:collection".into(), ..Shelf::default() }])
     }
     fn page(&self, _: &Path, key: &str) -> anyhow::Result<Page> {
-        let shelf = |title: &str, cards| Shelf { title: title.into(), cards, more: String::new() };
+        let shelf = |title: &str, cards| Shelf { title: title.into(), cards, more: String::new(), ..Shelf::default() };
         let page = |kind, title: &str, subtitle: &str| Page { kind, id: key.into(), title: title.into(), subtitle: subtitle.into(), tracks: songs(), ..Page::default() };
         Ok(match key.split(':').nth(1).unwrap_or_default() {
             "track" => {

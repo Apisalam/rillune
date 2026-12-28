@@ -103,7 +103,7 @@ Future<void> walk() async {
   }
   await App.it.ask('seek', {'to': 12.0});
   await playing('after a jump to 12');
-  final found = tracksOf(((await App.it.ask('find', {'query': 'kevin macleod carefree', 'filter': 'All'})) as Map)['tracks']);
+  final found = tracksOf(((await App.it.ask('find_whole', {'query': 'kevin macleod carefree', 'filter': 'All'})) as Map)['tracks']);
   say('found ${found.length}');
   if (found.isNotEmpty) {
     await App.it.ask('play', {'tracks': [found.first], 'index': 0});

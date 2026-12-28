@@ -12,6 +12,7 @@ slint::include_modules!();
 
 mod covers;
 mod about;
+mod artists;
 mod columns;
 mod columns_layout;
 mod columns_list;
@@ -22,6 +23,7 @@ mod desk;
 mod devices;
 mod draw;
 mod frame;
+mod growing;
 mod finder;
 mod home;
 mod import;
@@ -197,6 +199,8 @@ struct App {
     /// SoundCloud, asked beside the source that is searched first.
     cloud: rillune_core::seek::Seek,
     search_pending: Option<(String, Instant)>,
+    /// The words the search page stands for; none when what they found was let go of.
+    asked: String,
     finder: finder::Finder,
     /// The button beside the search field: the other source is searched, until Rillune ends.
     swapped: bool,
@@ -457,8 +461,7 @@ fn lossless(t: &Track) -> bool {
 fn searched_anew(ui: &AppWindow, app: &mut App) -> String {
     prefs::sources(ui, app);
     let source = app.searched();
-    app.found_online.set(Vec::new());
-    pages::clear(ui, app);
+    app.asked.clear();
     let query = ui.global::<Lists>().get_query().to_string();
     search_local(ui, app, &query);
     slint::Timer::single_shot(SEARCH_SETTLE + Duration::from_millis(2), wake);
@@ -802,7 +805,7 @@ fn load_collection(ui: &AppWindow, app: &mut App, kind: &str, key: &str) {
     .unwrap_or_default();
     let badge = if !songs.is_empty() && songs.iter().all(lossless) { quality_badge(&songs[0]) } else { String::new() };
     lists.set_header_quality(shared(&badge));
-    lists.set_header_artist(shared(&by));
+    artists::head(ui, artists::of_record(&by, &songs));
     lists.set_header_kind(shared(label));
     lists.set_header_title(shared(if title.trim().is_empty() { "Unknown" } else { &title }));
     let detail = format!("{}, {}", plural(songs.len(), "song"), minutes(&songs));
@@ -1072,6 +1075,8 @@ fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
         player.set_has_track(false);
         player.set_title(shared("Nothing playing"));
         player.set_artist(shared("Pick a song to start"));
+        player.set_known(false);
+        player.set_artists(ModelRc::default());
         player.set_has_cover(false);
         return;
     };
@@ -1092,7 +1097,11 @@ fn now_playing(ui: &AppWindow, app: &mut App, st: &State) {
     };
     player.set_has_track(true);
     player.set_title(shared(&track.title));
-    player.set_artist(shared(&track.artist));
+    let by = artists::names(&track);
+    player.set_artist(by.artist);
+    player.set_artist_id(by.id);
+    player.set_known(by.known);
+    player.set_artists(by.artists);
     player.set_has_cover(small.is_some());
     // One cover fades into the next; what was there is let go of after.
     let rich = !app.slim.plain;
@@ -1306,10 +1315,12 @@ fn tick(ui: &AppWindow, app: &mut App, moves: Moves) -> bool {
             ui.global::<Lists>().set_searching(true);
             let source = app.searched();
             app.seek.ask(app.tools(), &query, &source);
+            pages::search(ui, app, &query, false);
             // TIDAL is never shown beside another service: a search on TIDAL asks SoundCloud nothing.
             if source == rillune_core::source::tidal::SOURCE {
                 app.cloud.cancel();
                 app.found_cloud.set(Vec::new());
+                ui.global::<Lists>().set_cloud_busy(false);
             } else {
                 app.cloud.ask(app.tools(), &query, rillune_core::source::soundcloud::SOURCE);
             }
@@ -1406,9 +1417,11 @@ fn collect_workers(ui: &AppWindow, app: &mut App, moves: bool) {
     import::step(app);
     while let Some(rillune_core::seek::Found { query, tracks: found, .. }) = app.cloud.next() {
         let lists = ui.global::<Lists>();
-        if query != lists.get_query().as_str() {
+        if query != app.asked {
             continue;
         }
+        lists.set_cloud_busy(false);
+        lists.set_cloud_failed(found.is_err());
         let dir = app.data.join("covers");
         let note = match &found {
             Ok(tracks) if tracks.is_empty() => "Nothing found there.".to_owned(),
@@ -1435,11 +1448,12 @@ fn collect_workers(ui: &AppWindow, app: &mut App, moves: bool) {
     }
     while let Some(rillune_core::seek::Found { query, tracks: found, more }) = app.seek.next() {
         let lists = ui.global::<Lists>();
-        if query != lists.get_query().as_str() {
+        if query != app.asked {
             continue;
         }
         app.searching = false;
         lists.set_searching(false);
+        lists.set_search_failed(found.is_err());
         match found {
             Ok(tracks) => {
                 lists.set_search_note(shared(if tracks.is_empty() && !more { "Nothing found there." } else { "" }));
@@ -1455,7 +1469,6 @@ fn collect_workers(ui: &AppWindow, app: &mut App, moves: bool) {
                     })
                     .collect();
                 app.found_online.set(tracks);
-                pages::search(ui, app, &query);
                 app.found_online.set_playing(&app.last_track);
                 let shown = app.found_online.tracks();
                 app.want_art(shown.iter().take(24));
@@ -1599,6 +1612,8 @@ fn rest(ui: &AppWindow, app: &mut App) {
         app.cloud.forget();
         app.found_local.set(Vec::new());
         app.seek.forget();
+        // Nothing of it is left to show: coming back to it looks again.
+        app.asked.clear();
         // The cards of a search hold their covers; they are made again when it is shown.
         ui.global::<Lists>().set_found_cards(ModelRc::default());
     }
@@ -1830,6 +1845,7 @@ fn run_until_exit() -> anyhow::Result<Exit> {
         seek: rillune_core::seek::Seek::new(wake),
         cloud: rillune_core::seek::Seek::new(wake),
         search_pending: None,
+        asked: String::new(),
         finder: finder::Finder::default(),
         swapped: false,
         searching: false,
@@ -2306,6 +2322,17 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         open(&ui, &mut app, kind.as_str(), key.as_str());
     });
 
+    let a = app.clone();
+    let weak = ui.as_weak();
+    nav.on_artist(move |name, id| {
+        let Some(ui) = weak.upgrade() else { return };
+        // The page is in the whole window, not in the small one.
+        if ui.global::<Nav>().get_mini() {
+            ui.global::<Nav>().invoke_mini_player();
+        }
+        artists::open(&ui, &mut a.borrow_mut(), name.as_str(), id.as_str());
+    });
+
     let lists = ui.global::<Lists>();
     let a = app.clone();
     lists.on_play(move |list, i| {
@@ -2364,6 +2391,7 @@ fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     menus::wire(ui, app);
     columns::wire(ui, app);
     list::wire(ui, app);
+    pages::wire(ui, app);
     smart::wire(ui, app);
     mixing::wire(ui, app);
     meet::wire(ui, app);
@@ -2686,19 +2714,46 @@ fn search_local(ui: &AppWindow, app: &mut App, query: &str) {
         app.found_local.set(Vec::new());
         app.found_online.set(Vec::new());
         app.found_cloud.set(Vec::new());
+        app.seek.cancel();
         app.cloud.cancel();
         pages::clear(ui, app);
         lists.set_found_artists(ModelRc::default());
         lists.set_search_note(SharedString::default());
+        lists.set_search_failed(false);
+        lists.set_cloud_busy(false);
+        lists.set_cloud_failed(false);
+        app.asked.clear();
         app.search_pending = None;
         app.searching = false;
         lists.set_searching(false);
         return;
     }
+    // A space after the last word is no other search.
+    if app.asked == query {
+        return;
+    }
+    // What the words before found is not what these find: it goes at once, and whoever still
+    // looks for it stops.
+    app.asked = query.to_owned();
+    app.seek.cancel();
+    app.cloud.cancel();
+    pages::clear(ui, app);
+    app.found_online.set(Vec::new());
+    app.found_cloud.set(Vec::new());
     lists.set_found_artists(ModelRc::default());
     finder::ask(app, query);
     lists.set_search_note(SharedString::default());
+    lists.set_search_failed(false);
     lists.set_cloud_note(SharedString::default());
+    lists.set_cloud_failed(false);
+    // Their places are held from the first letter, not only once typing has settled.
+    let source = app.searched();
+    let tidal = source == rillune_core::source::tidal::SOURCE;
+    lists.set_offline(app.settings.offline);
+    app.searching = !app.settings.offline;
+    lists.set_searching(app.searching);
+    lists.set_cloud_busy(app.searching && !tidal);
+    lists.set_cards_busy(app.searching && (tidal || source == provider::MUSIC));
     app.search_pending = Some((query.to_owned(), Instant::now()));
 }
 

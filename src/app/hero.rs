@@ -58,7 +58,7 @@ impl PlayerApp {
         words
     }
 
-    pub(super) fn page_hero(&self, title: &str, _cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn page_hero(&self, title: &str, cx: &mut Context<Self>) -> AnyElement {
         // The queue and the history are lists to work in rather than to admire, so
         // their head is small; a short window gets a smaller head everywhere.
         let working = matches!(self.page, Page::Queue | Page::History);
@@ -153,10 +153,12 @@ impl PlayerApp {
                             .text_color(self.muted())
                             .when_some(self.hero_owner(), |line, owner| {
                                 line.child(
-                                    div()
-                                        .font_weight(FontWeight::SEMIBOLD)
-                                        .text_color(self.foreground())
-                                        .child(owner),
+                                    match self.rows.first().filter(|_| matches!(self.page, Page::Group { .. })) {
+                                        Some(first) => self.artist_links("hero", first, self.foreground(), cx),
+                                        None => div().child(owner),
+                                    }
+                                    .font_weight(FontWeight::SEMIBOLD)
+                                    .text_color(self.foreground()),
                                 )
                                 .child("·")
                             })
@@ -260,6 +262,9 @@ impl PlayerApp {
             Page::Playlist(id) => row.child(self.playlist_menu(id, cx)),
             _ => row,
         };
+        if super::automix::mixes(&self.page) {
+            row = row.child(self.automix_over_list(cx));
+        }
         // An artist, of the library by name or of the service by its id, can be followed.
         let artist = match &self.page {
             Page::Group { kind, name } if *kind == "Artist" => Some((String::new(), name.clone())),

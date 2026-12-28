@@ -8,6 +8,7 @@
 
 use crate::{
     App, AppWindow, Columns as Global, ColumnsBar, ColumnsFacet, ColumnsGroup, ColumnsHead, ColumnsKind, ColumnsNext, ColumnsPanel, ColumnsRow, ColumnsTab, Lists, Nav, Page, View, WEAR,
+    artists::{Names, names},
     columns_layout::{self as kept, ColumnsLayout, Editor, Laid, Node, PANELS, presets},
     columns_list::{self as list, Branches, Built, Entry, Facet, FacetRow, HEADER, ROW, Row, Selection, Step},
     columns_menu as menu, columns_shots as shots, go, look, shared,
@@ -31,6 +32,8 @@ use std::{
 
 /// The heading's height, and a line of the tree.
 const HEAD: f32 = 26.;
+/// The line under the list, while there is something to say or to press there.
+const FOOT: i32 = 36;
 const LEAF: i32 = 22;
 /// What the tree's own parts leave its list: the modes, the filter and the two buttons.
 fn room_of_tree(height: f32) -> i32 {
@@ -51,6 +54,8 @@ pub(crate) enum Place {
     Playlist(i64),
     Queue,
     Search,
+    /// The songs of a page of the service: an artist, a record or a playlist there.
+    Page,
     /// The songs saved to this computer, the newest first.
     Downloads,
 }
@@ -62,6 +67,7 @@ fn place_of(view: &View) -> Place {
         (Page::Search, _) => Place::Search,
         (Page::Downloads, _) => Place::Downloads,
         (Page::Collection, Some((kind, key))) if kind == "playlist" => key.parse().map_or(Place::Library, Place::Playlist),
+        (Page::Collection, Some((kind, _))) if kind == "remote" => Place::Page,
         _ => Place::Library,
     }
 }
@@ -93,6 +99,8 @@ pub(crate) struct Columns {
     pub layout: ColumnsLayout,
     editor: Editor,
     place: Place,
+    /// Which page of the service is listed.
+    page: String,
     rows: Rc<Vec<Row>>,
     seconds: f64,
     loading: bool,
@@ -109,7 +117,10 @@ pub(crate) struct Columns {
     tree: Vec<FacetRow>,
     pub chosen: Selection,
     scroll: i32,
+    /// The height the panel leaves the lines, and what of it the line under them takes.
+    high: i32,
     room: i32,
+    foot: Foot,
     tree_scroll: i32,
     tree_room: i32,
     /// The room for the layout, and the layout in it.
@@ -139,6 +150,7 @@ pub(crate) struct Columns {
     saved: Vec<rillune_core::transfers::Item>,
     clicked: Option<(usize, Instant)>,
     found: (usize, String, String),
+    stamp: PageStamp,
     analyser: Analyser,
     dropped: Vec<PathBuf>,
     said_of: String,
@@ -234,9 +246,27 @@ pub(crate) fn shown(ui: &AppWindow, app: &mut App) {
     if !app.columns.on {
         return;
     }
+    // What the library has by an artist, or of a record, is the library narrowed to it.
+    if app.view.page == Page::Collection
+        && let Some((kind, key)) = app.view.collection.clone()
+        && let Some(facet) = narrowed(&kind, &key)
+    {
+        app.view = View { page: Page::Library, collection: None };
+        ui.global::<Nav>().set_page(Page::Library);
+        app.columns.facet = facet;
+        app.columns.chosen.clear();
+        app.columns.scroll = 0;
+        ui.global::<Global>().set_details(false);
+    }
     let place = place_of(&app.view);
-    if place != app.columns.place {
+    let page = app.view.collection.as_ref().filter(|_| place == Place::Page).map(|(_, key)| key.clone()).unwrap_or_default();
+    if place != app.columns.place || page != app.columns.page {
+        if place == Place::Page {
+            app.columns.facet = Facet::default();
+        }
         app.columns.place = place;
+        app.columns.page = page;
+        ui.global::<Global>().set_details(false);
         app.columns.scroll = 0;
         app.columns.chosen.clear();
         // A list being read for the page before is not for this one.
@@ -244,6 +274,16 @@ pub(crate) fn shown(ui: &AppWindow, app: &mut App) {
     }
     tabs(app);
     list_anew(ui, app);
+}
+
+/// The facet that is the page of an artist or a record of the library.
+fn narrowed(kind: &str, key: &str) -> Option<Facet> {
+    let name = Some(key.trim().to_owned());
+    match kind {
+        "artist" => Some(Facet { artist: name, ..Facet::default() }),
+        "album" => Some(Facet { album: name, ..Facet::default() }),
+        _ => None,
+    }
 }
 
 /// Read the list that is open once more.
@@ -262,6 +302,12 @@ pub(crate) fn list_anew(ui: &AppWindow, app: &mut App) {
         Place::Search => {
             let tracks = found(app).tracks();
             app.columns.found = found_stamp(app);
+            let rows = list::rows(&tracks, &app.columns.plays);
+            return put(ui, app, Rc::new(rows));
+        }
+        Place::Page => {
+            let tracks = on_page(ui, app);
+            app.columns.stamp = page_stamp(ui, app);
             let rows = list::rows(&tracks, &app.columns.plays);
             return put(ui, app, Rc::new(rows));
         }
@@ -332,7 +378,7 @@ fn read(store: &Store, database: &std::path::Path, place: Place) -> Option<Read>
         Place::Liked => store.liked(100_000).ok()?,
         Place::History => store.history().ok()?,
         Place::Playlist(id) => store.playlist(id).ok()?,
-        Place::Queue | Place::Search | Place::Downloads => return None,
+        Place::Queue | Place::Search | Place::Page | Place::Downloads => return None,
     };
     let plays: HashMap<String, u32> = rillune_core::stats::history(database).into_iter().map(|(id, h)| (id, h.count)).collect();
     Some((list::rows(&tracks, &plays), plays))
@@ -358,6 +404,92 @@ fn found_stamp(app: &App) -> (usize, String, String) {
     let id = |i: usize| list.get(i).map(|t| t.id).unwrap_or_default();
     let count = list.row_count();
     (count, id(0), if count > 0 { id(count - 1) } else { String::new() })
+}
+/// The songs of the page of the service that is open, as many of them as are shown.
+fn on_page(ui: &AppWindow, app: &App) -> Vec<Track> {
+    let mut tracks = app.songs.tracks();
+    tracks.truncate(ui.global::<Lists>().get_page_songs().max(0) as usize);
+    tracks
+}
+type PageStamp = (usize, i32, bool, SharedString, SharedString, SharedString);
+/// Whether the page that is open is another now: it came, or more of its songs did, or not.
+fn page_stamp(ui: &AppWindow, app: &App) -> PageStamp {
+    let g = ui.global::<Lists>();
+    (app.songs.row_count(), g.get_page_songs(), g.get_page_loading(), g.get_page_failed(), g.get_songs_button(), g.get_songs_failed())
+}
+
+/// What stands where the lines would, or under them, and the button beside it.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+struct Foot {
+    words: String,
+    button: String,
+    /// What the button does: "search", "page", "online" or "songs".
+    does: &'static str,
+    /// The button is only its words while what it asked for is on its way.
+    busy: bool,
+    fewer: bool,
+}
+impl Foot {
+    fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}
+/// How far a search has come.
+#[derive(Default)]
+struct Looked<'a> {
+    query: &'a str,
+    busy: bool,
+    failed: bool,
+    note: &'a str,
+    source: &'a str,
+    offline: bool,
+    /// How many songs the service found, and how many are listed.
+    found: usize,
+    listed: usize,
+}
+fn of_search(s: &Looked) -> Foot {
+    let words = |words: String| Foot { words, ..Foot::default() };
+    match () {
+        _ if s.query.trim().is_empty() => Foot::default(),
+        _ if s.busy && s.listed == 0 => words("Loading\u{2026}".into()),
+        _ if s.busy => words(format!("Searching {}\u{2026}", s.source)),
+        _ if s.failed => {
+            let own = if s.listed > 0 && s.found == 0 { " These songs are from your library." } else { "" };
+            Foot { words: format!("{}{own}", s.note), button: "Try again".into(), does: "search", ..Foot::default() }
+        }
+        _ if s.offline && s.listed > 0 => words("Offline: only your library is searched.".into()),
+        _ if s.offline => words("Your library has nothing like that, and Rillune is offline.".into()),
+        _ if s.listed == 0 => words("Nothing was found. Try other words, or another source.".into()),
+        _ if s.found == 0 => words(format!("{} found nothing; these songs are from your library.", s.source)),
+        _ => Foot::default(),
+    }
+}
+/// What is said of the list that is open: of a search, and of a page of the service.
+fn foot(ui: &AppWindow, app: &App) -> Foot {
+    let g = ui.global::<Lists>();
+    let c = &app.columns;
+    match c.place {
+        Place::Search => {
+            let (query, note, source) = (g.get_query(), g.get_search_note(), g.get_source());
+            let busy = !app.settings.offline && (g.get_searching() || app.search_pending.is_some());
+            let (failed, offline) = (g.get_search_failed(), app.settings.offline);
+            of_search(&Looked { query: &query, busy, failed, note: &note, source: &source, offline, found: app.found_online.row_count(), listed: c.rows.len() })
+        }
+        Place::Page if g.get_page_loading() => Foot { words: "Loading\u{2026}".into(), ..Foot::default() },
+        Place::Page if !g.get_page_failed().is_empty() => {
+            if app.settings.offline {
+                Foot { words: "You are offline. This page needs the internet.".into(), button: "Go online".into(), does: "online", ..Foot::default() }
+            } else {
+                Foot { words: g.get_page_failed().into(), button: "Try again".into(), does: "page", ..Foot::default() }
+            }
+        }
+        Place::Page if c.rows.is_empty() => Foot { words: "There are no songs on this page.".into(), ..Foot::default() },
+        Place::Page => {
+            let button: String = g.get_songs_button().into();
+            Foot { words: g.get_songs_failed().into(), does: if button.is_empty() { "" } else { "songs" }, button, busy: g.get_songs_busy(), fewer: g.get_songs_fewer() }
+        }
+        _ => Foot::default(),
+    }
 }
 
 /// The list is these songs now. What was chosen stays if it stands where it stood.
@@ -390,19 +522,31 @@ fn branches(app: &mut App) {
 }
 /// The table and the tree are made from the list again: it, a facet or the order changed.
 fn build(ui: &AppWindow, app: &mut App) {
+    let said = foot(ui, app);
     let c = &mut app.columns;
     c.built = list::build(&c.rows, &c.facet, &c.layout.sort, c.layout.descending, c.layout.grouped);
     c.made += 1;
+    let none = c.built.entries.is_empty();
+    // With nothing listed it stands in the middle, else under the lines.
+    c.room = c.high - if none || said.is_empty() { 0 } else { FOOT };
     c.scroll = list::hold(c.scroll, c.built.tall(), c.room);
     let empty = match () {
-        _ if !c.built.entries.is_empty() => "",
-        _ if c.loading || app.searching && c.place == Place::Search => "Loading\u{2026}",
+        _ if !none => "",
+        _ if c.loading => "Loading\u{2026}",
+        _ if c.rows.is_empty() && !said.words.is_empty() => said.words.as_str(),
         _ if !c.facet.is_empty() => "Nothing here matches the facet. Pick All to see everything.",
         _ if c.place == Place::Downloads => "No downloads yet. Right-click a song and pick Download.",
         _ => "Nothing to list here. Add files, or search from the box at the top.",
     };
     let g = ui.global::<Global>();
     g.set_empty(shared(empty));
+    let (words, button) = if !none || c.rows.is_empty() { (said.words.as_str(), said.button.as_str()) } else { ("", "") };
+    g.set_foot(shared(if none { "" } else { words }));
+    g.set_foot_button(button.into());
+    g.set_foot_does(said.does.into());
+    g.set_foot_busy(said.busy);
+    g.set_foot_fewer(!none && said.fewer);
+    c.foot = said;
     g.set_grouped(app.columns.layout.grouped);
     tree(ui, app);
     paint(ui, app);
@@ -456,6 +600,7 @@ fn track(app: &App, index: usize) -> Option<Track> {
     match c.place {
         Place::Queue => c.queue.as_ref()?.tracks.get(index).cloned(),
         Place::Search => found(app).get(index),
+        Place::Page => app.songs.get(index),
         Place::Downloads => c.saved.get(index).map(|i| i.track.clone()),
         _ => app.store.get(&c.rows.get(index)?.id).ok().flatten(),
     }
@@ -499,11 +644,12 @@ fn paint(ui: &AppWindow, app: &mut App) {
                 if c.slots[slot] != Some(now) {
                     let before = c.slots[slot].replace(now);
                     // The words are the same when only its colours change.
-                    let cells = match before.filter(|b| b.made == now.made && b.place == now.place && b.playing == playing) {
-                        Some(_) => c.models.rows.row_data(slot).map(|r| r.cells).unwrap_or_default(),
-                        None => cells(&c.layout, row, place + 1, playing),
-                    };
-                    c.models.rows.set_row_data(slot, ColumnsRow { shown: true, top, place: place as i32, odd: place % 2 == 1, chosen: now.chosen, cursor: now.cursor, playing, cells });
+                    let was = before.filter(|b| b.made == now.made && b.place == now.place && b.playing == playing).and_then(|_| c.models.rows.row_data(slot));
+                    let line = was.unwrap_or_else(|| {
+                        let by = by(row);
+                        ColumnsRow { cells: cells(&c.layout, row, place + 1, playing), artist: by.artist, artist_id: by.id, known: by.known, artists: by.artists, ..ColumnsRow::default() }
+                    });
+                    c.models.rows.set_row_data(slot, ColumnsRow { shown: true, top, place: place as i32, odd: place % 2 == 1, chosen: now.chosen, cursor: now.cursor, playing, ..line });
                 }
             }
             Entry::Header(n) => {
@@ -513,12 +659,15 @@ fn paint(ui: &AppWindow, app: &mut App) {
                     c.group_slots[slot] = Some((c.made, n));
                     let group = c.built.groups[n as usize];
                     let first = &c.rows[group.first as usize];
-                    let or = |text: &str, none: &str| shared(if text.is_empty() { none } else { text });
+                    let by = names(&first.makers());
                     c.models.groups.set_row_data(slot, ColumnsGroup {
                         shown: true,
                         top,
-                        album: or(&first.album, "(no album)"),
-                        artist: or(&first.artist, "Unknown artist"),
+                        album: shared(if first.album.is_empty() { "(no album)" } else { &first.album }),
+                        artist: by.artist,
+                        artist_id: by.id,
+                        known: by.known,
+                        artists: by.artists,
                         note: shared(&format!("{} {} \u{b7} {}", group.count, if group.count == 1 { "track" } else { "tracks" }, list::length(group.seconds))),
                         ..ColumnsGroup::default()
                     });
@@ -572,13 +721,22 @@ fn dress_records(_: &AppWindow, app: &mut App) {
         }
     }
 }
-/// The words of a line, for the columns that are shown.
+/// Who a line's song is by. A song without an artist leaves its cell empty.
+fn by(row: &Row) -> Names {
+    if row.artist.is_empty() { Names::default() } else { names(&row.makers()) }
+}
+/// The words of a line, for the columns that are shown. The artists are links, which the line
+/// draws by themselves.
 fn cells(layout: &ColumnsLayout, row: &Row, number: usize, playing: bool) -> ModelRc<SharedString> {
     let words: Vec<SharedString> = layout
         .columns
         .iter()
         .filter(|c| c.shown)
-        .map(|c| if playing && c.key == "index" { shared("\u{25b6}") } else { shared(&list::cell(&c.key, row, number)) })
+        .map(|c| match c.key.as_str() {
+            "artist" => SharedString::default(),
+            "index" if playing => shared("\u{25b6}"),
+            key => shared(&list::cell(key, row, number)),
+        })
         .collect();
     ModelRc::new(VecModel::from(words))
 }
@@ -635,6 +793,11 @@ fn heads(app: &App) {
         });
         x += column.width;
     }
+    let artist = out.iter().find(|h| h.key == "artist").map_or((0., 0.), |h| (h.x, h.width));
+    if let Some(ui) = WINDOW.with(|w| w.borrow().as_ref().and_then(|w| w.upgrade())) {
+        ui.global::<Global>().set_artist_x(artist.0);
+        ui.global::<Global>().set_artist_wide(artist.1);
+    }
     renew(&c.models.heads, out);
 }
 /// Set what is another now, and keep the parts drawn for the rest.
@@ -668,6 +831,8 @@ pub(crate) fn tabs(app: &App) {
         return;
     }
     let here = place_of(&app.view);
+    // Until it has come the page has no name.
+    let title = app.home.page(&app.columns.page).map_or("Page", |p| p.title.as_str());
     let tab = |key: String, label: &str, place: Place| ColumnsTab { key: shared(&key), label: shared(label), on: here == place };
     let mut out = vec![
         tab("library".into(), "Library", Place::Library),
@@ -679,6 +844,9 @@ pub(crate) fn tabs(app: &App) {
     ];
     if here == Place::Search {
         out.push(tab("search".into(), "Search", Place::Search));
+    }
+    if here == Place::Page {
+        out.push(tab("page".into(), title, Place::Page));
     }
     out.extend(app.store.playlists().unwrap_or_default().into_iter().map(|(id, name)| tab(id.to_string(), &name, Place::Playlist(id))));
     renew(&app.columns.models.tabs, out);
@@ -704,6 +872,11 @@ pub(crate) fn facts(ui: &AppWindow, app: &mut App) {
     let g = ui.global::<Global>();
     let c = &app.columns;
     let facts = menu::properties(&of, c.plays_of(&of), c.genres.get(of.id.as_str()).map(|g| &**g), app.liked(&of), app.settings.normalize);
+    let by = names(&of);
+    g.set_fact_artist(by.artist);
+    g.set_fact_artist_id(by.id);
+    g.set_fact_known(by.known);
+    g.set_fact_artists(by.artists);
     let art = app.covers.borrow_mut().of(&of, menu::FACTS);
     g.set_fact_has_cover(art.is_some());
     g.set_fact_cover(art.unwrap_or_default());
@@ -713,7 +886,10 @@ pub(crate) fn facts(ui: &AppWindow, app: &mut App) {
 fn coming(ui: &AppWindow, app: &App, queue: &Queue) {
     let songs: Vec<ColumnsNext> = if app.columns.layout.tree.holds("next") {
         let start = queue.current.map_or(0, |i| i + 1);
-        let line = |(i, t): (usize, &Track)| ColumnsNext { index: i as i32, text: shared(&format!("{} - {}", t.artist, t.title)), time: shared(&clock(t.duration)) };
+        let line = |(i, t): (usize, &Track)| {
+            let by = names(t);
+            ColumnsNext { index: i as i32, title: shared(&t.title), time: shared(&clock(t.duration)), artist: by.artist, artist_id: by.id, known: by.known, artists: by.artists }
+        };
         queue.tracks.iter().enumerate().skip(start).take(100).map(line).collect()
     } else {
         Vec::new()
@@ -728,7 +904,8 @@ fn arrange(ui: &AppWindow, app: &mut App) {
     c.laid = c.layout.tree.laid(c.size.0, c.size.1);
     let of = |kind: &str| c.laid.panels.iter().filter(|(_, name, _)| name == kind).map(|(_, _, a)| a.h).fold(0., f32::max);
     let (room, tree_room) = (((of("playlist") - HEAD).max(0.)) as i32, room_of_tree(of("tree")));
-    c.room = room;
+    c.high = room;
+    c.room = room - if c.built.entries.is_empty() || c.foot.is_empty() { 0 } else { FOOT };
     c.tree_room = tree_room;
     let panels: Vec<ColumnsPanel> = c
         .laid
@@ -849,7 +1026,13 @@ pub(crate) fn step(ui: &AppWindow, app: &mut App, st: &State, moves: crate::Move
     }
     match app.columns.place {
         Place::Search => {
-            if found_stamp(app) != app.columns.found || (app.columns.built.entries.is_empty() && app.searching != (g.get_empty() == "Loading\u{2026}")) {
+            if found_stamp(app) != app.columns.found || foot(ui, app) != app.columns.foot {
+                list_anew(ui, app);
+            }
+        }
+        Place::Page => {
+            if page_stamp(ui, app) != app.columns.stamp || foot(ui, app) != app.columns.foot {
+                tabs(app);
                 list_anew(ui, app);
             }
         }
@@ -1083,6 +1266,13 @@ fn play(app: &mut App, index: u32) {
         Place::Queue => {
             let _ = app.engine.send(Command::Select(index as usize));
         }
+        Place::Page => {
+            let all = app.songs.tracks();
+            let tracks: Vec<Track> = c.built.order.iter().filter_map(|i| all.get(*i as usize).cloned()).collect();
+            let at = c.built.place_of(index).unwrap_or(0);
+            let (kind, key) = crate::home::here(app);
+            crate::home::start(app, &kind, &key, tracks, at);
+        }
         Place::Search => {
             let all = found(app).tracks();
             let tracks: Vec<Track> = c.built.order.iter().filter_map(|i| all.get(*i as usize).cloned()).collect();
@@ -1154,6 +1344,8 @@ fn open_tab(ui: &AppWindow, app: &mut App, key: &str) {
         // It has the window for itself, so its tab is never the one that is open.
         "decks" => view(Page::Decks),
         "search" => view(Page::Search),
+        // It is only there while it is open.
+        "page" => return shown(ui, app),
         id => View { page: Page::Collection, collection: Some(("playlist".into(), id.into())) },
     };
     if view == app.view && view.page != Page::Library {
@@ -1604,5 +1796,32 @@ mod tests {
         let count = |c: [u8; 3]| dots.as_slice().iter().filter(|p| p.a == 255 && [p.r, p.g, p.b] == c).count();
         assert!(count(GREEN) > count(YELLOW) && count(YELLOW) > count(RED) && count(RED) > 0);
         assert_eq!(meters(0.5, 0.2, 0.6, 140, 44, 2., [255; 3]).size().width, 140);
+    }
+
+    #[test]
+    fn a_page_of_the_service_is_a_list_and_one_of_the_library_a_facet() {
+        let of = |kind: &str| place_of(&View { page: Page::Collection, collection: Some((kind.into(), "UC1".into())) });
+        assert_eq!((of("remote"), of("mix")), (Place::Page, Place::Library));
+        assert_eq!(narrowed("artist", " Kai "), Some(Facet { artist: Some("Kai".into()), ..Facet::default() }));
+        assert_eq!(narrowed("album", "First").and_then(|f| f.album).as_deref(), Some("First"));
+        assert_eq!((narrowed("remote", "UC1"), narrowed("playlist", "7")), (None, None));
+    }
+
+    #[test]
+    fn a_search_says_where_it_stands() {
+        assert!(of_search(&Looked { busy: true, ..Looked::default() }).is_empty(), "nothing is looked for yet");
+        let words = |s: Looked| {
+            let said = of_search(&Looked { query: "kai", source: "YouTube Music", ..s });
+            (said.words, said.button)
+        };
+        let again = || "Try again".to_owned();
+        assert_eq!(words(Looked { busy: true, ..Looked::default() }), ("Loading\u{2026}".into(), String::new()));
+        assert_eq!(words(Looked { busy: true, failed: true, listed: 3, ..Looked::default() }), ("Searching YouTube Music\u{2026}".into(), String::new()));
+        assert_eq!(words(Looked { failed: true, note: "No connection.", ..Looked::default() }), ("No connection.".into(), again()));
+        assert_eq!(words(Looked { failed: true, note: "No connection.", listed: 3, ..Looked::default() }), ("No connection. These songs are from your library.".into(), again()));
+        assert_eq!(words(Looked::default()), ("Nothing was found. Try other words, or another source.".into(), String::new()));
+        assert_eq!(words(Looked { listed: 3, ..Looked::default() }).0, "YouTube Music found nothing; these songs are from your library.");
+        assert_eq!(words(Looked { offline: true, listed: 3, ..Looked::default() }).0, "Offline: only your library is searched.");
+        assert_eq!(words(Looked { found: 9, listed: 9, ..Looked::default() }), Default::default(), "the songs say enough");
     }
 }

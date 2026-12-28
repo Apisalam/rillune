@@ -54,6 +54,13 @@ fn ask(address: &str, with: &[(&str, &str)]) -> Result<Value> {
         url.scheme() == "https" && url.host_str() == Some("api-v2.soundcloud.com"),
         "SoundCloud named an address that is not its own."
     );
+    // The tests put a service of their own in its place, and it has no page to read.
+    #[cfg(test)]
+    if let Some(base) = super::ytm::stand_in::base() {
+        let mut there = url::Url::parse(&format!("{base}/soundcloud{}", url.path()))?;
+        there.query_pairs_mut().extend_pairs(url.query_pairs()).extend_pairs(with);
+        return Ok(serde_json::from_slice(&send(there)?)?);
+    }
     let mut id = name(None)?;
     let mut again = true;
     loop {
@@ -120,6 +127,30 @@ pub fn search(query: &str, ticket: &Ticket) -> Result<Vec<Track>> {
     let found = ask("https://api-v2.soundcloud.com/search/tracks", &[("q", query), ("limit", "40")])?;
     anyhow::ensure!(!ticket.canceled(), "Canceled");
     Ok(found["collection"].as_array().into_iter().flatten().filter_map(track).collect())
+}
+
+/// The number SoundCloud knows a song by.
+fn number(t: &Track) -> Result<String> {
+    let id = t.id.strip_prefix("soundcloud:").unwrap_or(&t.source_id);
+    if !id.is_empty() && id.bytes().all(|b| b.is_ascii_digit()) {
+        return Ok(id.to_owned());
+    }
+    let song = ask("https://api-v2.soundcloud.com/resolve", &[("url", &t.location)])?;
+    Ok(song["id"].as_u64().context("SoundCloud does not know that song.")?.to_string())
+}
+/// The genre its uploader gave a song.
+pub fn genre(t: &Track) -> Result<String> {
+    let song = ask(&format!("https://api-v2.soundcloud.com/tracks/{}", number(t)?), &[])?;
+    Ok(song["genre"].as_str().unwrap_or_default().trim().to_owned())
+}
+pub fn is_soundcloud(t: &Track) -> bool {
+    t.source == SOURCE || t.id.starts_with("soundcloud:")
+}
+/// What SoundCloud itself plays after a song.
+pub fn related(seed: &Track, ticket: &Ticket) -> Result<Vec<Track>> {
+    let found = ask(&format!("https://api-v2.soundcloud.com/tracks/{}/related", number(seed)?), &[("limit", "50")])?;
+    anyhow::ensure!(!ticket.canceled(), "Canceled");
+    Ok(found["collection"].as_array().into_iter().flatten().filter_map(track).filter(|t| t.id != seed.id).collect())
 }
 
 /// A playlist, an album or one song, by its link.

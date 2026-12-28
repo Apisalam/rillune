@@ -2,6 +2,14 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use std::path::{Path, PathBuf};
 
+/// Somebody a song is credited to, and the service's id of their page. Without an id they
+/// have no page there, and are looked up by name.
+#[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Credit {
+    pub name: String,
+    pub id: String,
+}
 #[derive(Clone, Debug, Default, Serialize, Deserialize, PartialEq)]
 #[serde(default)]
 pub struct Track {
@@ -28,6 +36,10 @@ pub struct Track {
     /// The service's id for the artist and the record, so their pages can open.
     pub artist_id: String,
     pub album_id: String,
+    /// Everybody the song is credited to, in order, when there is more than one of them.
+    /// Read it through `credited`, which also knows a song by one artist.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub credits: Vec<Credit>,
     /// The recording's ISRC, when the service names it; the surest way to find the
     /// same recording on another service.
     pub isrc: String,
@@ -63,6 +75,17 @@ pub fn plain(text: &str) -> String {
         .collect()
 }
 impl Track {
+    /// Everybody the song is credited to, each with the page their name leads to. A song
+    /// that only has one line of names is not cut at its commas: "Tyler, The Creator" is one.
+    pub fn credited(&self) -> Vec<Credit> {
+        if !self.credits.is_empty() {
+            return self.credits.clone();
+        }
+        if self.artist.trim().is_empty() {
+            return Vec::new();
+        }
+        vec![Credit { name: self.artist.clone(), id: self.artist_id.clone() }]
+    }
     pub fn local(path: &Path) -> anyhow::Result<Self> {
         use lofty::{
             file::{AudioFile, TaggedFileExt},

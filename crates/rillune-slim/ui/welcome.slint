@@ -184,6 +184,8 @@ component Person inherits Rectangle {
 }
 
 export component WelcomeLayer inherits Rectangle {
+    // The room a Mac's three lights take.
+    in property <length> lights;
     background: Theme.lowest;
     property <int> step: Welcome.step;
     property <float> here: 1;
@@ -215,7 +217,7 @@ export component WelcomeLayer inherits Rectangle {
         y: 0;
         width: root.width;
         height: 64px;
-        padding-left: 22px;
+        padding-left: 22px + root.lights;
         padding-right: 148px;
         spacing: 12px;
         Rectangle { width: 34px; Mark { size: 34px; } }
@@ -446,7 +448,7 @@ export component NewsLayer inherits Rectangle {
                 padding-top: 18px;
                 spacing: 18px;
                 for n in [
-                    { icon: Icons.mix, name: "Automix", note: "One song runs into the next in time, where the two fit. Turn it on under Sound." },
+                    { icon: Icons.mix, name: "Automix", note: "One song runs into the next in time, where the two fit. Turn it on beside the queue in the bar below, or over a playlist." },
                     { icon: Icons.decks, name: "Two decks", note: "Mix two songs by hand, or have it done for you. In the sidebar." },
                     { icon: Icons.playlists, name: "Playlists that fill themselves", note: "By rules you set. Press + beside Your Library." },
                     { icon: Icons.keyboard, name: "Everything by keyboard", note: "Settings, Shortcuts has every key." },

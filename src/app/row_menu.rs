@@ -170,7 +170,12 @@ impl PlayerApp {
                 };
                 self.navigate(Page::Library, cx);
             }
-            RowAction::Artist => self.navigate(Page::Group { kind: "Artist", name: track.artist.clone() }, cx),
+            // Where the first name under the title leads; the others are links of their own.
+            RowAction::Artist => {
+                if let Some(credit) = track.credited().first() {
+                    self.open_artist(credit, cx);
+                }
+            }
             RowAction::Album => self.navigate(Page::Group { kind: "Album", name: track.album.clone() }, cx),
             RowAction::Download => self.modal = Modal::Download(track.clone()),
             RowAction::Link => {

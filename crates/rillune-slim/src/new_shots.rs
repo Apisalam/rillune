@@ -305,6 +305,23 @@ fn deck_steps(all: &mut Vec<Step>) {
         d.set_query("zzz".into());
         d.invoke_find("zzz".into());
     })));
+    all.push(("unrail", on(|d| {
+        d.set_query("".into());
+        d.invoke_find("".into());
+    })));
+    all.push(("decks-chosen", on(|d| {
+        d.invoke_choose(0, false);
+        d.invoke_choose(2, true);
+    })));
+    all.push(("unrail", on(|d| d.invoke_discard())));
+    all.push(("decks-discarded", on(|d| d.invoke_show_tab(2))));
+    all.push(("decks-here", on(|d| d.invoke_show_tab(1))));
+    all.push(("unrail", on(|d| {
+        d.invoke_show_tab(0);
+        d.invoke_off(1);
+    })));
+    all.push(("decks-taken-off", Box::new(|_| {})));
+    all.push(("unrail", on(|d| d.invoke_back(1))));
     all.push(("decks-may-not", on(|d| {
         d.set_query("light".into());
         d.invoke_find("light".into());
@@ -562,6 +579,20 @@ fn deck_checks() -> Vec<Check> {
         then(t, "off again, and its volume goes too", |ui| { d(ui).invoke_listen() }, |ui| ui.global::<Menu>().get_shown());
         then(t, "by its last entry", |ui| ui.global::<Menu>().invoke_pick("ahead-off".into()), |ui| d(ui).get_ahead().is_empty());
     }
+
+    // Rows are chosen, discarded and put back; a song is taken off a deck and put on again.
+    let (first, count) = (Rc::new(RefCell::new(String::new())), Rc::new(Cell::new(0)));
+    let (f1, f2, f3, f4, c1, c2) = (first.clone(), first.clone(), first.clone(), first, count.clone(), count);
+    then(t, "a row is chosen", move |ui| { f1.replace(songs(ui)[0].title.to_string()); c1.set(songs(ui).len()); d(ui).invoke_choose(0, false) }, |ui| d(ui).get_chosen() == 1 && songs(ui)[0].chosen && !songs(ui)[1].chosen);
+    then(t, "with Shift all up to another", |ui| d(ui).invoke_choose(2, true), |ui| d(ui).get_chosen() == 3 && songs(ui)[2].chosen);
+    then(t, "Esc lets go of them", |ui| key(ui, Key::Escape), |ui| on_page(ui) && d(ui).get_chosen() == 0 && songs(ui).iter().all(|s| !s.chosen));
+    then(t, "one is discarded", |ui| { d(ui).invoke_choose(0, false); d(ui).invoke_discard() }, move |ui| d(ui).get_out() == 1 && d(ui).get_chosen() == 0 && !songs(ui).is_empty() && songs(ui).iter().all(|s| s.title != f2.borrow().as_str()));
+    then(t, "it waits under Discarded", |ui| d(ui).invoke_show_tab(2), move |ui| songs(ui).len() == 1 && songs(ui)[0].title == f3.borrow().as_str() && songs(ui)[0].act == "Put back" && songs(ui)[0].may);
+    then(t, "and is put back", |ui| d(ui).invoke_load(0), |ui| d(ui).get_out() == 0 && songs(ui).is_empty() && d(ui).get_note().starts_with("Songs you discard"));
+    then(t, "what is on this computer has a list", |ui| d(ui).invoke_show_tab(1), |ui| !songs(ui).is_empty() && songs(ui).iter().all(|s| s.may && s.act == "Load"));
+    then(t, "where it was", |ui| d(ui).invoke_show_tab(0), move |ui| songs(ui).len() == c2.get() && songs(ui)[0].title == f4.borrow().as_str());
+    then(t, "the right one is taken off", |ui| d(ui).invoke_off(1), |ui| !side(ui, 1).on && side(ui, 1).back == "Lantern Street" && side(ui, 0).on);
+    then(t, "and put on again", |ui| d(ui).invoke_back(1), |ui| side(ui, 1).on && !side(ui, 1).loading && side(ui, 1).title == "Lantern Street");
 
     // A playing deck is not loaded over: the other one takes it.
     then(t, "another song, while its tempo has the keyboard", |ui| { tab_to(ui, "Tempo, right deck"); d(ui).invoke_load(0) }, |ui| side(ui, 0).title == "Harbour Glass" && !side(ui, 1).title.is_empty() && side(ui, 1).title != "Lantern Street");

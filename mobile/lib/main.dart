@@ -7,6 +7,7 @@ import 'package:material_ui/material_ui.dart';
 import 'package:path_provider/path_provider.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
 import 'car.dart';
 import 'find.dart';
 import 'home.dart';
@@ -377,7 +378,7 @@ class _Side extends StatelessWidget {
               ),
               const SizedBox(height: 14),
               Row(children: [
-                Expanded(child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2), Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)])),
+                Expanded(child: SongNames(s, title: t.h2, by: t.t2)),
                 Heart(s, size: 24),
               ]),
               const SizedBox(height: 6),

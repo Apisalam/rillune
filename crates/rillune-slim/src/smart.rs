@@ -218,7 +218,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
     let have = app.smart.open.as_ref().filter(|(id, _)| id == key).map(|(_, f)| f.clone());
     lists.set_header_kind(shared("Playlist that fills itself"));
     lists.set_header_title(shared(&app.smart.name(key).unwrap_or_else(|| "Playlist".into())));
-    lists.set_header_artist(SharedString::default());
+    crate::artists::head(ui, Default::default());
     lists.set_header_quality(SharedString::default());
     lists.set_header_note(shared(&known.as_ref().map_or_else(
         || "This one was made with a newer Rillune. It is kept as it is.".to_owned(),

@@ -97,17 +97,19 @@ fn panel(ui: &AppWindow, kind: &str) -> (f32, f32, f32, f32) {
     let all = ui.global::<Global>().get_panels();
     all.iter().find(|p| p.kind == kind).map_or((0., 0., 0., 0.), |p| (p.x, p.y + 72., p.w, p.h))
 }
-/// The middle of the line a song stands in, by its place in the list.
+/// The title in the line a song stands in, by its place in the list: the artist beside it is
+/// a link, which does something else.
 fn line(ui: &AppWindow, place: usize) -> (f32, f32) {
-    let mut y = 0.;
+    let (mut y, mut left) = (0., 0.);
     with(|_, app| {
+        left = app.columns.layout.columns.iter().filter(|c| c.shown).take_while(|c| c.key != "title").map(|c| c.width).sum();
         let built = &app.columns.built;
         if let Some(e) = built.order.get(place).and_then(|i| built.entry_of(*i)) {
             y = built.top(e) as f32;
         }
     });
-    let (x, top, w, _) = panel(ui, "playlist");
-    (x + w * 0.4, top + 26. + y + 12. - ui.global::<Global>().get_scroll() as f32)
+    let (x, top, ..) = panel(ui, "playlist");
+    (x + left + 60., top + 26. + y + 12. - ui.global::<Global>().get_scroll() as f32)
 }
 fn save(ui: &AppWindow, path: &Path) {
     match ui.window().take_snapshot() {
@@ -329,6 +331,12 @@ fn check(ui: &AppWindow) -> slint::Timer {
         with(|_, app| w = app.columns.layout.columns.iter().find(|c| c.key == key).map_or(0., |c| c.width));
         w
     }
+    /// The first letters of the artist in a song's line.
+    fn named(ui: &AppWindow, place: usize) -> (f32, f32) {
+        let mut left = 0.;
+        with(|_, app| left = app.columns.layout.columns.iter().filter(|c| c.shown).take_while(|c| c.key != "artist").map(|c| c.width).sum());
+        (panel(ui, "playlist").0 + left + 14., line(ui, place).1)
+    }
     fn order() -> Vec<String> {
         let mut out = Vec::new();
         with(|_, app| out = app.columns.layout.columns.iter().map(|c| c.key.clone()).collect());
@@ -389,6 +397,9 @@ fn check(ui: &AppWindow) -> slint::Timer {
         ("a click in the tree narrows the list", { let k = k(); act(move |ui| { k.borrow_mut().3 = listed(); let (x, y, ..) = panel(ui, "tree"); click(ui, x + 80., y + 72. + 22. + 11.); }) }, { let k = k(); Box::new(move |_| if listed() < k.borrow().3 && listed() > 0 { Ok(()) } else { Err(format!("{} of {}", listed(), k.borrow().3)) }) }),
         ("its arrow opens it", act(|ui| { let (x, y, ..) = panel(ui, "tree"); click(ui, x + 6. + 6. + 7., y + 72. + 22. + 11.); }), Box::new(|ui| same(ui.global::<Global>().get_facets().row_data(1).map(|f| f.twist), Some(2)))),
         ("All shows everything", act(|ui| { let (x, y, ..) = panel(ui, "tree"); click(ui, x + 80., y + 72. + 11.); }), { let k = k(); Box::new(move |_| same(listed(), k.borrow().3)) }),
+        ("a press on an artist's name narrows the list to them, and neither plays nor chooses", { let k = k(); act(move |ui| { k.borrow_mut().2 = playing().0.map_or(String::new(), |i| i.to_string()); let (x, y) = named(ui, 0); click(ui, x, y); }) }, { let k = k(); Box::new(move |ui| { same(playing().0.map_or(String::new(), |i| i.to_string()), k.borrow().2.clone())?; same(chosen().0.len(), 0)?; same(ui.global::<Nav>().get_page(), Page::Library)?; if listed() < k.borrow().3 && listed() > 0 { Ok(()) } else { Err(format!("{} of {}", listed(), k.borrow().3)) } }) }),
+        ("the menu of a song opens over the name too", act(|ui| { let (x, y) = named(ui, 1); press(ui, x, y, Button::Right); release(ui, x, y, Button::Right); }), Box::new(|ui| { same(ui.global::<Global>().get_menu_shown(), true)?; key(ui, Key::Escape); same(ui.global::<Global>().get_menu_shown(), false) })),
+        ("and All shows everything again", act(|ui| { let (x, y, ..) = panel(ui, "tree"); click(ui, x + 80., y + 72. + 11.); }), { let k = k(); Box::new(move |_| same(listed(), k.borrow().3)) }),
         ("typing in the filter narrows the tree and nothing else", act(|ui| { let (x, y, ..) = panel(ui, "tree"); click(ui, x + 60., y + 50.); for c in ["z", "z", "z"] { key(ui, c); } }), { let k = k(); Box::new(move |ui| { same(ui.global::<Global>().get_filter().to_string(), "zzz".into())?; same(ui.global::<Global>().get_facets_tall(), 22)?; same(listed(), k.borrow().3) }) }),
         ("Esc gives the keys back to the table", act(|ui| { ui.global::<Global>().set_filter(Default::default()); ui.global::<Global>().invoke_filtered(Default::default()); key(ui, Key::Escape); }), Box::new(|ui| { key(ui, Key::DownArrow); same(chosen().1, Some(0)) })),
         ("the bar between two panels is pulled", { let k = k(); act(move |ui| { k.borrow_mut().0 = panel(ui, "tree").2; let (x, y, w, h) = panel(ui, "tree"); drag(ui, (x + w + 2., y + h / 2.), (x + w + 62., y + h / 2.)); }) }, { let k = k(); Box::new(move |ui| { let by = panel(ui, "tree").2 - k.borrow().0; if (by - 60.).abs() <= 4. { Ok(()) } else { Err(format!("by {by}")) } }) }),
@@ -433,6 +444,15 @@ fn check(ui: &AppWindow) -> slint::Timer {
         })),
         ("the downloads have a tab", act(|ui| ui.global::<Global>().invoke_tab("downloads".into())), Box::new(|ui| { let tabs: Vec<String> = ui.global::<Global>().get_tabs().iter().filter(|t| t.on).map(|t| t.label.to_string()).collect(); same(tabs, vec!["Downloads".into()])?; if listed() > 0 || !ui.global::<Global>().get_empty().is_empty() { Ok(()) } else { Err("it says nothing".into()) } })),
         ("the queue lists what plays", act(|ui| ui.global::<Global>().invoke_tab("queue".into())), Box::new(|_| same(listed(), playing().1))),
+        ("Automix is turned on in the headings' menu, and off by the word in the toolbar", act(|ui| ui.global::<Global>().invoke_pick("automix".into())), Box::new(|ui| {
+            let on = || { let mut on = false; with(|_, app| on = app.settings.automix); on };
+            let ticked = ui.global::<Global>().get_menu().iter().any(|e| e.label == "Automix" && e.checked);
+            ui.global::<Global>().set_menu_shown(false);
+            same((on(), ui.global::<crate::Mixing>().get_on(), ticked), (true, true, true))?;
+            // It stands after the first six buttons, and on a Mac after its three lights.
+            click(ui, if ui.global::<Nav>().get_apple() { 291. } else { 217. }, 20.);
+            same((on(), ui.global::<crate::Mixing>().get_on()), (false, false))
+        })),
         ("the mini player comes from here and goes back", act(|ui| key(ui, "p")), Box::new(|ui| {
             same(ui.global::<Nav>().get_mini(), true)?;
             key(ui, Key::Escape);

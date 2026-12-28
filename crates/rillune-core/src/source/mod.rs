@@ -61,6 +61,32 @@ pub struct Card {
     pub track: Option<Track>,
 }
 
+/// Where the rest of a list is: a page of its own (`id`, with the `params` it is asked for
+/// with), or the `token` of the part that follows. Empty when all of it is there.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct More {
+    pub id: String,
+    pub params: String,
+    pub token: String,
+}
+impl More {
+    pub fn is_empty(&self) -> bool {
+        self.id.is_empty() && self.token.is_empty()
+    }
+}
+
+/// The next part of a list, as `ytm::rest` brings it, and where the part after it is.
+/// The first part from a page of its own holds what was shown already too: whoever adds it
+/// leaves out what is there (by `Track::id` and `Card::id`).
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct Rest {
+    pub tracks: Vec<Track>,
+    pub cards: Vec<Card>,
+    pub more: More,
+}
+
 /// A titled row of cards, the way Home and an artist page are laid out.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -69,6 +95,8 @@ pub struct Shelf {
     pub cards: Vec<Card>,
     /// A browse id that lists the whole shelf, when the service offers one.
     pub more: String,
+    /// The rest of the shelf, for `ytm::rest`.
+    pub rest: More,
 }
 
 /// An artist, a record or a playlist, opened.
@@ -85,6 +113,8 @@ pub struct Page {
     pub description: String,
     pub thumbnail: String,
     pub tracks: Vec<Track>,
+    /// The rest of the songs, for `ytm::rest`: an artist's page begins with five.
+    pub rest: More,
     pub shelves: Vec<Shelf>,
     /// How many of its songs were left out, because the service does not play them here.
     pub gone: usize,

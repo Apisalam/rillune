@@ -5,7 +5,7 @@ import { ListView } from "std-widgets.slint";
 import { Theme, Reached, Reach, Turn, RowKeys, Lit, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Decks, DeckSide, DeckMark, DeckSong, Nav, Tip, Menu, Layers } from "state.slint";
-import { Button, IconButton, Cover, SearchField, Scrim, Sheet } from "widgets.slint";
+import { Button, IconButton, Chip, Cover, SearchField, Scrim, Sheet } from "widgets.slint";
 
 // What is under what slides hears the one key that does not: 0 puts it back to its middle.
 component Middle inherits FocusScope {
@@ -220,7 +220,7 @@ component Disc inherits Rectangle {
     init => { Decks.sized("disc", root.wide / 1px); }
     changed wide => { Decks.sized("disc", root.wide / 1px); }
     Image { width: 100%; height: 100%; source: root.deck.ring; colorize: Theme.foreground.with-alpha(0.16); }
-    Image { width: 100%; height: 100%; source: Decks.lit[root.at]; colorize: root.deck.playing ? Theme.accent : Theme.muted; }
+    Image { width: 100%; height: 100%; source: Decks.lit[root.at]; colorize: root.deck.playing || root.deck.fetching != "" ? Theme.accent : Theme.muted; }
     Cover {
         width: Decks.cover * 1px;
         height: self.width;
@@ -311,7 +311,7 @@ component DeckPane inherits Rectangle {
             preferred-width: 0px;
             alignment: start;
             Text { height: 28px; text: root.deck.on ? root.deck.title : "Nothing on this deck"; font-size: 20px; font-weight: 600; color: root.deck.on ? Theme.foreground : Theme.muted; overflow: elide; vertical-alignment: center; }
-            Text { text: root.deck.on ? root.deck.artist : "Load a song from the list below."; font-size: 14px; color: Theme.muted; overflow: elide; }
+            Text { text: root.deck.fetching != "" ? root.deck.fetching : root.deck.on ? root.deck.artist : root.deck.back != "" ? root.deck.back + " was here last." : "Load a song from the list below."; font-size: 14px; color: Theme.muted; overflow: elide; }
         }
         if root.deck.bpm != "": Tempo { at: root.at; deck: root.deck; name: root.name; }
         if root.deck.key != "": Rectangle {
@@ -324,6 +324,11 @@ component DeckPane inherits Rectangle {
                 key := Text { text: root.deck.key; font-size: 15px; font-weight: 600; color: Theme.lit-raised; accessible-label: "Key " + root.deck.key; }
             }
         }
+        if root.deck.on: Rectangle {
+            width: 36px;
+            IconButton { y: 8px; size: 36px; glyph: 18px; seat: true; icon: Icons.close; tint: Theme.muted; label: root.deck.loading ? "Stop loading, " + root.name : "Take this song off, " + root.name; clicked => { Decks.off(root.at); } }
+        }
+        if !root.deck.on && root.deck.back != "": Button { y: 6px; height: 40px; primary: true; font-size: 14px; text: "Put it back"; accessible-description: root.deck.back; clicked => { Decks.back(root.at); } }
     }
     Disc {
         x: (root.width - self.width) / 2;
@@ -373,6 +378,7 @@ component DeckPane inherits Rectangle {
 component Dial inherits Rectangle {
     in property <int> at;
     in property <string> name;
+    in property <bool> going;
     height: self.width;
     accessible-role: slider;
     accessible-label: root.name;
@@ -401,7 +407,7 @@ component Dial inherits Rectangle {
     }
     Middle {
         back => { Decks.knob-back(root.at); }
-        Turn { radius: self.width / 2; name: root.name; by(n) => { Decks.turn(root.at, n); } end(last) => { Decks.set-knob(root.at, last ? 1 : root.at == 6 ? 0 : -1); } }
+        Turn { radius: self.width / 2; name: root.name; going: root.going; by(n) => { Decks.turn(root.at, n); } end(last) => { Decks.set-knob(root.at, last ? 1 : root.at == 6 ? 0 : -1); } }
     }
 }
 
@@ -494,12 +500,15 @@ component FitRow inherits Rectangle {
     in property <int> index;
     callback load();
     callback more();
+    callback choose(bool);
     height: 54px;
     border-radius: 8px * Theme.corner;
-    background: ta.has-hover ? Theme.hover : transparent;
+    background: root.song.chosen ? Theme.accent.with-alpha(0.18) : ta.has-hover ? Theme.hover : transparent;
     accessible-role: list-item;
     accessible-label: root.song.title + ", " + root.song.artist + (root.song.why == "" ? "" : ", " + root.song.why);
     accessible-action-default => { root.load(); }
+    accessible-item-selectable: true;
+    accessible-item-selected: root.song.chosen;
     ta := TouchArea {
         double-clicked => { root.load(); }
         pointer-event(e) => {
@@ -511,9 +520,28 @@ component FitRow inherits Rectangle {
         }
     }
     HorizontalLayout {
-        padding-left: 24px;
+        padding-left: 14px;
         padding-right: 24px;
         spacing: 14px;
+        Rectangle {
+            width: 28px;
+            Rectangle {
+                width: 20px;
+                height: 20px;
+                border-radius: 10px;
+                border-width: root.song.chosen ? 0px : 1.5px;
+                border-color: pick.has-hover ? Theme.foreground : Theme.outline;
+                background: root.song.chosen ? Theme.accent : transparent;
+                if root.song.chosen: Image { width: 14px; height: 14px; source: Icons.check; colorize: Theme.on-accent; }
+            }
+            // As easy to hit as the row is high.
+            pick := TouchArea {
+                property <bool> stretch;
+                mouse-cursor: pointer;
+                pointer-event(e) => { if (e.kind == PointerEventKind.down) { self.stretch = e.modifiers.shift; } }
+                clicked => { root.choose(self.stretch); }
+            }
+        }
         Rectangle { width: 44px; Cover { width: 44px; height: 44px; border-radius: 6px * Theme.corner; source: root.song.cover; has-cover: root.song.has-cover; } }
         VerticalLayout {
             width: clamp(root.width * 0.2, 170px, 330px);
@@ -526,17 +554,19 @@ component FitRow inherits Rectangle {
         if root.song.may: Text { width: 72px; text: root.song.bpm; font-size: 14px; color: Theme.muted; vertical-alignment: center; horizontal-alignment: right; }
         if root.song.may: Text { width: 44px; text: root.song.key; font-size: 13px; font-weight: 600; color: Theme.lit; vertical-alignment: center; horizontal-alignment: right; }
         if root.song.may: Rectangle {
-            width: 72px;
+            width: 120px;
             // One stop for the keyboard is enough for a row: the list has it.
             Rectangle {
+                x: parent.width - self.width;
+                width: max(72px, act.preferred-width + 32px);
                 height: 38px;
                 border-radius: 19px;
                 background: press.pressed ? Theme.highest : press.has-hover ? Theme.highest.mix(Theme.raised, 50%) : Theme.raised;
-                Text { text: "Load"; font-size: 14px; font-weight: 600; color: Theme.foreground; }
+                act := Text { text: root.song.act; font-size: 14px; font-weight: 600; color: Theme.foreground; }
                 press := TouchArea {
                     mouse-cursor: pointer;
                     clicked => { root.load(); }
-                    property <string> tip: Decks.into;
+                    property <string> tip: Decks.tab == 2 && Decks.query == "" ? "Back into the lists" : Decks.into;
                     changed has-hover => { if (self.has-hover) { Tip.over(parent.absolute-position.x + parent.width / 2, parent.absolute-position.y, parent.height, self.tip); } else { Tip.gone(self.tip); } }
                 }
             }
@@ -554,7 +584,32 @@ component Next inherits Rectangle {
     property <bool> failed: Decks.trouble != "";
     changed failed => { if (!root.failed && Reached.name == "Try again") { Reached.name = ""; Layers.lost += 1; } }
     changed listed => { if (!root.listed && root.held) { root.held = false; Layers.lost += 1; } }
-    Text { x: 24px; y: 0; width: parent.width - find.width - 60px; height: 48px; text: Decks.trouble != "" ? "The decks did not open" : Decks.heading; font-size: 16px; font-weight: 600; color: Theme.foreground; vertical-alignment: center; overflow: elide; }
+    property <bool> tabbed: Decks.trouble == "" && Decks.query == "" && Decks.chosen == 0;
+    property <bool> choosing: Decks.trouble == "" && Decks.chosen > 0;
+    if root.tabbed: HorizontalLayout {
+        x: 16px;
+        y: 8px;
+        width: parent.width - find.width - 44px;
+        height: 32px;
+        spacing: 6px;
+        for name[i] in ["What fits next", "On this computer", Decks.out > 0 ? "Discarded " + Decks.out : "Discarded"]: Chip { horizontal-stretch: 0; text: name; selected: Decks.tab == i; clicked => { Decks.show-tab(i); } }
+        if Decks.gathering != "": Text { min-width: 0px; text: "   " + Decks.gathering; font-size: 13px; color: Theme.muted; vertical-alignment: center; overflow: elide; }
+        if Decks.gathering != "": Button { height: 32px; ghost: true; text: "Stop"; clicked => { Decks.stop-gathering(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if root.choosing: HorizontalLayout {
+        x: 24px;
+        y: 6px;
+        width: parent.width - find.width - 60px;
+        height: 36px;
+        spacing: 8px;
+        Text { min-width: 0px; text: Decks.chosen + " selected  "; font-size: 16px; font-weight: 600; color: Theme.foreground; vertical-alignment: center; overflow: elide; }
+        if Decks.can-get: Button { height: 36px; primary: true; font-size: 14px; text: root.width < 1000px ? "Load" : "Load onto this computer"; accessible-label: "Load the chosen songs onto this computer"; clicked => { Decks.get-chosen(); } }
+        Button { height: 36px; font-size: 14px; text: Decks.tab == 2 && Decks.query == "" ? "Put back" : "Discard"; clicked => { Decks.discard(); } }
+        Button { height: 36px; ghost: true; font-size: 14px; text: "Clear"; clicked => { Decks.choose-none(); } }
+        Rectangle { horizontal-stretch: 1; }
+    }
+    if !root.tabbed && !root.choosing: Text { x: 24px; y: 0; width: parent.width - find.width - 60px; height: 48px; text: Decks.trouble != "" ? "The decks did not open" : Decks.heading; font-size: 16px; font-weight: 600; color: Theme.foreground; vertical-alignment: center; overflow: elide; }
     find := SearchField {
         x: parent.width - self.width - 12px;
         y: 5px;
@@ -596,6 +651,8 @@ component Next inherits Rectangle {
         width: parent.width;
         height: parent.height - 48px - 8px;
         count: Decks.songs.length;
+        chooses: true;
+        choose(i, toggle, stretch) => { if (toggle || stretch) { Decks.choose(i, stretch); } }
         property <bool> holds: self.has-focus;
         changed holds => { root.held = self.holds; }
         play(i) => { Decks.load(i); }
@@ -614,10 +671,27 @@ component Next inherits Rectangle {
                 index: i;
                 load => { Decks.load(i); }
                 more => { Decks.more(i); }
+                choose(stretch) => { Decks.choose(i, stretch); }
                 if keys.lit == i: Lit { border-radius: parent.border-radius; }
             }
         }
     }
+}
+
+// Both songs as they run past one line in the middle: where the bars of both stand one above the
+// other, the beats meet.
+component Strip inherits Rectangle {
+    property <length> wide: self.width;
+    background: Theme.low;
+    border-radius: 16px * Theme.corner;
+    clip: true;
+    accessible-role: none;
+    init => { Decks.sized("strip", root.wide / 1px); }
+    changed wide => { Decks.sized("strip", root.wide / 1px); }
+    for wave[i] in Decks.waves: Image { x: 0; y: i == 0 ? 6px : parent.height / 2 + 1px; width: parent.width; height: parent.height / 2 - 7px; source: wave; image-fit: fill; }
+    property <bool> bare: !Decks.sides[0].on && !Decks.sides[1].on;
+    if root.bare: Text { text: "Both songs run past here, beat under beat."; font-size: 14px; color: Theme.muted; }
+    if !root.bare: Rectangle { width: 2px; height: parent.height - 12px; border-radius: 1px; background: Theme.foreground; }
 }
 
 export component DecksPage inherits Rectangle {
@@ -625,7 +699,10 @@ export component DecksPage inherits Rectangle {
     in property <length> lights;
     in property <length> buttons;
     property <length> below: root.height < 900px ? 132px + (root.height - 600px) * 0.5067 : (root.height - 88px) * 0.35;
-    property <length> decks: root.height - 88px - root.below;
+    // Both songs from beat to beat, where the window is high enough for it.
+    property <length> strip: root.height < 760px ? 0px : root.height < 900px ? 64px : 92px;
+    property <length> top: root.strip > 0px ? 72px + root.strip : 64px;
+    property <length> decks: root.height - 24px - root.top - root.below;
     property <length> middle: root.width < 1200px ? 204px : 252px;
     property <length> wide: floor((root.width - 48px - root.middle) / 2px) * 1px;
     background: Theme.lowest;
@@ -658,12 +735,13 @@ export component DecksPage inherits Rectangle {
         Text { min-width: 0px; text: Decks.ahead; font-size: 13px; color: Theme.muted; vertical-alignment: center; overflow: elide; }
         Rectangle { width: 6px; }
         Text { horizontal-stretch: 0; text: "Ahead"; font-size: 13px; color: Theme.muted; vertical-alignment: center; }
-        Dial { y: 12px; width: 40px; at: 6; name: "Volume of Listen ahead"; }
+        Dial { y: 12px; width: 40px; at: 6; name: "Volume of Listen ahead"; going: Decks.ahead == ""; }
     }
-    DeckPane { x: 16px; y: 64px; width: root.wide; height: root.decks; at: 0; }
-    Between { x: 24px + root.wide; y: 64px; width: root.width - 48px - 2 * root.wide; height: root.decks; }
-    DeckPane { x: root.width - 16px - self.width; y: 64px; width: root.wide; height: root.decks; at: 1; }
-    Next { x: 16px; y: 72px + root.decks; width: root.width - 32px; height: root.below; }
+    if root.strip > 0px: Strip { x: 16px; y: 64px; width: root.width - 32px; height: root.strip; }
+    DeckPane { x: 16px; y: root.top; width: root.wide; height: root.decks; at: 0; }
+    Between { x: 24px + root.wide; y: root.top; width: root.width - 48px - 2 * root.wide; height: root.decks; }
+    DeckPane { x: root.width - 16px - self.width; y: root.top; width: root.wide; height: root.decks; at: 1; }
+    Next { x: 16px; y: root.top + 8px + root.decks; width: root.width - 32px; height: root.below; }
 }
 
 // Going away would stop the music everybody hears: that is asked first.

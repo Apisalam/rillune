@@ -3,6 +3,7 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
 import 'find.dart';
 import 'parts.dart';
 import 'tone.dart';
@@ -311,21 +312,23 @@ class _DownloadsState extends State<DownloadsScreen> {
         'waiting' => all?['held'] == true ? 'Waits for Wi-Fi' : 'Waiting',
         'paused' => 'Paused',
         'failed' => '${i['error']}',
-        _ => [s.artist, '${i['format']}', '${i['size']}'].where((x) => x.isNotEmpty).join(', '),
+        _ => ['${i['format']}', '${i['size']}'].where((x) => x.isNotEmpty).join(', '),
       };
+      final spot = Spot(), goes = stage == 'done' && s.credits.isNotEmpty;
       return Press(
         key: ValueKey(id),
         small: .985,
         onTap: () => stage == 'done' ? playFile(i) : menu(i),
         onHold: () => menu(i),
-        child: Padding(
+        also: goes ? goTo(s) : const {},
+        child: Reach(spot: spot, child: Padding(
           padding: const EdgeInsets.fromLTRB(16, 8, 4, 8),
           child: Row(spacing: 13, children: [
             stage == 'done' || stage == 'failed' ? Opacity(opacity: stage == 'failed' ? .5 : 1, child: Cover(s.art, size: 52)) : Ring(d, size: 54, width: 3.5, child: Cover(s.art, size: 42, round: true)),
             Expanded(
               child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 1, children: [
                 Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1),
-                Text(note, maxLines: stage == 'failed' ? 2 : 1, overflow: TextOverflow.ellipsis, style: t.t2.merge(t.digits).copyWith(color: stage == 'failed' ? t.danger : t.muted)),
+                if (goes) ByLine(s, spot: spot, facts: note) else Text(note, maxLines: stage == 'failed' ? 2 : 1, overflow: TextOverflow.ellipsis, style: t.t2.merge(t.digits).copyWith(color: stage == 'failed' ? t.danger : t.muted)),
               ]),
             ),
             switch (stage) {
@@ -335,7 +338,7 @@ class _DownloadsState extends State<DownloadsScreen> {
               _ => Tap('more', 'More', () => menu(i), size: 20, color: t.muted),
             },
           ]),
-        ),
+        )),
       );
     }
 

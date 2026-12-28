@@ -6,6 +6,8 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
+import 'growing.dart';
 import 'parts.dart';
 import 'saving.dart';
 import 'songs.dart';
@@ -20,6 +22,9 @@ class Place extends StatefulWidget {
 
   /// The service's own page of it, or what the library has when there is none.
   factory Place.artist(String name) => Place._('find artist', name, id: name, round: true);
+
+  /// Somebody a song is by: their page at the service, unless there is no way to it.
+  factory Place.by(Credit a) => a.id.isEmpty || App.it.settings['offline'] == true ? Place.artist(a.name) : Place.remote(a.id, a.name, round: true);
   factory Place.album(String name, String artist) => Place._('find album', name, id: '$artist $name', note: artist);
   factory Place.liked() => const Place._('liked', 'Liked Songs');
   factory Place.history() => const Place._('history', 'What you played');
@@ -59,10 +64,17 @@ class _PlaceState extends State<Place> {
   /// A few words about the artist and their work, once they come; null until asked.
   Map? about;
   bool aboutMore = false;
+
+  /// An artist's songs at the service: five of them at first, and the rest as it is asked for.
+  /// What is read of it is in [tracks].
+  Growing<Track>? popular;
+  final popularHead = GlobalKey();
+  static const _few = 5, _more = 50;
   final words = TextEditingController();
 
   bool get mine => widget.kind == 'playlist';
   bool get mix => widget.kind == 'mix';
+  bool get remote => widget.kind == 'remote';
   int get list => int.parse(widget.id);
 
   @override
@@ -90,7 +102,8 @@ class _PlaceState extends State<Place> {
   /// Which reading is the last: one that answers after a later one is let go.
   int reading = 0;
 
-  Future<void> load() async {
+  /// [again] is said when the listener asks once more after it failed.
+  Future<void> load({bool again = false}) async {
     version = App.it.libraryVersion;
     final turn = ++reading;
     if (error.isNotEmpty) setState(() => error = '');
@@ -102,7 +115,7 @@ class _PlaceState extends State<Place> {
         'history' => App.it.ask('history'),
         'playlist' => App.it.ask('playlist_page', {'id': list}),
         'remote' => App.it.ask('page', {'id': widget.id}),
-        'find artist' || 'find album' => find(),
+        'find artist' || 'find album' => find(again),
         _ => App.it.ask('songs_of', {'kind': widget.kind, 'key': widget.id}),
       };
       if (!mounted || turn != reading) return;
@@ -118,6 +131,12 @@ class _PlaceState extends State<Place> {
           art = '${got['thumbnail'] ?? ''}';
           shelves = mapsOf(got['shelves']);
           isArtist = got['kind'] == 'Artist';
+          popular = null;
+          if (isArtist) {
+            shelves = inOrder(shelves);
+            popular = Growing(tracks!, got['rest'] as Map?, of: (part) => tracksOf(part['tracks']), shown: _few);
+            tracks = popular!.all;
+          }
           if (got['following'] is bool) following = got['following'] as bool;
           isAlbum = got['kind'] == 'Album' || got['kind'] == 'Single';
         }
@@ -170,16 +189,36 @@ class _PlaceState extends State<Place> {
     if (mounted && got is Map && got['shown'] == true) setState(() => about = got);
   }
 
-  Future<dynamic> find() async {
+  /// Fifty more of the artist's songs.
+  void morePopular() {
+    final of = popular!;
+    // A page that was read anew meanwhile has a list of its own.
+    of.grow(_more, restOf, () => mounted && identical(of, popular) ? setState(() {}) : null);
+  }
+
+  /// The first five again, and back to where they stand.
+  void lessPopular() {
+    setState(() => popular!.less(_few));
+    WidgetsBinding.instance.addPostFrameCallback((_) {
+      final head = popularHead.currentContext;
+      if (head != null && head.mounted) Scrollable.ensureVisible(head, alignment: .12, duration: head.tone.moves ? const Duration(milliseconds: 360) : Duration.zero, curve: Tone.ease);
+    });
+  }
+
+  Future<dynamic> find(bool again) async {
     final kind = widget.kind == 'find artist' ? 'Artists' : 'Albums', name = widget.name.toLowerCase();
     Future<dynamic> own() => App.it.ask('songs_of', {'kind': kind == 'Artists' ? 'artist' : 'album', 'key': widget.name});
     if (App.it.settings['offline'] == true) return own();
     try {
-      final got = await App.it.ask('search', {'query': widget.id, 'source': 'YouTube Music', 'chip': kind});
+      final got = await App.it.ask('search', {'query': widget.id, 'source': 'YouTube Music', 'chip': kind, if (again) 'again': true});
       final cards = mapsOf(got['cards']);
+      if (cards.isEmpty) return await own();
       return await App.it.ask('page', {'id': cards.firstWhere((c) => '${c['title']}'.toLowerCase() == name, orElse: () => cards.first)['id']});
     } catch (_) {
-      return own();
+      // What the library has is an answer. Where it has nothing, why the service gave none is.
+      final here = await own();
+      if (here is! List || here.isEmpty) rethrow;
+      return here;
     }
   }
 
@@ -238,11 +277,8 @@ class _PlaceState extends State<Place> {
   /// A page of the listener's TIDAL: played, never kept.
   bool get tidal => widget.id.startsWith('tidal:');
 
-  /// Who made the record: their page on TIDAL for a record of TIDAL's, otherwise found by name.
-  Place get artistPlace {
-    final name = artist.split(', ').first, first = tracks?.firstOrNull;
-    return tidal && first != null && first.artistPage.isNotEmpty ? Place.remote(first.artistPage, name, round: true) : Place.artist(name);
-  }
+  /// Whoever made the record: its songs know them.
+  List<Credit> get makers => tracks?.firstOrNull?.credits ?? const [];
 
   /// The page on TIDAL itself, for a record, a playlist or an artist of TIDAL's.
   String get onTidal {
@@ -264,7 +300,7 @@ class _PlaceState extends State<Place> {
           if (!mine && !mix && !tidal && from != null) ...[
             Act('pin', pinned ? 'Unpin from Your Library' : 'Pin to Your Library', pin),
           ],
-          if (isAlbum && artist.isNotEmpty) Act('artist', 'Go to ${artist.split(', ').first}', () => App.it.open(artistPlace)),
+          if (isAlbum) for (final a in makers) Act('artist', 'Go to ${a.name}', () => App.it.open(Place.by(a))),
           if (isArtist && songs.isNotEmpty) Act('radio', 'Start radio', () => startRadio(songs.first)),
           if (onTidal.isNotEmpty) Act('tidal', 'Open in TIDAL', () => App.it.browse(onTidal)),
           if (mine) ...[
@@ -616,7 +652,7 @@ class _PlaceState extends State<Place> {
         if (isAlbum && artist.isNotEmpty)
           // The artist's line alone is too low for a finger: what is under it leads there too.
           Press(
-            onTap: () => Navigator.of(context).push(page(artistPlace)),
+            onTap: () => openArtist(context, tracks!.first),
             child: Container(
               constraints: const BoxConstraints(minHeight: finger, minWidth: 120),
               padding: const EdgeInsets.fromLTRB(16, 4, 16, 2),
@@ -664,6 +700,8 @@ class _PlaceState extends State<Place> {
     final find = words.text.trim().toLowerCase();
     final shown = list == null
         ? const <int>[]
+        : popular != null && !finding
+        ? [for (var i = 0; i < popular!.seen; i++) i]
         : [for (final (i, s) in list.indexed) if (!finding || find.isEmpty || '${s.title} ${s.artist} ${s.album}'.toLowerCase().contains(find)) i];
     final full = (isArtist && !widget.kind.startsWith('artist') || isArtist) || mix;
     final moving = mine && !finding && list != null && list.length > 1;
@@ -675,7 +713,9 @@ class _PlaceState extends State<Place> {
         number: isAlbum ? i + 1 : null,
         covers: !isAlbum,
         ticked: chosen?.contains(i),
-        onTap: () => chosen != null ? choose(i) : play([for (final j in shown) list[j]], k),
+        links: !(isArtist && s.credits.length < 2),
+        // What is read of an artist's songs plays on, and not only what is shown of them.
+        onTap: () => chosen != null ? choose(i) : popular != null && !finding ? play(list, i) : play([for (final j in shown) list[j]], k),
         onHold: () => choose(i),
         list: mine ? (this.list, i, load) : null,
         end: chosen != null && moving ? ReorderableDragStartListener(index: k, child: SizedBox(width: 48, height: 48, child: Center(child: Glyph('drag', size: 20, color: t.faint)))) : (isAlbum ? Row(children: [const SizedBox(width: 12), Text(clock(s.seconds), style: t.t2.merge(t.digits)), Tap('more', 'More', () => songMenu(context, s), size: 20, color: t.muted)]) : mix && chosen == null ? Tap('more', 'More', () => songMenu(context, s, mix: true), size: 20, color: t.muted) : null),
@@ -703,7 +743,7 @@ class _PlaceState extends State<Place> {
       top: !full,
       sky: !full,
       skyHeight: 460,
-      onRefresh: widget.kind == 'remote' ? load : null,
+      onRefresh: remote ? load : null,
       slivers: [
         if (!full) one(bar),
         if (finding)
@@ -724,7 +764,7 @@ class _PlaceState extends State<Place> {
           one(_fanHead(t, w, list ?? const [])),
         if (!finding) one(_buttons(t, list ?? const [])),
         if (error.isNotEmpty)
-          one(Failed(error, load))
+          one(Failed(error, () => load(again: true)))
         else if (list == null)
           one(const Waiting())
         else if (list.isEmpty && shelves.isEmpty)
@@ -733,7 +773,8 @@ class _PlaceState extends State<Place> {
             'local' => const Nothing('Nothing found yet', 'Settings, Music on this phone, looks for your files.', icon: 'phone', small: true),
             'history' => const Nothing('Nothing played yet', 'What you play stands here, newest first.', icon: 'history', small: true),
             'playlist' => const Nothing('Nothing in here yet', 'Songs that would suit it are below, or add one from its menu.', icon: 'playlists', small: true),
-            _ => const Nothing('Nothing here', 'The service has no songs for this page.', icon: 'note', small: true),
+            'find artist' => Nothing('No page was found', 'Neither YouTube Music nor your library knows $name.', icon: 'artist', small: true, action: 'Try again', onTap: () => load(again: true)),
+            _ => Nothing('Nothing here', 'The service has no songs for this page.', icon: 'note', small: true, action: remote ? 'Try again' : null, onTap: () => load(again: true)),
           })
         else if (finding && shown.isEmpty)
           one(const Nothing('Nothing found', 'No song in here has these words.', icon: 'search', small: true))
@@ -757,8 +798,11 @@ class _PlaceState extends State<Place> {
               doing('playlist_move', {'from': moved, 'to': to}, 'Moved');
             },
           )
-        else
+        else ...[
+          if (popular != null && !finding && shown.isNotEmpty) one(Padding(key: popularHead, padding: const EdgeInsets.fromLTRB(16, 10, 16, 4), child: Semantics(header: true, child: Text('Popular', style: t.h2)))),
           SliverList.builder(itemCount: shown.length, itemBuilder: (_, k) => k < 10 ? Arrive(k, child: rowAt(k)) : rowAt(k)),
+          if (popular case final Growing<Track> p when !finding && shown.isNotEmpty && chosen == null) one(Onward(p, morePopular, less: p.seen > _few ? lessPopular : null)),
+        ],
         if (mine && !finding && chosen == null && (ideas?.isNotEmpty ?? asking)) ...[
           one(Padding(
             padding: const EdgeInsets.fromLTRB(16, 20, 6, 2),
@@ -813,6 +857,25 @@ class _PlaceState extends State<Place> {
       ),
     );
   }
+}
+
+/// The shelves of an artist's page in the order they are looked for: records, singles, videos
+/// and whatever else is their own, then lists they are in, and others like them.
+List<Map> inOrder(List<Map> shelves) {
+  int place(Map s) {
+    final title = '${s['title']}'.toLowerCase(), cards = mapsOf(s['cards']);
+    if (cards.isNotEmpty && cards.every((c) => c['kind'] == 'Artist')) return 6;
+    if (title.startsWith('albums')) return 0;
+    if (title.startsWith('singles')) return 1;
+    if (title.contains('videos')) return 2;
+    if (title.startsWith('playlists')) return 4;
+    if (title.startsWith('featured')) return 5;
+    return 3;
+  }
+
+  // Told apart by where they stood too, so that two of a kind keep their order.
+  final all = [for (final (i, s) in shelves.indexed) (place(s), i, s)]..sort((a, b) => a.$1 != b.$1 ? a.$1 - b.$1 : a.$2 - b.$2);
+  return [for (final (_, _, s) in all) s];
 }
 
 /// The service's picture, as large as a head needs it.

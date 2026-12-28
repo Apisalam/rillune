@@ -4,7 +4,7 @@
 import { Theme, Reach } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Mixing, MixRow, Player } from "state.slint";
-import { Button, Cover } from "widgets.slint";
+import { ArtistLinks, Button, Cover } from "widgets.slint";
 
 // How a song goes over into the one below it, between the two.
 export component JoinLine inherits Rectangle {
@@ -100,7 +100,7 @@ export component NextCard inherits Rectangle {
                 horizontal-stretch: 1;
                 min-width: 0px;
                 Text { text: Mixing.next-title; font-size: 14px; font-weight: 600; color: Theme.foreground; overflow: elide; }
-                Text { text: Mixing.next-artist; font-size: 13px; color: Theme.muted; overflow: elide; }
+                ArtistLinks { artist: Mixing.next-artist; artist-id: Mixing.next-artist-id; artists: Mixing.next-artists; known: Mixing.next-known; keys: true; }
             }
         }
         if Mixing.running || !Mixing.clean: HorizontalLayout {

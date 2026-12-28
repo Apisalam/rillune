@@ -134,15 +134,13 @@ impl PlayerApp {
                                             .child(track.title.clone()),
                                     )
                                     .child(
-                                        div()
+                                        self.artist_links("mini", &track, self.foreground(), cx)
                                             .w_full()
-                                            .truncate()
                                             .text_size(px(artist_size))
                                             .text_color(
                                                 self.foreground()
                                                     .opacity(crate::theme::MINI_ARTIST_ALPHA),
-                                            )
-                                            .child(track.artist.clone()),
+                                            ),
                                     ),
                             )
                             .child(

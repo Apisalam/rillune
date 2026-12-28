@@ -4,7 +4,10 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
+import 'decks.dart';
 import 'dj_mix.dart';
+import 'growing.dart';
 import 'pages.dart';
 import 'parts.dart';
 import 'saving.dart';
@@ -19,7 +22,7 @@ final current = () {
 
 /// A song in a list: press to play, hold for several, swipe to queue it.
 class SongRow extends StatelessWidget {
-  const SongRow(this.track, {super.key, required this.onTap, this.number, this.end, this.note, this.ticked, this.onHold, this.list, this.covers = true, this.swipe = true, this.size = 52, this.facts = ''});
+  const SongRow(this.track, {super.key, required this.onTap, this.number, this.end, this.ticked, this.onHold, this.list, this.covers = true, this.swipe = true, this.size = 52, this.facts = '', this.links = true});
   final Track track;
 
   /// What is said after the artist.
@@ -28,8 +31,10 @@ class SongRow extends StatelessWidget {
   final VoidCallback? onHold;
   final int? number;
   final Widget? end;
-  final String? note;
   final bool? ticked;
+
+  /// Whether its artists are pressed to go to them: not on their own page.
+  final bool links;
 
   /// The playlist it stands in, and where, so that it can be taken out of it.
   final (int, int, VoidCallback)? list;
@@ -38,7 +43,9 @@ class SongRow extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
-    final t = context.tone;
+    final t = context.tone, spot = Spot();
+    // While several are chosen every press on a row chooses.
+    final goes = links && ticked == null && track.credits.isNotEmpty;
     final row = ValueListenableBuilder(
       valueListenable: current,
       builder: (context, now, _) {
@@ -74,8 +81,8 @@ class SongRow extends StatelessWidget {
                 Text(track.title.isEmpty ? 'Untitled' : track.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(color: on ? t.lit : null)),
                 Row(spacing: 5, children: [
                   if (track.local) Glyph('downloaded', size: 13, color: t.lit),
-                  if (track.liked && note == null) Glyph('liked', size: 12, color: t.lit),
-                  Flexible(child: Text([note ?? (track.artist.isEmpty ? 'Unknown artist' : track.artist), if (facts.isNotEmpty) facts].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
+                  if (track.liked) Glyph('liked', size: 12, color: t.lit),
+                  Flexible(child: goes ? ByLine(track, spot: spot, facts: facts) : Text([track.artist.isEmpty ? 'Unknown artist' : track.artist, if (facts.isNotEmpty) facts].join(' · '), maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2)),
                 ]),
               ]),
             ),
@@ -93,7 +100,7 @@ class SongRow extends StatelessWidget {
         );
       },
     );
-    final pressed = Press(onTap: onTap, onHold: onHold ?? () => songMenu(context, track, list: list), small: .985, child: row);
+    final pressed = Press(onTap: onTap, onHold: onHold ?? () => songMenu(context, track, list: list), small: .985, also: goes ? goTo(track) : const {}, child: goes ? Reach(spot: spot, child: row) : row);
     if (!swipe || ticked != null) return pressed;
     return Dismissible(
       key: ValueKey('swipe ${track.id} $number ${list?.$2}'),
@@ -198,11 +205,14 @@ Future<void> songMenu(BuildContext context, Track s, {(int, int, VoidCallback)? 
           const SizedBox(height: 4),
           Act('new-playlist', 'Add to a playlist', () => addSheet(at, [s])),
           if (!s.local && App.it.settings['offline'] != true) Act('radio', 'Start radio', () => startRadio(s)),
-          if (s.artist.isNotEmpty) Act('artist', 'Go to ${s.artist.split(', ').first}', () => App.it.open(s.artistPage.isNotEmpty ? Place.remote(s.artistPage, s.artist.split(', ').first, round: true) : Place.artist(s.artist.split(', ').first))),
+          for (final a in s.credits) Act('artist', 'Go to ${a.name}', () => App.it.open(Place.by(a))),
           // The whole song plays in TIDAL's own app, with the listener's plan.
           if (s.source == 'TIDAL' && '${s['location'] ?? ''}'.startsWith('https://tidal.com/')) Act('tidal', 'Open in TIDAL', () => App.it.browse('${s['location']}')),
           if (s.album.isNotEmpty) Act('albums', 'Go to ${s.album}', () => App.it.open(s.albumPage.isNotEmpty ? Place.remote(s.albumPage, s.album) : Place.album(s.album, s.artist))),
           if (playing && App.it.settings['automix'] == true && current.value.$1 == s.id) Act('spark', 'The mix', () => openMix(at)),
+          // TIDAL's songs are played as they are, and never lie on a deck.
+          if (!s['id'].toString().startsWith('tidal:') && s.source != 'TIDAL')
+            Act('decks', playing && current.value.$1 == s.id ? 'Play on a deck' : 'Load on a deck', () => playing && current.value.$1 == s.id ? openDecks(at, withQueue: true) : openDecks(at, on: s), note: 'Mix by hand'),
           Act('info', 'Song details', () => details(at, s), note: s.quality),
           Act('share', 'Share', () => shareSong(s)),
           if (list != null) ...[
@@ -401,15 +411,16 @@ void openCard(BuildContext context, Map c, List<Track> songs) {
 List<Track> songsOf(Iterable<Map> cards) => tracksOf([for (final c in cards) if (c['track'] != null) c['track']]);
 
 Widget serviceShelf(BuildContext context, Map s) {
-  final cards = mapsOf(s['cards']), songs = songsOf(cards), more = '${s['more'] ?? ''}';
+  final cards = mapsOf(s['cards']), songs = songsOf(cards), more = '${s['more'] ?? ''}', rest = s['rest'] as Map?;
+  final goesOn = '${rest?['id'] ?? ''}${rest?['token'] ?? ''}'.isNotEmpty;
   return Shelf(
     '${s['title']}',
     [for (final c in cards) serviceCard(context, c, songs)],
     onMore: more.startsWith('tidal:')
         ? () => Navigator.of(context).push(page(Place.remote(more, '${s['title']}')))
-        : cards.length < 4
+        : cards.length < 4 && !goesOn
             ? null
-            : () => Navigator.of(context).push(page(AllCards('${s['title']}', cards))),
+            : () => Navigator.of(context).push(page(AllCards('${s['title']}', cards, rest: rest))),
   );
 }
 
@@ -467,30 +478,50 @@ class Favourites extends StatelessWidget {
   }
 }
 
-/// A whole shelf, as a grid.
-class AllCards extends StatelessWidget {
-  const AllCards(this.title, this.cards, {super.key});
+/// A song of a list, as the card a shelf would have of it.
+Map cardOfSong(Track s) => {'kind': 'Song', 'id': s.id, 'title': s.title, 'subtitle': s.artist, 'thumbnail': s.art, 'track': s};
+
+/// A whole shelf, as a grid. Where the shelf only began a longer list, the rest is read as it
+/// is scrolled to.
+class AllCards extends StatefulWidget {
+  const AllCards(this.title, this.cards, {super.key, this.rest});
   final String title;
   final List<Map> cards;
+  final Map? rest;
   @override
-  Widget build(BuildContext context) {
-    final songs = songsOf(cards);
-    return Sheet(slivers: [
-      one(Head(title)),
-      SliverLayoutBuilder(builder: (context, box) {
-        final n = (box.crossAxisExtent / 190).round().clamp(2, 6);
-        final w = (box.crossAxisExtent - 32 - 14 * (n - 1)) / n;
-        return SliverPadding(
-          padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
-          sliver: SliverGrid.builder(
-            gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 14, mainAxisSpacing: 16, mainAxisExtent: w + 52 * MediaQuery.textScalerOf(context).scale(14) / 14),
-            itemCount: cards.length,
-            itemBuilder: (_, i) => serviceCard(context, cards[i], songs, width: w),
-          ),
-        );
-      }),
-    ]);
+  State<AllCards> createState() => _AllCardsState();
+}
+
+class _AllCardsState extends State<AllCards> {
+  late final list = Growing<Map>(widget.cards, widget.rest, of: (part) => [...tracksOf(part['tracks']).map(cardOfSong), ...mapsOf(part['cards'])]);
+  late List<Track> songs = songsOf(list.all);
+
+  @override
+  void initState() {
+    super.initState();
+    // Whoever asks for all of it wants more than was on the shelf.
+    WidgetsBinding.instance.addPostFrameCallback((_) => more());
   }
+
+  void more() => list.grow(1, restOf, () => mounted ? setState(() => songs = songsOf(list.all)) : null);
+
+  @override
+  Widget build(BuildContext context) => Sheet(slivers: [
+        one(Head(widget.title)),
+        SliverLayoutBuilder(builder: (context, box) {
+          final n = (box.crossAxisExtent / 190).round().clamp(2, 6);
+          final w = (box.crossAxisExtent - 32 - 14 * (n - 1)) / n;
+          return SliverPadding(
+            padding: const EdgeInsets.fromLTRB(16, 8, 16, 0),
+            sliver: SliverGrid.builder(
+              gridDelegate: SliverGridDelegateWithFixedCrossAxisCount(crossAxisCount: n, crossAxisSpacing: 14, mainAxisSpacing: 16, mainAxisExtent: w + 52 * MediaQuery.textScalerOf(context).scale(14) / 14),
+              itemCount: list.all.length,
+              itemBuilder: (_, i) => serviceCard(context, list.all[i], songs, width: w),
+            ),
+          );
+        }),
+        SliverList.builder(itemCount: 1, itemBuilder: (_, _) => Onward(list, more, seen: true)),
+      ]);
 }
 
 /// Something is asked for, and again when it failed.

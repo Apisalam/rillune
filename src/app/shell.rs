@@ -197,6 +197,8 @@ impl PlayerApp {
                                                 input.set_value("", window, cx);
                                             });
                                             this.results.clear();
+                                            this.cards.clear();
+                                            this.forget_search();
                                             this.searching = false;
                                             this.suggestions = false;
                                             this.suggestions_until = None;
@@ -467,29 +469,28 @@ impl PlayerApp {
                             })
                             .child(track.title.clone()),
                     )
-                    .child(
+                    .child({
+                        // A song found on one service and played from another says where it
+                        // really plays from.
+                        let provenance = track.provenance();
                         div()
+                            .flex()
+                            .min_w_0()
                             .text_size(desktop::fs(self.row_second_line()))
                             .text_color(self.muted())
-                            .truncate()
-                            .child({
-                                let who = if track.artist.is_empty() {
-                                    track.source.clone()
-                                } else {
-                                    track.artist.clone()
-                                };
-                                // A song found on one service and played from another says
-                                // where it really plays from.
-                                let provenance = track.provenance();
-                                let who = if provenance.is_empty() { who } else { format!("{who} · {provenance}") };
-                                // Smart Shuffle's picks say so, the way Spotify marks them.
-                                if queue && self.state.queue.is_suggested(&track.id) {
-                                    format!("Recommended · {who}")
-                                } else {
-                                    who
-                                }
-                            }),
-                    ),
+                            // Smart Shuffle's picks say so, the way Spotify marks them.
+                            .when(queue && self.state.queue.is_suggested(&track.id), |line| {
+                                line.child(div().flex_none().child("Recommended · "))
+                            })
+                            .child(if track.artist.trim().is_empty() {
+                                div().min_w_0().truncate().child(track.source.clone())
+                            } else {
+                                self.artist_links(format!("row-{index}"), &track, self.foreground(), cx)
+                            })
+                            .when(!provenance.is_empty(), |line| {
+                                line.child(div().min_w_0().truncate().child(format!(" · {provenance}")))
+                            })
+                    }),
             )
             // A detailed look lists what each file is as well as what it is called.
             .when(self.look().columns, |row| {

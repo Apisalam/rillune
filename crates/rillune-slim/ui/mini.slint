@@ -4,7 +4,7 @@
 import { Theme } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Player, Nav, Devices } from "state.slint";
-import { Bar, Cover, IconButton } from "widgets.slint";
+import { ArtistLinks, Bar, Cover, IconButton } from "widgets.slint";
 import { WindowButtons } from "popups.slint";
 
 export component MiniPlayer inherits Rectangle {
@@ -33,7 +33,8 @@ export component MiniPlayer inherits Rectangle {
         alignment: center;
         spacing: 2px;
         Text { text: Player.title; font-size: clamp(root.height * 0.11, 14px, 24px); font-weight: 700; color: Theme.foreground; overflow: elide; }
-        Text { text: Devices.name != "" ? Player.artist + ", on " + Devices.name : Player.artist; font-size: clamp(root.height * 0.085, 12px, 17px); color: Theme.muted; overflow: elide; }
+        // The page it leads to is in the whole window, which comes back for it.
+        ArtistLinks { artist: Player.artist; artist-id: Player.artist-id; artists: Player.artists; known: Player.known; tail: Devices.name != "" ? ", on " + Devices.name : ""; font-size: clamp(root.height * 0.085, 12px, 17px); }
         HorizontalLayout {
             padding-top: 6px;
             spacing: 6px;

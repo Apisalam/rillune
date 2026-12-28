@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'decks.dart';
 import 'find.dart';
 import 'imports.dart';
 import 'pages.dart';
@@ -266,6 +267,7 @@ class _LibraryState extends State<LibraryScreen> {
                     finding = !finding;
                     words.clear();
                   })),
+              Tap('decks', 'Decks', () => openDecks(context), size: 23),
               Tap('add', 'New or import', add, size: 24),
             ])),
             if (finding)

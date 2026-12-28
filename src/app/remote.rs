@@ -90,8 +90,14 @@ impl PlayerApp {
                     .truncate()
                     .child(card.title.clone()),
             )
-            .child(
-                div()
+            .child(match card.track.as_ref().filter(|t| card.kind.plays() && !t.artist.trim().is_empty()) {
+                // Under a song stands who made it, and each of them is a link.
+                Some(track) => self
+                    .artist_links(format!("{key}-{index}"), track, self.foreground(), cx)
+                    .w_full()
+                    .text_size(desktop::fs(crate::theme::SEARCH_CARD_SUB))
+                    .text_color(self.muted()),
+                None => div()
                     .w_full()
                     .min_w_0()
                     .text_size(desktop::fs(crate::theme::SEARCH_CARD_SUB))
@@ -103,7 +109,7 @@ impl PlayerApp {
                     } else {
                         card.subtitle.clone()
                     }),
-            )
+            })
             .on_click(cx.listener(move |this, _, _, cx| {
                 // A row of songs plays as a list from the one pressed, so the next
                 // song is the next card rather than a guess.
@@ -171,18 +177,24 @@ impl PlayerApp {
     }
 
     /// A titled shelf: the cards that fit, the edge of the next one, and an arrow at
-    /// each end that has more while the pointer is over it. "Show all" opens the
-    /// service's own page of it, or the shelf out into a grid. Only the cards on show
-    /// are built, which keeps a Home of many shelves cheap to draw, and a wheel
-    /// scrolling the page is never caught by a shelf.
+    /// each end that has more while the pointer is over it. "Show all" opens the shelf
+    /// out into a grid, with what the service has beyond it fetched and added, or goes to
+    /// the page the shelf stands for. Only the cards on show are built, which keeps a Home of
+    /// many shelves cheap to draw, and a wheel scrolling the page is never caught by a shelf.
     pub(super) fn shelf_row(&self, key: &str, shelf: &Shelf, cx: &mut Context<Self>) -> AnyElement {
-        let total = shelf.cards.len().min(60);
         let fits = self.shelf_fits();
         let open = self.shelf_open.contains(key);
+        let whole = self.wholes.get(key).filter(|_| open);
+        let mut all = std::borrow::Cow::Borrowed(&shelf.cards);
+        if let Some(whole) = whole.filter(|w| !w.cards.is_empty()) {
+            all.to_mut().extend(whole.cards.iter().cloned());
+        }
+        let total = if open { all.len() } else { all.len().min(60) };
         let offset = if open { 0 } else { (*self.shelf_offset.get(key).unwrap_or(&0)).min(total.saturating_sub(fits)) };
-        let songs: Vec<Track> = shelf.cards.iter().filter_map(|c| c.track.clone()).collect();
-        let queue = (songs.len() == shelf.cards.len() && !songs.is_empty()).then(|| std::rc::Rc::new(songs));
-        let paged = total > fits;
+        let songs: Vec<Track> = all.iter().filter_map(|c| c.track.clone()).collect();
+        let queue = (songs.len() == all.len() && !songs.is_empty()).then(|| std::rc::Rc::new(songs));
+        let goes = super::more::all_of(shelf, key.starts_with("remote-"));
+        let paged = open || total > fits || !shelf.rest.is_empty();
         let shown = if open { total } else { fits + 1 };
         let mut row = div()
             .flex()
@@ -193,11 +205,12 @@ impl PlayerApp {
             .when(!open, |r| r.overflow_hidden())
             .gap(px(crate::theme::SEARCH_SHELF_GAP / 2.))
             .pb(px(6.));
-        for (i, card) in shelf.cards.iter().enumerate().take(total).skip(offset).take(shown) {
+        for (i, card) in all.iter().enumerate().take(total).skip(offset).take(shown) {
             row = row.child(self.card_tile(key, i, card, queue.clone(), cx));
         }
         let group = SharedString::from(format!("shelf-{key}"));
-        let (toggle, more) = (key.to_owned(), shelf.more.clone());
+        let (toggle, whole_shelf) = (key.to_owned(), if paged { shelf.clone() } else { Shelf::default() });
+        let foot = whole.and_then(|w| self.shelf_foot(key, w, cx));
         div()
             .flex()
             .flex_col()
@@ -232,13 +245,10 @@ impl PlayerApp {
                                 .hover(|t| t.text_color(self.foreground()).underline())
                                 .child(if open { "Show less" } else { "Show all" })
                                 .on_click(cx.listener(move |this, _, _, cx| {
-                                    if !more.is_empty() {
-                                        return this.open_remote(more.clone(), cx);
+                                    if let super::more::All::Page(id) = &goes {
+                                        return this.open_remote(id.clone(), cx);
                                     }
-                                    if !this.shelf_open.remove(&toggle) {
-                                        this.shelf_open.insert(toggle.clone());
-                                    }
-                                    cx.notify();
+                                    this.toggle_shelf(&toggle, &whole_shelf, cx);
                                 })),
                         )
                     }),
@@ -253,7 +263,29 @@ impl PlayerApp {
                     .when(!open && offset > 0, |r| r.child(self.shelf_arrow(format!("{key}-prev"), "back", key.to_owned(), -1, total, cx)))
                     .when(!open && offset + fits < total, |r| r.child(self.shelf_arrow(format!("{key}-next"), "forward", key.to_owned(), 1, total, cx))),
             )
+            .children(foot)
             .into_any_element()
+    }
+    /// Under a shelf that is opened out: that the rest is on its way, why it did not come,
+    /// or a button for what is still missing.
+    fn shelf_foot(&self, key: &str, whole: &super::more::Whole, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let label = if whole.busy {
+            "Loading\u{2026}"
+        } else if !whole.error.is_empty() {
+            "Try again"
+        } else if !whole.more.is_empty() {
+            "Show more"
+        } else {
+            return None;
+        };
+        let owned = key.to_owned();
+        Some(self.more_row(&whole.error).child(
+            Button::new(SharedString::from(format!("{key}-more")))
+                .outline()
+                .label(label)
+                .disabled(whole.busy)
+                .on_click(cx.listener(move |this, _, _, cx| this.more_of_shelf(&owned, cx))),
+        ).into_any_element())
     }
 
     /// What pressing a card does: a song plays (and the radio carries on from it),
@@ -270,6 +302,10 @@ impl PlayerApp {
 
     /// Opens a service page and asks for its contents.
     pub(super) fn open_remote(&mut self, id: String, cx: &mut Context<Self>) {
+        // A page that failed is asked for again when it is opened again, and only then.
+        if !self.remote_error.is_empty() {
+            self.remote_for.clear();
+        }
         self.navigate(Page::Remote(id), cx);
         self.wake(cx);
     }
@@ -281,14 +317,30 @@ impl PlayerApp {
             return;
         }
         if self.settings.offline {
+            // Nor is the page before it shown in its place.
+            self.remote = None;
+            self.remote_for.clear();
+            self.remote_loading = false;
+            self.browse.cancel();
             self.remote_error = "Rillune is offline, so service pages cannot be opened.".into();
             return;
         }
+        let id = id.clone();
         self.remote_for = id.clone();
         self.remote = None;
         self.remote_error.clear();
         self.remote_loading = true;
-        self.remote_version = self.browse_worker.submit(id.clone());
+        self.forget_rest();
+        let data = self.data.clone();
+        self.browse.ask("rillune-browse", move |ticket| {
+            let page = if id.starts_with("tidal:") {
+                rillune_core::source::tidal::catalogue().page(&data, &id)
+            } else {
+                crate::source::ytm::page(&id, ticket)
+            };
+            // The service may call the page something else than it was asked for by.
+            page.map(|page| crate::source::Page { id, ..page }).map_err(|e| e.to_string())
+        });
     }
 
     /// The pictures a set of cards needs, fetched once each.
@@ -313,6 +365,16 @@ impl PlayerApp {
         }
     }
 
+    /// Asks once more for a page that did not open.
+    pub(super) fn remote_retry(&self, cx: &mut Context<Self>) -> Button {
+        Button::new("remote-retry").ghost().label("Try again").on_click(cx.listener(|this, _, _, cx| {
+            this.remote_for.clear();
+            this.request_remote();
+            this.wake(cx);
+            cx.notify();
+        }))
+    }
+
     /// An artist, a record or a playlist from a service.
     pub(super) fn remote_view(&self, cx: &mut Context<Self>) -> AnyElement {
         let mut view = div()
@@ -330,17 +392,7 @@ impl PlayerApp {
                 return view
                     .child(div().text_size(desktop::fs(20.)).font_weight(FontWeight::BOLD).child("This page could not be opened"))
                     .child(div().text_color(self.muted()).child(self.remote_error.clone()))
-                    .child(
-                        Button::new("remote-retry")
-                            .ghost()
-                            .label("Try again")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.remote_for.clear();
-                                this.request_remote();
-                                this.wake(cx);
-                                cx.notify();
-                            })),
-                    )
+                    .child(self.remote_retry(cx))
                     .into_any_element();
             }
             return view
@@ -532,14 +584,55 @@ impl PlayerApp {
                         .child("Popular songs"),
                 );
             }
-            for (i, track) in self.rows.iter().enumerate().take(500) {
+            for (i, track) in self.rows.iter().enumerate().take(self.remote_songs.shown) {
                 songs = songs.child(self.row(i, track.clone(), false, cx));
             }
-            view = view.child(songs);
+            view = view.child(songs.children(self.songs_foot(page, cx)));
         }
         for (i, shelf) in page.shelves.iter().enumerate() {
             view = view.child(self.shelf_row(&format!("remote-{i}"), shelf, cx));
         }
         view.into_any_element()
+    }
+
+    /// Under the songs: fifty more, or as few as at the start.
+    pub(super) fn songs_foot(&self, page: &crate::source::Page, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let songs = &self.remote_songs;
+        let more = songs.button(page.tracks.len(), &page.rest);
+        let less = songs.shown.min(page.tracks.len()) > super::more::least(page.kind);
+        if more.is_none() && !less {
+            return None;
+        }
+        Some(
+            self.more_row(&songs.error)
+                .when_some(more, |row, label| {
+                    row.child(
+                        Button::new("remote-more-songs")
+                            .outline()
+                            .label(label)
+                            .disabled(songs.busy)
+                            .on_click(cx.listener(|this, _, _, cx| this.more_songs(cx))),
+                    )
+                })
+                .when(less, |row| {
+                    row.child(
+                        Button::new("remote-fewer-songs")
+                            .ghost()
+                            .label("Show less")
+                            .on_click(cx.listener(|this, _, _, cx| this.fewer_songs(cx))),
+                    )
+                })
+                .into_any_element(),
+        )
+    }
+    /// The line such buttons stand in, with what went wrong before them.
+    fn more_row(&self, error: &str) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(10.))
+            .pt(px(8.))
+            .when(!error.is_empty(), |row| row.child(div().text_size(desktop::fs(14.)).text_color(self.muted()).child(error.to_owned())))
     }
 }

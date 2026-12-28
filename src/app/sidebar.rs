@@ -432,7 +432,11 @@ impl PlayerApp {
                                     .text_color(if on { self.accent() } else { state })
                                     .child(track.title.clone()),
                             )
-                            .child(div().truncate().text_size(desktop::fs(13.)).text_color(self.muted()).child(track.artist.clone())),
+                            .child(
+                                self.artist_links(format!("recent-{i}"), track, state, cx)
+                                    .text_size(desktop::fs(13.))
+                                    .text_color(self.muted()),
+                            ),
                     )
                     .on_click(cx.listener(move |this, _, _, cx| {
                         let songs = this.library.recent.clone();

@@ -11,13 +11,17 @@ use crate::{
 };
 use rillune_core::{
     audio::{Command, State as Playing},
-    mix::decks::{Band, Deck, Decks, Do, Side, State},
+    mix::{
+        decks::{self as core, Band, Can, Deck, Decks, Do, Side, State},
+        gather::Gather,
+    },
     model::Track,
     store::Store,
 };
 use slint::{ComponentHandle, Image, Model, ModelRc, VecModel, platform::Key};
 use std::{
     cell::RefCell,
+    collections::HashSet,
     rc::Rc,
     sync::{
         Arc, Mutex,
@@ -32,6 +36,12 @@ const LINES: usize = 96;
 /// So many songs are suggested, and so many shown of those that were found.
 const MOST: usize = 30;
 const FOUND: usize = 60;
+/// And so many of those that are on this computer.
+const HERE: usize = 300;
+/// The lists below.
+const FITS: usize = 0;
+const ON_HERE: usize = 1;
+const DISCARDED: usize = 2;
 const BANDS: [Band; 3] = [Band::High, Band::Middle, Band::Bass];
 const SIDES: [Side; 2] = [Side::Left, Side::Right];
 const NAMES: [&str; 2] = ["left", "right"];
@@ -52,6 +62,8 @@ struct Drawn {
     size: (u32, u32),
     side: DeckSide,
     lit: Option<(usize, u32)>,
+    /// What the strip was drawn for: the place, in pixels, how fast, how wide, and in which ink.
+    wave: Option<(i64, u32, u32, slint::Color)>,
 }
 /// A ring that is held: where it is pulled to, and where the pointer was.
 struct Pull {
@@ -66,6 +78,9 @@ struct Asked {
     known: bool,
     other: String,
     query: String,
+    tab: usize,
+    /// How often something was discarded, put back or loaded: then the list is another one.
+    changes: u64,
 }
 /// A song below, and why it is there or may not be loaded.
 struct Row {
@@ -74,6 +89,20 @@ struct Row {
     bpm: f32,
     key: String,
     may: bool,
+    /// Its file is on this computer already.
+    here: bool,
+}
+impl Row {
+    /// Offline there is nothing to be fetched.
+    fn new(track: Track, why: String, bpm: f32, key: String, can: Can, online: bool) -> Self {
+        let (may, here, why) = match can {
+            Can::Now => (true, true, why),
+            Can::Fetched if online => (true, false, why),
+            Can::Fetched => (false, false, "It isn't on this computer, and Rillune is offline.".into()),
+            Can::Not(not) => (false, false, not),
+        };
+        Self { track, why, bpm, key, may, here }
+    }
 }
 
 pub(crate) struct Table {
@@ -90,15 +119,34 @@ pub(crate) struct Table {
     until: Option<Instant>,
     sides: Rc<VecModel<DeckSide>>,
     lit: Rc<VecModel<Image>>,
+    waves: Rc<VecModel<Image>>,
     beat: Rc<VecModel<f32>>,
     knobs: Rc<VecModel<DeckKnob>>,
     drawn: [Drawn; 2],
     /// How large a disc and a knob are, in the window's own measure.
     disc: u32,
     knob: u32,
+    /// How wide the strip is; 0 where there is none.
+    strip: u32,
     pull: Option<Pull>,
     /// The songs that lay on the decks when they were left, and where they were.
     kept: [Option<(Track, f32)>; 2],
+    /// The songs that were taken off, and where they were: they can be put back.
+    off: [Option<(Track, f32)>; 2],
+    /// Songs that were discarded, the last one first. They wait until they are put back.
+    out: Vec<Track>,
+    tab: usize,
+    changes: u64,
+    /// The rows that are chosen, and the last one that was.
+    chosen: Rc<RefCell<HashSet<String>>>,
+    /// What the list on the page is made of, to tell it of a row that has changed.
+    shown: Option<Rc<Rows>>,
+    /// Which list it is: the same one keeps its place.
+    listed: Option<(usize, String, String)>,
+    anchor: Option<usize>,
+    /// Songs on their way onto this computer, and how many of them had come at the last look.
+    gather: Option<Gather>,
+    gathered: usize,
     set: ([[f32; 3]; 2], f32),
     /// Where a song that is being loaded goes on.
     waiting: [Option<f32>; 2],
@@ -134,13 +182,25 @@ impl Table {
             until: None,
             sides: Rc::new(VecModel::from(vec![DeckSide::default(); 2])),
             lit: Rc::new(VecModel::from(vec![Image::default(); 2])),
+            waves: Rc::new(VecModel::from(vec![Image::default(); 2])),
             beat: Rc::new(VecModel::from(vec![0.; 2])),
             knobs: Rc::new(VecModel::from(vec![DeckKnob::default(); 7])),
             drawn: Default::default(),
             disc: 338,
             knob: 52,
+            strip: 0,
             pull: None,
             kept: [None, None],
+            off: [None, None],
+            out: Vec::new(),
+            tab: FITS,
+            changes: 0,
+            chosen: Rc::default(),
+            shown: None,
+            listed: None,
+            anchor: None,
+            gather: None,
+            gathered: 0,
             set: Default::default(),
             waiting: [None, None],
             said: None,
@@ -203,6 +263,10 @@ impl Table {
 /// The songs below. A cover is decoded when its row comes into view.
 struct Rows {
     rows: Rc<Vec<Row>>,
+    chosen: Rc<RefCell<HashSet<String>>>,
+    /// They are the discarded ones.
+    out: bool,
+    tell: slint::ModelNotify,
     covers: Rc<RefCell<Covers>>,
 }
 impl Model for Rows {
@@ -221,11 +285,13 @@ impl Model for Rows {
             why: shared(&r.why),
             bpm: if r.bpm > 0. { shared(&format!("{:.0} BPM", r.bpm)) } else { Default::default() },
             key: shared(&r.key),
-            may: r.may,
+            may: r.may || self.out,
+            act: shared(if self.out { "Put back" } else if r.here { "Load" } else { "Get and load" }),
+            chosen: self.chosen.borrow().contains(&r.track.id),
         })
     }
     fn model_tracker(&self) -> &dyn slint::ModelTracker {
-        &()
+        &self.tell
     }
 }
 
@@ -363,8 +429,10 @@ fn look(ui: &AppWindow, app: &mut App) -> u64 {
     }
     let theme = ui.global::<Theme>();
     let rich = theme.get_rich() && !theme.get_reduced_motion();
+    let (past, ink, grey) = (theme.get_foreground(), theme.get_lit(), theme.get_muted());
     for i in 0..2 {
         side(app, &st, i);
+        wave(app, &st.decks[i], i, [past, if i == 0 { ink } else { grey }, past.with_alpha(0.22)]);
         let glows = if rich && st.decks[i].playing && st.decks[i].own_bpm > 0. { glow(st.decks[i].beat) } else { 0. };
         if app.decks.beat.row_data(i) != Some(glows) {
             app.decks.beat.set_row_data(i, glows);
@@ -398,10 +466,15 @@ fn look(ui: &AppWindow, app: &mut App) -> u64 {
     if g.get_into() != to.as_str() {
         g.set_into(shared(&to));
     }
+    gathers(ui, app);
     ask(ui, app, &st);
     // While the output is waited for, whoever waits for it says when it has come.
     let moves = app.decks.decks.is_some() && (st.mixing.is_some() || st.decks.iter().any(|d| d.playing || d.loading));
     let pressed = app.decks.until.is_some_and(|u| Instant::now() < u);
+    // Songs that come in the background need no more than a look now and then.
+    if !moves && !pressed && app.decks.gather.is_some() {
+        return 250;
+    }
     match (moves || pressed, rich || pressed || st.mixing.is_some()) {
         (false, _) => 0,
         (_, true) => 33,
@@ -456,6 +529,8 @@ fn side(app: &mut App, st: &State, i: usize) {
     set(&mut side.bpm, &if d.bpm > 0. { format!("{:.1}", d.bpm) } else { String::new() });
     set(&mut side.own, &if d.own_bpm > 0. { format!("BPM, own {}", number(d.own_bpm)) } else { String::new() });
     set(&mut side.key, &d.key);
+    set(&mut side.fetching, &d.fetching.map(|f| if f > 0. { format!("Loading onto this computer, {:.0} %", f * 100.) } else { "Loading onto this computer".into() }).unwrap_or_default());
+    set(&mut side.back, app.decks.off[i].as_ref().filter(|_| track.is_none()).map_or("", |(t, _)| t.title.trim()));
     let pulled = app.decks.pull.as_ref().filter(|p| p.side == i).map(|p| p.share);
     let share = pulled.unwrap_or(if d.length > 0. { d.position / d.length } else { 0. });
     set(&mut side.place, &if ready(d) { format!("{} of {}", clock(f64::from(share * d.length)), clock(f64::from(d.length))) } else { String::new() });
@@ -469,10 +544,34 @@ fn side(app: &mut App, st: &State, i: usize) {
         was.side = side.clone();
         app.decks.sides.set_row_data(i, side);
     }
-    let lit = if ready(d) { lines(share) } else { 0 };
+    // While it comes the ring is how much of it is here.
+    let lit = if ready(d) { lines(share) } else { d.fetching.map_or(0, lines) };
     if was.lit != Some((lit, px)) {
         was.lit = Some((lit, px));
         app.decks.lit.set_row_data(i, draw::disc(ring, 0..lit, px));
+    }
+}
+/// The song from beat to beat, round where it is. It is drawn anew when it has moved by a pixel.
+fn wave(app: &mut App, d: &Deck, i: usize, inks: [slint::Color; 3]) {
+    let t = &mut app.decks;
+    if t.strip == 0 {
+        return;
+    }
+    if !ready(d) || d.wave.is_empty() {
+        if t.drawn[i].wave.take().is_some() {
+            t.waves.set_row_data(i, Image::default());
+        }
+        return;
+    }
+    let scale = app.covers.borrow().scale();
+    let size = ((t.strip as f32 * scale).round() as u32, (38. * scale).round() as u32);
+    let rate = if d.own_bpm > 0. { d.bpm / d.own_bpm } else { 1. };
+    // A new song at the same place is another picture.
+    let song = d.wave.as_ptr() as usize as u32;
+    let now = Some(((d.position * size.0 as f32 / 14.) as i64, song ^ (rate * 1000.) as u32, size.0, inks[1]));
+    if t.drawn[i].wave != now {
+        t.drawn[i].wave = now;
+        t.waves.set_row_data(i, draw::strip(&d.wave, core::WAVE, &d.bars, d.position, rate, size, inks));
     }
 }
 fn cover_size(disc: u32) -> u32 {
@@ -522,18 +621,28 @@ fn ask(ui: &AppWindow, app: &mut App, st: &State) {
         return;
     }
     let id = |d: &Deck| d.track.as_ref().map(|t| t.id.clone()).unwrap_or_default();
-    let now = Asked { heard: id(one), known: one.own_bpm > 0., other: id(two), query: ui.global::<Page2>().get_query().trim().to_owned() };
+    let now = Asked { heard: id(one), known: one.own_bpm > 0., other: id(two), query: ui.global::<Page2>().get_query().trim().to_owned(), tab: app.decks.tab, changes: app.decks.changes };
     if app.decks.asked.as_ref() == Some(&now) {
         return;
+    }
+    // Another list has nothing chosen in it; the same one, a song shorter, keeps what is.
+    if app.decks.asked.as_ref().is_some_and(|a| (a.tab, &a.query) != (now.tab, &now.query)) {
+        choose_none(ui, app);
     }
     app.decks.asked = Some(now.clone());
     app.decks.turn += 1;
     let (turn, notes, data, among, song) = (app.decks.turn, app.engine.notes(), app.data.clone(), app.decks.among.clone(), one.track.clone());
+    let (online, thrown) = (!app.settings.offline, app.decks.out.clone());
     app.prefs.away(move || {
         let store = Store::to_read(&data.join("library.sqlite")).ok();
         let on = [now.heard.as_str(), now.other.as_str()];
         let known = |t: &Track| notes.get(&t.id).map(|a| (if a.kind == rillune_core::mix::Kind::Beat { a.bpm } else { 0. }, a.key.map(|k| k.code()).unwrap_or_default())).unwrap_or_default();
-        let fits = |song: &Track, from: &[Track], most: usize| -> Vec<Row> { Decks::fits(&notes, song, from, most).into_iter().map(|f| Row { track: f.track, why: f.why, bpm: f.bpm, key: f.key, may: true }).collect() };
+        let fits = |song: &Track, from: &[Track], most: usize| -> Vec<Row> { Decks::fits(&notes, song, from, most).into_iter().map(|f| (Decks::can(&f.track, &notes), f)).map(|(can, f)| Row::new(f.track, f.why, f.bpm, f.key, can, online)).filter(|r| r.may).collect() };
+        let row = |t: Track| {
+            let ((bpm, key), can) = (known(&t), Decks::can(&t, &notes));
+            Row::new(t, String::new(), bpm, key, can, online)
+        };
+        let gone: HashSet<&str> = thrown.iter().map(|t| t.id.as_str()).collect();
         let all = || store.as_ref().and_then(|s| s.radio_pool(100_000).ok()).unwrap_or_default();
         let rows: Vec<Row> = if !now.query.is_empty() {
             let found = store.as_ref().and_then(|s| s.page(&now.query, "", "Title", 0, FOUND).ok()).unwrap_or_default();
@@ -544,33 +653,46 @@ fn ask(ui: &AppWindow, app: &mut App, st: &State) {
                     if let Some(i) = good.iter().position(|g| g.track.id == t.id) {
                         return good.swap_remove(i);
                     }
-                    let (bpm, key) = known(&t);
-                    let may = Decks::may(&t, &notes);
-                    Row { why: may.clone().err().unwrap_or_default(), may: may.is_ok(), track: t, bpm, key }
+                    row(t)
                 })
                 .collect()
+        } else if now.tab == DISCARDED {
+            thrown.iter().cloned().map(row).collect()
+        } else if now.tab == ON_HERE {
+            // Those of the list they were opened from first, then the newest.
+            let mut seen = HashSet::new();
+            among.into_iter().chain(all()).filter(|t| !gone.contains(t.id.as_str()) && !on.contains(&t.id.as_str()) && seen.insert(t.id.clone()) && Decks::can(t, &notes) == Can::Now).take(HERE).map(row).collect()
         } else if let Some(song) = &song {
-            let mut rows = fits(song, &among, MOST);
+            let mut rows = fits(song, &among, MOST + gone.len());
             if rows.len() < MOST {
-                for r in fits(song, &all(), MOST + 2) {
+                for r in fits(song, &all(), MOST + 2 + gone.len()) {
                     if !rows.iter().any(|x| x.track.id == r.track.id) {
                         rows.push(r);
                     }
                 }
             }
-            rows.retain(|r| !on.contains(&r.track.id.as_str()));
+            rows.retain(|r| !on.contains(&r.track.id.as_str()) && !gone.contains(r.track.id.as_str()));
             rows.truncate(MOST);
             rows
         } else {
-            let mut from = among;
-            from.extend(all());
-            let mut rows: Vec<Row> = Vec::new();
-            for t in from {
-                if rows.len() < MOST && !rows.iter().any(|r| r.track.id == t.id) && Decks::may(&t, &notes).is_ok() {
-                    let (bpm, key) = known(&t);
-                    rows.push(Row { track: t, why: String::new(), bpm, key, may: true });
+            // What is here already, and behind it what can be loaded.
+            let (mut rows, mut later): (Vec<Row>, Vec<Row>) = Default::default();
+            let mut seen = HashSet::new();
+            for t in among.into_iter().chain(all()) {
+                if rows.len() == MOST {
+                    break;
+                }
+                if gone.contains(t.id.as_str()) || !seen.insert(t.id.clone()) {
+                    continue;
+                }
+                match Decks::can(&t, &notes) {
+                    Can::Now => rows.push(row(t)),
+                    Can::Fetched if online && later.len() < MOST => later.push(row(t)),
+                    _ => {}
                 }
             }
+            rows.extend(later);
+            rows.truncate(MOST);
             rows
         };
         Box::new(move |ui, app| {
@@ -581,12 +703,143 @@ fn ask(ui: &AppWindow, app: &mut App, st: &State) {
             let title = song.map(|t| t.title).unwrap_or_default();
             g.set_heading(shared(heading(&now)));
             g.set_note(shared(&note(&now, &title)));
-            app.decks.rows = Rc::new(rows);
-            g.set_songs(ModelRc::new(Rows { rows: app.decks.rows.clone(), covers: app.covers.clone() }));
-            g.set_fresh(g.get_fresh() + 1);
+            let t = &mut app.decks;
+            t.rows = Rc::new(rows);
+            // What is chosen and not in the list any more is not chosen.
+            let there: HashSet<&str> = t.rows.iter().map(|r| r.track.id.as_str()).collect();
+            t.chosen.borrow_mut().retain(|id| there.contains(id.as_str()));
+            t.anchor = None;
+            let list = Rc::new(Rows { rows: t.rows.clone(), chosen: t.chosen.clone(), out: now.tab == DISCARDED && now.query.is_empty(), tell: slint::ModelNotify::default(), covers: app.covers.clone() });
+            t.shown = Some(list.clone());
+            g.set_songs(ModelRc::from(list as Rc<dyn Model<Data = DeckSong>>));
+            // The same list with a song less stays where it is.
+            if t.listed.as_ref() != Some(&(now.tab, now.query.clone(), now.heard.clone())) {
+                t.listed = Some((now.tab, now.query, now.heard));
+                g.set_fresh(g.get_fresh() + 1);
+            }
+            choice(ui, app);
         })
     });
 }
+// ------------------------------------------------------------------ choosing, discarding, loading
+
+/// What is said of the rows that are chosen.
+fn choice(ui: &AppWindow, app: &App) {
+    let g = ui.global::<Page2>();
+    let chosen = app.decks.chosen.borrow();
+    g.set_chosen(chosen.len() as i32);
+    g.set_can_get(app.decks.rows.iter().any(|r| r.may && !r.here && chosen.contains(&r.track.id)));
+}
+fn choose_none(ui: &AppWindow, app: &mut App) {
+    app.decks.anchor = None;
+    let was = std::mem::take(&mut *app.decks.chosen.borrow_mut());
+    if let Some(list) = &app.decks.shown {
+        list.rows.iter().enumerate().filter(|(_, r)| was.contains(&r.track.id)).for_each(|(i, _)| list.tell.row_changed(i));
+    }
+    choice(ui, app);
+}
+/// Choose a row or let go of it; with Shift, all from the last one that was chosen to it.
+fn choose(ui: &AppWindow, app: &mut App, at: usize, stretch: bool) {
+    let rows = app.decks.rows.clone();
+    if at >= rows.len() {
+        return;
+    }
+    let range = match app.decks.anchor.filter(|_| stretch) {
+        Some(from) => from.min(at)..=from.max(at),
+        None => at..=at,
+    };
+    {
+        let mut chosen = app.decks.chosen.borrow_mut();
+        for r in &rows[range.clone()] {
+            if stretch || !chosen.remove(&r.track.id) {
+                chosen.insert(r.track.id.clone());
+            }
+        }
+    }
+    if !stretch || app.decks.anchor.is_none() {
+        app.decks.anchor = Some(at);
+    }
+    if let Some(list) = &app.decks.shown {
+        range.for_each(|i| list.tell.row_changed(i));
+    }
+    choice(ui, app);
+}
+fn is_out(app: &App, id: &str) -> bool {
+    app.decks.out.iter().any(|t| t.id == id)
+}
+/// Discard songs, or put back those that were.
+fn throw(ui: &AppWindow, app: &mut App, tracks: Vec<Track>, back: bool) {
+    let ids: HashSet<&str> = tracks.iter().map(|t| t.id.as_str()).collect();
+    app.decks.out.retain(|t| !ids.contains(t.id.as_str()));
+    let words = match (tracks.as_slice(), back) {
+        ([], _) => return,
+        ([one], true) => format!("{} is back.", one.title),
+        ([one], false) => format!("{} was discarded. Put it back under Discarded.", one.title),
+        (many, true) => format!("{} songs are back.", many.len()),
+        (many, false) => format!("{} songs were discarded. Put them back under Discarded.", many.len()),
+    };
+    if !back {
+        app.decks.out.splice(0..0, tracks);
+    }
+    app.decks.changes += 1;
+    ui.global::<Page2>().set_out(app.decks.out.len() as i32);
+    choose_none(ui, app);
+    say(ui, &words);
+}
+fn chosen(app: &App) -> Vec<Track> {
+    let chosen = app.decks.chosen.borrow();
+    app.decks.rows.iter().filter(|r| chosen.contains(&r.track.id)).map(|r| r.track.clone()).collect()
+}
+/// The way songs come onto this computer, or none offline.
+pub(crate) fn fetch(app: &App) -> Option<core::Fetch> {
+    (!app.settings.offline).then(|| core::fetch(app.tools(), app.data.join("audio-cache"), rillune_core::source::Quality::from_setting(&app.settings.quality)))
+}
+/// Load songs onto this computer, one after the other, while the decks go on.
+fn get(ui: &AppWindow, app: &mut App, tracks: Vec<Track>) {
+    let Some(fetch) = fetch(app) else { return say(ui, "Rillune is offline, so nothing can be loaded.") };
+    if app.decks.gather.is_some() {
+        return say(ui, "Songs are being loaded already. One moment.");
+    }
+    app.decks.gathered = 0;
+    app.decks.gather = Some(Gather::start(app.engine.notes(), fetch, tracks));
+    choose_none(ui, app);
+}
+/// How far that is.
+fn gathers(ui: &AppWindow, app: &mut App) {
+    let g = ui.global::<Page2>();
+    let Some(st) = app.decks.gather.as_ref().map(Gather::state) else {
+        if !g.get_gathering().is_empty() {
+            g.set_gathering(Default::default());
+        }
+        return;
+    };
+    if st.done != app.decks.gathered {
+        app.decks.gathered = st.done;
+        app.decks.changes += 1;
+    }
+    let words = st.says();
+    if st.over {
+        app.decks.gather = None;
+        g.set_gathering(Default::default());
+        say(ui, &words);
+    } else if g.get_gathering() != words.as_str() {
+        g.set_gathering(shared(&words));
+    }
+}
+/// Take the song off a side. What was on its way is let go of, and what lay there before stays.
+fn off(app: &mut App, side: usize) {
+    let st = app.decks.seen();
+    let d = &st.decks[side];
+    let Some(track) = d.track.clone() else { return };
+    app.decks.off[side] = Some((track, if d.loading { 0. } else { d.position }));
+    app.decks.waiting[side] = None;
+    if app.decks.decks.is_some() {
+        app.decks.send(Do::Off(SIDES[side]));
+    } else {
+        app.decks.kept[side] = None;
+    }
+}
+
 fn heading(a: &Asked) -> &'static str {
     match (a.query.is_empty(), a.heard.is_empty()) {
         (false, _) => "Found in your library",
@@ -598,8 +851,12 @@ fn heading(a: &Asked) -> &'static str {
 fn note(a: &Asked, title: &str) -> String {
     if !a.query.is_empty() {
         "No song in your library is called that.".into()
+    } else if a.tab == DISCARDED {
+        "Songs you discard wait here until you put them back.".into()
+    } else if a.tab == ON_HERE {
+        "No other song is on this computer yet. Load one from the first list, or add a folder.".into()
     } else if a.heard.is_empty() {
-        "No song of yours is on this computer yet. Add a folder or download one, then it can go on a deck.".into()
+        "There is no song in your library yet that can go on a deck. Like a song or add a folder.".into()
     } else if !a.known {
         format!("{title} has no steady beat, so nothing can be suggested. Find another song at the right.")
     } else {
@@ -647,6 +904,7 @@ fn open(app: &mut App) {
     // Whatever is heard stops at once, not only when the output has been found.
     let _ = app.engine.send(Command::Pause);
     let (engine, gate) = (app.engine.clone(), t.gate.clone());
+    let fetch = fetch(app);
     app.prefs.away(move || {
         let _gate = gate.lock().unwrap_or_else(|e| e.into_inner());
         // For pictures and checks: an output that takes so many milliseconds, or never answers.
@@ -654,7 +912,7 @@ fn open(app: &mut App) {
             Ok("never") => Err(anyhow::anyhow!("The output does not answer. Choose another one in Settings.")),
             slow => {
                 std::thread::sleep(Duration::from_millis(slow.ok().and_then(|ms| ms.parse().ok()).unwrap_or(0)));
-                Decks::open(engine.notes(), &engine)
+                Decks::open(engine.notes(), &engine, fetch)
             }
         };
         Box::new(move |ui, app| {
@@ -709,7 +967,14 @@ fn close(ui: &AppWindow, app: &mut App) {
     t.pace = 0;
     t.turn += 1;
     t.until = None;
-    t.rows = Rc::default();
+    (t.rows, t.shown, t.listed) = (Rc::default(), None, None);
+    t.chosen.borrow_mut().clear();
+    // What is on its way for the list is not waited for; what has come stays.
+    t.gather = None;
+    for (i, d) in t.drawn.iter_mut().enumerate() {
+        d.wave = None;
+        t.waves.set_row_data(i, Image::default());
+    }
     t.trouble.clear();
     let waiting = std::mem::take(&mut t.waiting);
     ui.global::<Page2>().set_songs(ModelRc::default());
@@ -839,9 +1104,9 @@ pub(crate) fn media_keys(player: mpsc::SyncSender<Command>) -> mpsc::SyncSender<
 /// Put a song on a side, from wherever it was pressed. Whether it may is found out first, away
 /// from the thread that draws: its file is looked for.
 pub(crate) fn put(app: &mut App, track: Track, side: usize) {
-    let notes = app.engine.notes();
+    let (notes, online) = (app.engine.notes(), !app.settings.offline);
     app.prefs.away(move || {
-        let may = Decks::may(&track, &notes);
+        let may = allowed(&track, &notes, online);
         Box::new(move |ui, app| {
             if let Err(why) = may {
                 return say(ui, &why);
@@ -850,6 +1115,14 @@ pub(crate) fn put(app: &mut App, track: Track, side: usize) {
             lay(ui, app, track, side, 0.);
         })
     });
+}
+/// Whether a song can go on a deck: from this computer, or loaded onto it first.
+fn allowed(track: &Track, notes: &rillune_core::mix::Notes, online: bool) -> Result<(), String> {
+    match Decks::can(track, notes) {
+        Can::Not(why) => Err(why),
+        Can::Fetched if !online => Err("This song isn't on this computer, and Rillune is offline.".into()),
+        _ => Ok(()),
+    }
 }
 fn lay(ui: &AppWindow, app: &mut App, track: Track, side: usize, at: f32) {
     if app.decks.decks.is_some() {
@@ -873,10 +1146,10 @@ pub(crate) fn with(app: &mut App, tracks: Vec<Track>, at: Option<usize>) {
     let playing = st.queue.current().and_then(|t| tracks.iter().position(|x| x.id == t.id)).filter(|_| crate::home::from_here(app));
     let from = at.or(playing).unwrap_or(0);
     let place = if at.is_none() && playing.is_some() { st.position } else { 0. };
-    let notes = app.engine.notes();
+    let (notes, online) = (app.engine.notes(), !app.settings.offline);
     app.prefs.away(move || {
         let mut why = None;
-        let two: Vec<usize> = (from..tracks.len()).filter(|i| Decks::may(&tracks[*i], &notes).map_err(|e| why.get_or_insert(e).clone()).is_ok()).take(2).collect();
+        let two: Vec<usize> = (from..tracks.len()).filter(|i| allowed(&tracks[*i], &notes, online).map_err(|e| why.get_or_insert(e).clone()).is_ok()).take(2).collect();
         Box::new(move |ui, app| {
             let Some(first) = two.first() else {
                 return say(ui, &why.unwrap_or_else(|| "There is no song here to put on a deck.".into()));
@@ -901,6 +1174,11 @@ pub(crate) fn sides_menu(ui: &AppWindow, app: &mut App, track: Track, from: Opti
     let mut entries = vec![entry("decks", "On the left deck", "side:0"), entry("decks", "On the right deck", "side:1")];
     if from.is_some() {
         entries.insert(0, entry("back", "Back", "back"));
+    } else if app.decks.on && app.decks.rows.iter().any(|r| r.track.id == track.id) {
+        if app.decks.rows.iter().any(|r| r.track.id == track.id && r.may && !r.here) {
+            entries.push(entry("download", "Load onto this computer", "deck-get"));
+        }
+        entries.push(MenuEntry { line: true, ..if is_out(app, &track.id) { entry("reset", "Put back", "deck-back") } else { entry("close", "Discard", "deck-out") } });
     }
     let title = if from.is_some() { "Put on a deck".to_owned() } else { track.title.clone() };
     app.decks.menu = Some((track, from));
@@ -919,6 +1197,14 @@ pub(crate) fn picked(ui: &AppWindow, app: &mut App, what: &str) {
             run(ui, app);
         }
         ("back", Some((_, Some((list, i))))) => menus::song_menu(ui, app, &list, i),
+        ("deck-get", Some((track, _))) => {
+            get(ui, app, vec![track]);
+            run(ui, app);
+        }
+        ("deck-out" | "deck-back", Some((track, _))) => {
+            throw(ui, app, vec![track], what == "deck-back");
+            run(ui, app);
+        }
         ("side:0" | "side:1", Some((track, _))) => put(app, track, usize::from(what == "side:1")),
         _ => {}
     }
@@ -980,8 +1266,10 @@ fn key(ui: &AppWindow, app: &Rc<RefCell<App>>, text: &str, ctrl: bool, shift: bo
         return true;
     }
     if is(Key::Escape) {
-        // What was looked for goes first, then the page.
-        if g.get_query().is_empty() {
+        // What is chosen is let go of first, then what was looked for, then the page.
+        if g.get_chosen() > 0 {
+            g.invoke_choose_none();
+        } else if g.get_query().is_empty() {
             g.invoke_leave();
         } else {
             g.set_query(Default::default());
@@ -1008,6 +1296,7 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let t = &app.borrow().decks;
         g.set_sides(ModelRc::from(t.sides.clone() as Rc<dyn Model<Data = DeckSide>>));
         g.set_lit(ModelRc::from(t.lit.clone() as Rc<dyn Model<Data = Image>>));
+        g.set_waves(ModelRc::from(t.waves.clone() as Rc<dyn Model<Data = Image>>));
         g.set_beat(ModelRc::from(t.beat.clone() as Rc<dyn Model<Data = f32>>));
         g.set_knobs(ModelRc::from(t.knobs.clone() as Rc<dyn Model<Data = DeckKnob>>));
         g.set_fade_says(shared(&fade_says(0.)));
@@ -1040,12 +1329,14 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
     // Told while the page is being made or the window is pulled, when the app is in use.
     let (a, weak) = (app.clone(), ui.as_weak());
     g.on_sized(move |what, px| {
-        let (a, weak, px) = (a.clone(), weak.clone(), (px.round() as u32).clamp(20, 900));
+        let (a, weak, px) = (a.clone(), weak.clone(), (px.round() as u32).clamp(20, if what == "strip" { 6000 } else { 900 }));
         slint::Timer::single_shot(Duration::ZERO, move || {
             let (Some(ui), Ok(mut app)) = (weak.upgrade(), a.try_borrow_mut()) else { return };
             if what == "disc" {
                 app.decks.disc = px;
                 ui.global::<Page2>().set_cover(cover_size(px) as f32);
+            } else if what == "strip" {
+                app.decks.strip = px;
             } else {
                 app.decks.knob = px;
             }
@@ -1134,6 +1425,9 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         let rows = app.decks.rows.clone();
         if let Some(r) = rows.get(i.max(0) as usize) {
             let st = app.decks.seen();
+            if app.decks.tab == DISCARDED && ui.global::<Page2>().get_query().is_empty() {
+                return throw(&ui, app, vec![r.track.clone()], true);
+            }
             match free(&st) {
                 _ if !r.may => say(&ui, &r.why),
                 None => say(&ui, &into(&st)),
@@ -1148,6 +1442,26 @@ pub(crate) fn wire(ui: &AppWindow, app: &Rc<RefCell<App>>) {
         }
     });
     on!(on_find, |ui, app, _text| {});
+    on!(on_show_tab, |ui, app, tab| app.decks.tab = (tab.max(0) as usize).min(DISCARDED));
+    on!(on_choose, |ui, app, i, stretch| choose(&ui, app, i.max(0) as usize, stretch));
+    on!(on_choose_none, |ui, app| choose_none(&ui, app));
+    on!(on_discard, |ui, app| {
+        let back = app.decks.tab == DISCARDED && ui.global::<Page2>().get_query().is_empty();
+        let tracks = chosen(app);
+        throw(&ui, app, tracks, back);
+    });
+    on!(on_get_chosen, |ui, app| {
+        let tracks = chosen(app);
+        get(&ui, app, tracks);
+    });
+    on!(on_stop_gathering, |ui, app| app.decks.gather = None);
+    on!(on_off, |ui, app, side| off(app, usize::from(side == 1)));
+    on!(on_back, |ui, app, side| {
+        let side = usize::from(side == 1);
+        if let Some((track, at)) = app.decks.off[side].take() {
+            lay(&ui, app, track, side, at);
+        }
+    });
     on!(on_both, |ui, app, list, i| {
         let tracks = app.model(&list).tracks();
         with(app, tracks, (i >= 0).then_some(i as usize));
@@ -1201,6 +1515,18 @@ mod tests {
         let both = state(deck(true, true), deck(true, true), 0.);
         assert_eq!(free(&both), None);
         assert!(into(&both).starts_with("Both decks are playing"));
+    }
+
+    #[test]
+    fn a_song_that_is_not_here_can_be_loaded_unless_offline() {
+        let row = |can, online| Row::new(Track::default(), "Same key".into(), 120., "8A".into(), can, online);
+        let r = row(Can::Fetched, true);
+        assert_eq!((r.may, r.here, r.why.as_str()), (true, false, "Same key"));
+        let r = row(Can::Fetched, false);
+        assert!(!r.may && r.why.contains("offline"));
+        let r = row(Can::Not("TIDAL".into()), true);
+        assert_eq!((r.may, r.why.as_str()), (false, "TIDAL"));
+        assert!(row(Can::Now, false).here);
     }
 
     #[test]
@@ -1277,6 +1603,7 @@ mod tests {
         assert_eq!((number(118.), number(117.6)), ("118".to_owned(), "117.6".to_owned()));
         let a = |heard: &str, known, query: &str| Asked { heard: heard.into(), known, query: query.into(), ..Asked::default() };
         assert_eq!([heading(&a("", false, "")), heading(&a("x", true, "")), heading(&a("x", true, "y"))], ["Songs to begin with", "What fits next", "Found in your library"]);
+        assert!(note(&Asked { tab: DISCARDED, ..a("x", true, "") }, "Song").contains("put them back"));
         assert!(note(&a("x", false, ""), "Song").contains("no steady beat") && note(&a("x", true, ""), "Song").contains("goes well with Song"));
     }
 }

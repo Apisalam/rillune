@@ -8,8 +8,8 @@
 //! that carry content wherever they are, and read each one by the fields that have
 //! stayed put for years: runs of text, navigation endpoints and thumbnails.
 
-use super::super::{Card, Kind, Page, Shelf};
-use crate::model::Track;
+use super::super::{Card, Kind, More, Page, Rest, Shelf};
+use crate::model::{Credit, Track};
 use serde_json::Value;
 
 pub const MUSIC: &str = "YouTube Music";
@@ -100,13 +100,11 @@ fn valid_id(id: &str) -> bool {
 /// lasts, and the type label the service put first.
 #[derive(Default, Debug)]
 struct Byline {
-    artists: Vec<String>,
-    artist_id: String,
+    artists: Vec<Credit>,
     album: String,
     album_id: String,
     duration: f64,
     label: Option<Kind>,
-    plain: Vec<String>,
 }
 
 fn label(text: &str) -> Option<Kind> {
@@ -144,25 +142,33 @@ fn strip_label(subtitle: &str) -> String {
     trimmed.to_owned()
 }
 
+/// Who the names in a byline are. The service links those who have a page; one who has none
+/// stands beside them as plain text, between the same two dots.
 fn byline(columns: &[&Value]) -> Byline {
     let mut b = Byline::default();
+    // Every name and plain word, with the part of the line it stands in.
+    let mut names: Vec<(usize, Credit)> = Vec::new();
+    let mut part = 0;
     for (column, value) in columns.iter().enumerate() {
         let Some(runs) = value["runs"].as_array() else {
             continue;
         };
+        part += 1;
         for (i, run) in runs.iter().enumerate() {
             let text = run["text"].as_str().unwrap_or_default();
             let trimmed = text.trim();
-            if trimmed.is_empty() || trimmed == DOT.to_string() || trimmed == "&" || trimmed == "," {
+            if trimmed == DOT.to_string() {
+                part += 1;
+                continue;
+            }
+            if trimmed.is_empty() || trimmed == "&" || trimmed == "," {
                 continue;
             }
             let browse = &run["navigationEndpoint"]["browseEndpoint"];
             match page_kind(browse) {
                 Some(Kind::Artist) => {
-                    b.artists.push(trimmed.to_owned());
-                    if b.artist_id.is_empty() {
-                        b.artist_id = browse["browseId"].as_str().unwrap_or_default().into();
-                    }
+                    let id = browse["browseId"].as_str().filter(|id| valid_id(id)).unwrap_or_default();
+                    names.push((part, Credit { name: trimmed.to_owned(), id: id.into() }));
                 }
                 Some(Kind::Album) => {
                     b.album = trimmed.to_owned();
@@ -173,13 +179,16 @@ fn byline(columns: &[&Value]) -> Byline {
                         b.duration = d;
                     } else if column == 0 && i == 0 && b.label.is_none() && label(trimmed).is_some() {
                         b.label = label(trimmed);
-                    } else {
-                        b.plain.push(trimmed.to_owned());
+                    } else if !is_count(trimmed) {
+                        names.push((part, Credit { name: trimmed.to_owned(), id: String::new() }));
                     }
                 }
             }
         }
     }
+    // The part with a linked name is who made it; without one, the first that is words.
+    let who = names.iter().find(|(_, c)| !c.id.is_empty()).or(names.first()).map(|(p, _)| *p);
+    b.artists = names.into_iter().filter(|(p, _)| Some(*p) == who).map(|(_, c)| c).collect();
     b
 }
 
@@ -201,26 +210,31 @@ fn is_count(text: &str) -> bool {
 pub fn song(
     video: &str,
     title: &str,
-    artists: &[String],
-    artist_id: &str,
+    artists: &[Credit],
     album: &str,
     album_id: &str,
     duration: f64,
     thumbnail: String,
     _is_video: bool,
 ) -> Track {
+    let names: Vec<&str> = artists.iter().map(|c| c.name.as_str()).collect();
     Track {
         id: format!("ytmusic:{video}"),
         title: crate::model::plain(title).chars().take(300).collect(),
-        artist: crate::model::plain(&artists.join(", ")).chars().take(180).collect(),
+        artist: crate::model::plain(&names.join(", ")).chars().take(180).collect(),
         album: album.chars().take(300).collect(),
         source: MUSIC.into(),
         location: format!("https://music.youtube.com/watch?v={video}"),
         thumbnail,
         duration,
         source_id: video.into(),
-        artist_id: artist_id.into(),
+        artist_id: artists.first().map(|c| c.id.clone()).unwrap_or_default(),
         album_id: album_id.into(),
+        credits: if artists.len() > 1 {
+            artists.iter().take(12).map(|c| Credit { name: crate::model::plain(&c.name).chars().take(180).collect(), id: c.id.clone() }).collect()
+        } else {
+            Vec::new()
+        },
         // Whether it is a music video is not a codec; the codec is learned when the
         // audio is fetched.
         explicit: false,
@@ -288,21 +302,11 @@ pub fn list_item(r: &Value) -> Option<Card> {
             Some(Kind::Song) => Kind::Song,
             _ => video_kind(watch),
         };
-        let artists = if b.artists.is_empty() {
-            b.plain
-                .iter()
-                .find(|t| !is_count(t))
-                .cloned()
-                .into_iter()
-                .collect()
-        } else {
-            b.artists.clone()
-        };
+        let artists = b.artists.clone();
         let mut track = song(
             video,
             &title,
             &artists,
-            &b.artist_id,
             &b.album,
             &b.album_id,
             b.duration,
@@ -355,21 +359,11 @@ pub fn two_row(r: &Value) -> Option<Card> {
             Some(Kind::Song) => Kind::Song,
             _ => video_kind(&nav["watchEndpoint"]),
         };
-        let artists = if b.artists.is_empty() {
-            b.plain
-                .iter()
-                .find(|t| !is_count(t))
-                .cloned()
-                .into_iter()
-                .collect()
-        } else {
-            b.artists
-        };
+        let artists = b.artists.clone();
         let track = song(
             video,
             &title,
             &artists,
-            &b.artist_id,
             &b.album,
             &b.album_id,
             b.duration,
@@ -439,6 +433,18 @@ fn more(header: &Value) -> String {
         .to_owned()
 }
 
+/// Where the whole of a shelf is, with what its page has to be asked for with.
+fn rest_of(endpoint: &Value) -> More {
+    let browse = &endpoint["browseEndpoint"];
+    let id = browse["browseId"].as_str().filter(|id| valid_id(id)).unwrap_or_default();
+    let params = browse["params"].as_str().filter(|_| !id.is_empty()).unwrap_or_default();
+    More { id: id.into(), params: params.into(), token: String::new() }
+}
+fn header_rest(header: &Value) -> More {
+    let button = rest_of(&header["moreContentButton"]["buttonRenderer"]["navigationEndpoint"]);
+    if button.is_empty() { rest_of(&header["title"]["runs"][0]["navigationEndpoint"]) } else { button }
+}
+
 /// Whether a shelf holds a list of songs (a record's tracks, an artist's top songs)
 /// rather than a row of tiles.
 #[derive(Debug)]
@@ -474,6 +480,7 @@ fn walk(v: &Value, out: &mut Vec<Found>, depth: usize) {
                                 title: runs(&header["title"]),
                                 cards: cards(&value["contents"]),
                                 more: more(header),
+                                rest: header_rest(header),
                             },
                             list: false,
                         });
@@ -488,6 +495,7 @@ fn walk(v: &Value, out: &mut Vec<Found>, depth: usize) {
                                     .as_str()
                                     .unwrap_or_default()
                                     .into(),
+                                rest: rest_of(&value["bottomEndpoint"]),
                             },
                             list: true,
                         });
@@ -504,9 +512,20 @@ fn walk(v: &Value, out: &mut Vec<Found>, depth: usize) {
                                     title: String::new(),
                                     cards: found,
                                     more: String::new(),
+                                    ..Shelf::default()
                                 },
                                 list: true,
                             });
+                        }
+                    }
+                    // What follows in a long list comes bare, without a shelf around it. A page of
+                    // shelves goes on the same way, and those are read as themselves.
+                    "continuationItems" => {
+                        let found = cards(value);
+                        if found.is_empty() {
+                            walk(value, out, depth + 1);
+                        } else {
+                            out.push(Found { shelf: Shelf { cards: found, ..Shelf::default() }, list: true });
                         }
                     }
                     "gridRenderer" | "gridContinuation" => {
@@ -515,6 +534,7 @@ fn walk(v: &Value, out: &mut Vec<Found>, depth: usize) {
                                 title: runs(&value["header"]["gridHeaderRenderer"]["title"]),
                                 cards: cards(&value["items"]),
                                 more: String::new(),
+                                ..Shelf::default()
                             },
                             list: false,
                         });
@@ -531,8 +551,7 @@ fn walk(v: &Value, out: &mut Vec<Found>, depth: usize) {
                                 video,
                                 &title,
                                 &b.artists,
-                                &b.artist_id,
-                                &b.album,
+                                                    &b.album,
                                 &b.album_id,
                                 b.duration,
                                 thumb.clone(),
@@ -564,6 +583,7 @@ fn walk(v: &Value, out: &mut Vec<Found>, depth: usize) {
                                 title: runs(&value["header"]["musicCardShelfHeaderBasicRenderer"]["title"]),
                                 cards: found,
                                 more: String::new(),
+                                ..Shelf::default()
                             },
                             list: false,
                         });
@@ -637,6 +657,16 @@ pub fn search(v: &Value) -> super::super::Found {
     found
 }
 
+/// One part of a list that goes on: its songs, its cards and where the next part is.
+pub fn rest(v: &Value) -> Rest {
+    let found = search(v);
+    Rest {
+        tracks: found.tracks,
+        cards: found.cards,
+        more: More { token: continuation(v).unwrap_or_default(), ..More::default() },
+    }
+}
+
 /// Home, as titled shelves. Empty shelves are left out.
 pub fn home(v: &Value) -> Vec<Shelf> {
     shelves(v)
@@ -698,16 +728,11 @@ fn panel_video(r: &Value) -> Option<Track> {
         return None;
     }
     let b = byline(&[&r["longBylineText"]]);
-    let artists = if b.artists.is_empty() {
-        b.plain.iter().find(|t| !is_count(t)).cloned().into_iter().collect()
-    } else {
-        b.artists
-    };
+    let artists = b.artists.clone();
     Some(song(
         video,
         &title,
         &artists,
-        &b.artist_id,
         &b.album,
         &b.album_id,
         duration(&runs(&r["lengthText"])).unwrap_or(b.duration),
@@ -825,6 +850,7 @@ pub fn page(v: &Value, id: &str) -> Page {
                 .collect();
             if page.tracks.is_empty() {
                 page.tracks = tracks;
+                page.rest = found.shelf.rest;
             } else {
                 page.shelves.push(found.shelf);
             }
@@ -1112,6 +1138,40 @@ mod tests {
                 .flat_map(|s| &s.cards)
                 .any(|c| matches!(c.kind, Kind::Album | Kind::Single))
         );
+    }
+
+    #[test]
+    fn an_artists_page_says_where_the_rest_is() {
+        let page = page(&fixture("artist_a.json"), "UC9ouIc5bVUPVzZ0X_JETPEA");
+        assert!(page.rest.id.starts_with("VL"), "{:?}", page.rest);
+        let records = page.shelves.iter().find(|s| s.cards.iter().any(|c| matches!(c.kind, Kind::Album | Kind::Single)) && !s.rest.is_empty()).expect("a shelf of records with more");
+        assert!(!records.rest.params.is_empty(), "a list of records is nothing without its params: {:?}", records.rest);
+    }
+
+    #[test]
+    fn everybody_a_song_is_by_is_known_with_their_page() {
+        let who = |name: &str, id: &str| if id.is_empty() { serde_json::json!({"text": name}) } else {
+            serde_json::json!({"text": name, "navigationEndpoint": {"browseEndpoint": {"browseId": id, "browseEndpointContextSupportedConfigs": {"browseEndpointContextMusicConfig": {"pageType": "MUSIC_PAGE_TYPE_ARTIST"}}}}})
+        };
+        let of = |runs: Vec<Value>| {
+            let v = serde_json::json!({"playlistItemData": {"videoId": "aaaaaaaaaaa"}, "flexColumns": [
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": "Low Tide"}]}}},
+                {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": runs}}}]});
+            list_item(&v).unwrap().track.unwrap()
+        };
+        let names = |t: &Track| t.credited().into_iter().map(|c| format!("{}={}", c.name, c.id)).collect::<Vec<_>>().join("|");
+        let t = of(vec![who("Song", ""), who(" \u{2022} ", ""), who("Ada", "UCa"), who(", ", ""), who("Bo", ""), who(" & ", ""), who("Cy", "UCc"), who(" \u{2022} ", ""), who("3M plays", ""), who(" \u{2022} ", ""), who("3:20", "")]);
+        assert_eq!((t.artist.as_str(), t.artist_id.as_str(), names(&t).as_str(), t.duration), ("Ada, Bo, Cy", "UCa", "Ada=UCa|Bo=|Cy=UCc", 200.));
+        // One name with a comma in it stays one, and needs no list of its own.
+        let t = of(vec![who("Tyler, The Creator", "UCt")]);
+        assert_eq!((names(&t).as_str(), t.credits.len()), ("Tyler, The Creator=UCt", 0));
+        // Nobody has a page: the words before the first dot.
+        let t = of(vec![who("Somebody", ""), who(" \u{2022} ", ""), who("1.2M views", "")]);
+        assert_eq!((names(&t).as_str(), t.artist_id.as_str()), ("Somebody=", ""));
+        assert!(Track::default().credited().is_empty());
+        // It is kept with the song.
+        let t = of(vec![who("Ada", "UCa"), who(" & ", ""), who("Cy", "UCc")]);
+        assert_eq!(serde_json::from_str::<Track>(&serde_json::to_string(&t).unwrap()).unwrap(), t);
     }
 
     #[test]

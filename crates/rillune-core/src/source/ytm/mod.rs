@@ -9,16 +9,25 @@
 
 pub mod parse;
 
-use super::{Card, Filter, Found, Page, Quality, Shelf, Stream, http};
+use super::{Card, Filter, Found, More, Page, Quality, Rest, Shelf, Stream, http};
 use crate::{model::Track, work::Ticket};
 use anyhow::{Context, Result};
 use serde_json::{Value, json};
 use std::{
+    collections::VecDeque,
     sync::Mutex,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 const API: &str = "https://music.youtube.com/youtubei/v1";
+/// Where the service is: the tests put one of their own in its place.
+fn api() -> String {
+    #[cfg(test)]
+    if let Some(base) = stand_in::base() {
+        return base;
+    }
+    API.into()
+}
 /// The web app's version. The service accepts versions for a long time after they
 /// ship, and the session refresh below picks up the current one when it can.
 const REMIX_VERSION: &str = "1.20251117.01.00";
@@ -84,22 +93,81 @@ fn remix_context() -> Value {
     json!({"client": {"clientName": "WEB_REMIX", "clientVersion": REMIX_VERSION, "hl": l.hl, "gl": l.gl}})
 }
 
+/// A search that is not answered by then has failed. What answers at all answers in under a
+/// second; what refuses takes up to ten.
+const PATIENCE: Duration = Duration::from_secs(12);
+/// How long searching rests after a refusal. Twice as long each time it is refused again.
+const REST: Duration = Duration::from_secs(60);
+const LONGEST_REST: Duration = Duration::from_secs(10 * 60);
+
+/// YouTube takes this network for a robot's, and answers no search from it for a while. It
+/// says so slowly, and asking more only makes it last longer.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Refused;
+impl std::fmt::Display for Refused {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YouTube Music is turning down searches from this network right now. That usually passes by itself: try again in a few minutes.")
+    }
+}
+impl std::error::Error for Refused {}
+/// It answered, but not with anything that can be read: another way in may still work.
+#[derive(Debug)]
+pub struct Unreadable;
+impl std::fmt::Display for Unreadable {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("YouTube Music answered with something unreadable")
+    }
+}
+impl std::error::Error for Unreadable {}
+
+/// Until when no search is sent, and how often in a row one was refused.
+static RESTING: Mutex<(Option<Instant>, u32)> = Mutex::new((None, 0));
+fn resting() -> std::sync::MutexGuard<'static, (Option<Instant>, u32)> {
+    RESTING.lock().unwrap_or_else(|p| p.into_inner())
+}
+fn refused() -> anyhow::Error {
+    let mut r = resting();
+    let rest = (REST * 2u32.pow(r.1.min(4))).min(LONGEST_REST);
+    // Several searches refused at once are one refusal.
+    if r.0.is_none_or(|until| until <= Instant::now()) {
+        *r = (Some(Instant::now() + rest), r.1 + 1);
+    }
+    Refused.into()
+}
+/// The listener asks again after a refusal: the pause it began is over.
+pub fn ask_again() {
+    resting().0 = None;
+}
+
+/// `search` is the one call the service refuses to a network it does not trust; the others
+/// go on being answered.
 fn post(endpoint: &str, body: Value, ticket: &Ticket) -> Result<Value> {
     anyhow::ensure!(!ticket.canceled(), "Canceled");
-    let response = http::client()
-        .post(format!("{API}/{endpoint}?prettyPrint=false"))
+    let search = endpoint.starts_with("search");
+    if search && resting().0.is_some_and(|until| until > Instant::now()) {
+        return Err(Refused.into());
+    }
+    let mut request = http::client()
+        .post(format!("{}/{endpoint}{}prettyPrint=false", api(), if endpoint.contains('?') { '&' } else { '?' }))
         .header("Origin", "https://music.youtube.com")
         .header("Referer", "https://music.youtube.com/")
         .header("X-Youtube-Client-Name", "67")
         .header("X-Youtube-Client-Version", REMIX_VERSION)
-        .json(&body)
-        .send()
-        .map_err(|e| anyhow::anyhow!(http::explain(&e)))?
-        .error_for_status()
-        .map_err(|e| anyhow::anyhow!(http::explain(&e)))?;
+        .json(&body);
+    if search {
+        request = request.timeout(PATIENCE);
+    }
+    let response = request.send().map_err(|e| anyhow::anyhow!(http::explain(&e)))?;
+    if search && matches!(response.status().as_u16(), 403 | 429) {
+        return Err(refused());
+    }
+    let response = response.error_for_status().map_err(|e| anyhow::anyhow!(http::explain(&e)))?;
     let bytes = http::body(response, ANSWER_LIMIT)?;
-    anyhow::ensure!(!ticket.canceled(), "Canceled");
-    serde_json::from_slice(&bytes).context("YouTube Music answered with something unreadable")
+    let answer = serde_json::from_slice(&bytes).map_err(|_| Unreadable)?;
+    if search {
+        *resting() = (None, 0);
+    }
+    Ok(answer)
 }
 
 fn clean_query(query: &str) -> String {
@@ -111,66 +179,98 @@ fn clean_query(query: &str) -> String {
         .collect()
 }
 
-/// One page of search results. `next` continues from a previous page's token.
-pub fn search(query: &str, filter: Filter, ticket: &Ticket) -> Result<Found> {
+/// What a search was answered with: the first page, and the token of the next.
+#[derive(Clone)]
+struct Answer {
+    found: Found,
+    next: Option<String>,
+}
+type Answers = VecDeque<(String, Instant, Answer)>;
+/// The last searches, whoever asked: the words of a song are looked for by the window, by
+/// autoplay and by the mixes, and the service counts every one.
+static ANSWERS: Mutex<Answers> = Mutex::new(VecDeque::new());
+const KEPT: usize = 60;
+const FRESH: Duration = Duration::from_secs(15 * 60);
+fn answers() -> std::sync::MutexGuard<'static, Answers> {
+    ANSWERS.lock().unwrap_or_else(|p| p.into_inner())
+}
+/// Let go of the answers of earlier searches.
+pub fn forget_searches() {
+    let mut kept = answers();
+    kept.clear();
+    kept.shrink_to_fit();
+}
+
+fn first_answer(query: &str, filter: Filter, ticket: &Ticket) -> Result<Answer> {
     let query = clean_query(query);
     if query.is_empty() {
-        return Ok(Found::default());
+        return Ok(Answer { found: Found::default(), next: None });
+    }
+    let l = locale();
+    let key = format!("{filter:?} {} {} {}", l.hl, l.gl, query.to_lowercase());
+    {
+        let mut kept = answers();
+        kept.retain(|(_, at, _)| at.elapsed() < FRESH);
+        if let Some((_, _, a)) = kept.iter().find(|(k, _, _)| *k == key) {
+            return Ok(a.clone());
+        }
     }
     let mut body = json!({"context": remix_context(), "query": query});
     if let Some(p) = params(filter) {
         body["params"] = json!(p.replace("%3D", "="));
     }
-    let answer = post("search", body, ticket)?;
-    let mut found = parse::search(&answer);
+    let v = post("search", body, ticket)?;
+    let mut found = parse::search(&v);
     found.tracks.retain(|t| !t.grey);
-    // A songs search answers twenty at a time; one more page gives the list some
-    // depth without making the first answer wait on the second.
-    if filter == Filter::Songs
-        && found.tracks.len() < 40
-        && let Some(token) = parse::continuation(&answer)
-        && !ticket.canceled()
-        && let Ok(more) = continue_search(&token, ticket)
-    {
-        let seen: std::collections::HashSet<String> =
-            found.tracks.iter().map(|t| t.id.clone()).collect();
-        found
-            .tracks
-            .extend(more.tracks.into_iter().filter(|t| !t.grey && !seen.contains(&t.id)));
+    let answer = Answer { found, next: parse::continuation(&v) };
+    if !answer.found.tracks.is_empty() || !answer.found.cards.is_empty() {
+        let mut kept = answers();
+        kept.push_front((key, Instant::now(), answer.clone()));
+        kept.truncate(KEPT);
     }
-    Ok(found)
+    // It is kept even for a search that is no longer wanted: the words may be typed again.
+    anyhow::ensure!(!ticket.canceled(), "Canceled");
+    Ok(answer)
+}
+
+/// One page of search results, from one request.
+pub fn search(query: &str, filter: Filter, ticket: &Ticket) -> Result<Found> {
+    first_answer(query, filter, ticket).map(|a| a.found)
+}
+
+/// Two pages of songs, for what picks from many.
+pub fn search_long(query: &str, ticket: &Ticket) -> Result<Vec<Track>> {
+    let (mut tracks, next) = search_first(query, Filter::Songs, ticket)?;
+    if let Some(token) = next
+        && !ticket.canceled()
+        && let Ok((more, _)) = search_more(&token, ticket)
+    {
+        let seen: std::collections::HashSet<String> = tracks.iter().map(|t| t.id.clone()).collect();
+        tracks.extend(more.into_iter().filter(|t| !seen.contains(&t.id)));
+    }
+    Ok(tracks)
+}
+
+/// The artists, records and playlists some words match, from one request: what a search shows
+/// beside the songs.
+pub fn overview(query: &str, ticket: &Ticket) -> Result<Vec<Card>> {
+    search(query, Filter::All, ticket).map(|f| f.cards)
 }
 
 /// The first page of songs alone, and the token of the next.
-pub fn search_first(query: &str, filter: Filter, ticket: &Ticket) -> Result<(Vec<crate::model::Track>, Option<String>)> {
-    let query = clean_query(query);
-    let mut body = json!({"context": remix_context(), "query": query});
-    if let Some(p) = params(filter) {
-        body["params"] = json!(p.replace("%3D", "="));
-    }
-    let answer = post("search", body, ticket)?;
-    let mut tracks = parse::search(&answer).tracks;
-    tracks.retain(|t| !t.grey);
-    Ok((tracks, parse::continuation(&answer)))
+pub fn search_first(query: &str, filter: Filter, ticket: &Ticket) -> Result<(Vec<Track>, Option<String>)> {
+    first_answer(query, filter, ticket).map(|a| (a.found.tracks, a.next))
 }
-/// The page after it.
-pub fn search_more(token: &str, ticket: &Ticket) -> Result<Vec<crate::model::Track>> {
-    continue_search(token, ticket).map(|f| f.tracks.into_iter().filter(|t| !t.grey).collect())
-}
-
-fn continue_search(token: &str, ticket: &Ticket) -> Result<Found> {
-    anyhow::ensure!(!ticket.canceled(), "Canceled");
-    let response = http::client()
-        .post(format!(
-            "{API}/search?prettyPrint=false&ctoken={t}&continuation={t}&type=next",
-            t = urlencode(token)
-        ))
-        .header("Origin", "https://music.youtube.com")
-        .json(&json!({"context": remix_context()}))
-        .send()?
-        .error_for_status()?;
-    let v: Value = serde_json::from_slice(&http::body(response, ANSWER_LIMIT)?)?;
-    Ok(parse::search(&v))
+/// The page after it, and the token of the one after that.
+pub fn search_more(token: &str, ticket: &Ticket) -> Result<(Vec<Track>, Option<String>)> {
+    let v = post(
+        &format!("search?ctoken={t}&continuation={t}&type=next", t = urlencode(token)),
+        json!({"context": remix_context()}),
+        ticket,
+    )?;
+    // The same token again would go round for ever.
+    let next = parse::continuation(&v).filter(|t| t != token);
+    Ok((parse::search(&v).tracks.into_iter().filter(|t| !t.grey).collect(), next))
 }
 
 fn urlencode(s: &str) -> String {
@@ -298,6 +398,25 @@ pub fn whole(id: &str, ticket: &Ticket) -> Result<Page> {
         "YouTube Music has nothing at that address"
     );
     Ok(page)
+}
+
+/// The next part of a list that `Page::rest` or `Shelf::rest` points to.
+pub fn rest(more: &More, ticket: &Ticket) -> Result<Rest> {
+    anyhow::ensure!(!more.is_empty(), "That is all of it.");
+    let body = if more.token.is_empty() {
+        let mut body = json!({"context": remix_context(), "browseId": more.id});
+        if !more.params.is_empty() {
+            body["params"] = json!(more.params.replace("%3D", "="));
+        }
+        body
+    } else {
+        json!({"context": remix_context(), "continuation": more.token})
+    };
+    let answer = post("browse", body, ticket)?;
+    let mut rest = parse::rest(&answer);
+    rest.tracks.retain(|t| !t.grey);
+    rest.cards.retain(|c| c.track.as_ref().is_none_or(|t| !t.grey));
+    Ok(rest)
 }
 
 /// The songs YouTube Music would play after this one.
@@ -572,6 +691,85 @@ pub fn flatten(shelves: &[Shelf]) -> (Vec<Track>, Vec<Card>) {
     (tracks, cards)
 }
 
+/// A YouTube Music on this computer, for tests: it answers as it is told to, as slowly as it
+/// is told to, and remembers what it was asked.
+#[cfg(test)]
+pub(crate) mod stand_in {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+        sync::{Arc, Mutex, MutexGuard},
+        time::{Duration, Instant},
+    };
+
+    static BASE: Mutex<Option<String>> = Mutex::new(None);
+    static ONE: Mutex<()> = Mutex::new(());
+    pub fn base() -> Option<String> {
+        BASE.lock().unwrap().clone()
+    }
+    /// What Google sends to a network it takes for a robot's.
+    pub const SORRY: &str = "<html><head><title>Sorry...</title></head><body><h1>We're sorry...</h1><p>... but your computer or network may be sending automated queries.</p></body></html>";
+    pub struct Service {
+        pub asked: Arc<Mutex<Vec<(Instant, String)>>>,
+        _one: MutexGuard<'static, ()>,
+    }
+    impl Service {
+        /// Which searches came, as "query" or "query|params".
+        pub fn count(&self) -> usize {
+            self.asked.lock().unwrap().len()
+        }
+    }
+    impl Drop for Service {
+        fn drop(&mut self) {
+            *BASE.lock().unwrap() = None;
+            *super::resting() = (None, 0);
+            super::forget_searches();
+        }
+    }
+    /// `answer` is given the path and the body, and gives a status, a body and how long it takes.
+    pub fn start(answer: impl Fn(&str, &str) -> (u16, String, Duration) + Send + Sync + 'static) -> Service {
+        let one = ONE.lock().unwrap_or_else(|p| p.into_inner());
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let base = format!("http://{}", listener.local_addr().unwrap());
+        let asked: Arc<Mutex<Vec<(Instant, String)>>> = Arc::default();
+        let (answer, log) = (Arc::new(answer), asked.clone());
+        std::thread::spawn(move || {
+            for socket in listener.incoming().flatten() {
+                let (answer, log) = (answer.clone(), log.clone());
+                std::thread::spawn(move || {
+                    let mut socket = socket;
+                    let mut lines = BufReader::new(socket.try_clone().unwrap());
+                    let (mut path, mut line, mut length) = (String::new(), String::new(), 0);
+                    while lines.read_line(&mut line).is_ok_and(|n| n > 2) {
+                        if path.is_empty() {
+                            path = line.split(' ').nth(1).unwrap_or_default().to_owned();
+                        }
+                        if let Some(n) = line.to_ascii_lowercase().strip_prefix("content-length:") {
+                            length = n.trim().parse().unwrap();
+                        }
+                        line.clear();
+                    }
+                    let mut body = vec![0; length];
+                    let _ = lines.read_exact(&mut body);
+                    let body = String::from_utf8_lossy(&body).into_owned();
+                    log.lock().unwrap().push((Instant::now(), format!("{path} {body}")));
+                    let (status, text, wait) = answer(&path, &body);
+                    std::thread::sleep(wait);
+                    let _ = write!(socket, "HTTP/1.1 {status} X\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{text}", text.len());
+                });
+            }
+        });
+        *BASE.lock().unwrap() = Some(base);
+        *super::resting() = (None, 0);
+        super::forget_searches();
+        Service { asked, _one: one }
+    }
+    /// A saved answer of the service.
+    pub fn saved(name: &str) -> String {
+        std::fs::read_to_string(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../tests/fixtures/ytm").join(name)).unwrap()
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -604,6 +802,97 @@ mod tests {
         let page = r#"x ytcfg.set({"VISITOR_DATA":"Cgt0b2tlbg%3D%3D","X":1})"#;
         assert_eq!(between(page, "\"VISITOR_DATA\":\"", "\"").as_deref(), Some("Cgt0b2tlbg%3D%3D"));
         assert_eq!(between("nothing", "\"VISITOR_DATA\":\"", "\""), None);
+    }
+
+    #[test]
+    fn the_same_words_are_asked_for_once_whoever_asks() {
+        let service = stand_in::start(|_, _| (200, stand_in::saved("search_songs.json"), Duration::ZERO));
+        let ticket = Ticket::detached();
+        let first = search("Low Tide", Filter::Songs, &ticket).unwrap();
+        assert!(!first.tracks.is_empty());
+        assert_eq!(search(" low tide ", Filter::Songs, &ticket).unwrap(), first);
+        assert_eq!(service.count(), 1);
+        search("low tide", Filter::Albums, &ticket).unwrap();
+        assert_eq!(service.count(), 2, "another filter is another question");
+        forget_searches();
+        search("low tide", Filter::Songs, &ticket).unwrap();
+        assert_eq!(service.count(), 3);
+    }
+
+    #[test]
+    fn a_rest_after_a_refusal_grows_and_ends() {
+        let _service = stand_in::start(|_, _| (403, stand_in::SORRY.into(), Duration::ZERO));
+        let left = || resting().0.map_or(Duration::ZERO, |until| until.saturating_duration_since(Instant::now()));
+        let ticket = Ticket::detached();
+        let mut before = Duration::ZERO;
+        for _ in 0..3 {
+            assert!(search("a", Filter::Songs, &ticket).unwrap_err().is::<Refused>());
+            assert!(left() > before && left() <= LONGEST_REST, "{:?}", left());
+            before = left();
+            ask_again();
+        }
+        // An artist's page is another matter, and is not held up by it.
+        search("a", Filter::Songs, &ticket).unwrap_err();
+        assert!(!page("UC9ouIc5bVUPVzZ0X_JETPEA", &ticket).unwrap_err().is::<Refused>());
+    }
+
+    #[test]
+    fn a_long_list_is_followed_part_by_part_to_its_end() {
+        let row = |n: usize| json!({"musicResponsiveListItemRenderer": {"playlistItemData": {"videoId": format!("video{n:06}")}, "flexColumns": [
+            {"musicResponsiveListItemFlexColumnRenderer": {"text": {"runs": [{"text": format!("Song {n}")}]}}}]}});
+        let service = stand_in::start(move |path, body| {
+            assert!(path.starts_with("/browse"));
+            let v: Value = serde_json::from_str(body).unwrap();
+            let part = match v["continuation"].as_str() {
+                None => {
+                    assert_eq!((v["browseId"].as_str(), v["params"].as_str()), (Some("VLOLAK5uy_all"), Some("ggMCCAI=")), "asked for as the page said");
+                    0
+                }
+                Some(token) => token.strip_prefix("part").unwrap().parse::<usize>().unwrap(),
+            };
+            let mut rows: Vec<Value> = (part * 100..part * 100 + 100).map(row).collect();
+            if part < 2 {
+                rows.push(json!({"continuationItemRenderer": {"continuationEndpoint": {"continuationCommand": {"token": format!("part{}", part + 1)}}}}));
+            }
+            let list = if part == 0 { json!({"contents": [{"musicPlaylistShelfRenderer": {"contents": rows}}]}) } else { json!({"onResponseReceivedActions": [{"appendContinuationItemsAction": {"continuationItems": rows}}]}) };
+            (200, list.to_string(), Duration::ZERO)
+        });
+        let ticket = Ticket::detached();
+        let mut more = More { id: "VLOLAK5uy_all".into(), params: "ggMCCAI%3D".into(), token: String::new() };
+        let mut all = Vec::new();
+        while !more.is_empty() {
+            let part = rest(&more, &ticket).unwrap();
+            assert_eq!(part.tracks.len(), 100);
+            all.extend(part.tracks);
+            more = part.more;
+        }
+        assert_eq!((all.len(), service.count()), (300, 3));
+        assert_eq!(all[299].title, "Song 299");
+        assert!(rest(&more, &ticket).is_err(), "there is nothing after the end");
+    }
+
+    #[test]
+    #[ignore = "reaches music.youtube.com"]
+    fn live_an_artist_has_all_their_songs_and_records() {
+        let ticket = Ticket::detached();
+        let artist = page("UC_kRDKYrUlrbtrSiyu5Tflg", &ticket).unwrap();
+        println!("{}: {} songs, more: {:?}", artist.title, artist.tracks.len(), artist.rest);
+        let began = Instant::now();
+        let first = rest(&artist.rest, &ticket).unwrap();
+        println!("  the songs: {} in {:?}, more: {}", first.tracks.len(), began.elapsed(), !first.more.is_empty());
+        assert!(first.tracks.len() > artist.tracks.len());
+        assert!(first.tracks.iter().any(|t| t.credits.len() > 1));
+        if !first.more.is_empty() {
+            let second = rest(&first.more, &ticket).unwrap();
+            println!("  after them: {}, more: {}", second.tracks.len(), !second.more.is_empty());
+            assert!(!second.tracks.is_empty());
+        }
+        for s in &artist.shelves {
+            let all = if s.rest.is_empty() { None } else { rest(&s.rest, &ticket).ok().map(|r| (r.cards.len(), r.tracks.len(), !r.more.is_empty())) };
+            println!("  {}: {} shown, all: {all:?}", s.title, s.cards.len());
+        }
+        let albums = artist.shelves.iter().find(|s| s.title == "Albums").unwrap();
+        assert!(rest(&albums.rest, &ticket).unwrap().cards.len() >= albums.cards.len());
     }
 
     /// Runs against the live service; `cargo test -- --ignored` to include it.

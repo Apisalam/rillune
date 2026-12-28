@@ -2,7 +2,10 @@
 //! search over everything, playlists that can be worked with, the outline of a song, other
 //! devices, downloads, and how the app looks.
 
-use crate::player::{Inner, at, hold, number, text, tracks, whole};
+use crate::{
+    find::Finding,
+    player::{Inner, at, hold, number, text, tracks, whole},
+};
 use anyhow::{Context, Result, bail};
 use rillune_core::{
     audio::{Command, State},
@@ -15,7 +18,7 @@ use rillune_core::{
     model::{Track, digest},
     playlist, provider,
     render::{self, Options},
-    source::{Card, Filter, Kind, Quality, Shelf, archive, soundcloud, subsonic, ytm},
+    source::{Card, Filter, Kind, More as Onward, Quality, Rest, Shelf, ytm},
     spectrum, stats, storage, theme,
     transfers::{Item, Place, Stage as Step, Transfers},
     work::Ticket,
@@ -26,7 +29,7 @@ use std::{
     collections::{HashMap, HashSet},
     path::PathBuf,
     sync::{
-        Mutex,
+        Arc, Mutex,
         atomic::{AtomicBool, AtomicU64, Ordering},
     },
     time::Duration,
@@ -128,7 +131,20 @@ pub(crate) struct More {
     folder: Mutex<PathBuf>,
     wifi: AtomicBool,
     bars: Mutex<Vec<f32>>,
+    /// What is looked for in the app, and by a car or a voice.
+    pub finding: Arc<Finding>,
+    pub spoken: Arc<Finding>,
+    pub desk: crate::decks::Desk,
+    /// What Automix plays, and what is loaded for it.
+    pub set: Mutex<crate::set::Set>,
+    /// Answers in the services' place, in a test.
+    #[cfg(test)]
+    pub instead: Mutex<Option<Services>>,
+    #[cfg(test)]
+    pub brought: Mutex<Option<rillune_core::mix::decks::Fetch>>,
 }
+#[cfg(test)]
+pub(crate) type Services = Arc<dyn Fn(crate::find::Part, &str) -> Result<crate::find::Got> + Send + Sync>;
 const BARS: usize = 40;
 const OUTLINE: usize = 96;
 
@@ -146,6 +162,7 @@ impl Inner {
     }
     /// Music that begins is remembered with what it is played from.
     pub(crate) fn played_from(&self, v: &Value, list: &[Track]) {
+        self.another_set();
         let f = &v["from"];
         let from = (!text(f, "kind").is_empty()).then(|| From {
             kind: text(f, "kind").into(),
@@ -206,7 +223,13 @@ impl Inner {
         let store = hold(&self.store);
         match kind {
             "album" => store.group_songs("Album", key).unwrap_or_default(),
-            "artist" => store.group_songs("Artist", key).unwrap_or_default(),
+            // Theirs alone, and those they share with others, as "groups" counts them.
+            "artist" => {
+                let mut list = store.group_songs("Artist", key).unwrap_or_default();
+                let shared = format!("{key}, ");
+                list.extend(store.page(key, "", "Title", 0, 500).unwrap_or_default().into_iter().filter(|t| if t.credits.is_empty() { t.artist.starts_with(&shared) } else { t.credits.iter().any(|c| c.name == key) }));
+                rillune_core::recommend::unique_ids(list)
+            }
             "liked" => whole(&store, "Liked", "Added (newest)", 2000).unwrap_or_default(),
             "local" => whole(&store, "Local", "Title", 5000).unwrap_or_default(),
             "playlist" => store.playlist(key.parse().unwrap_or_default()).unwrap_or_default(),
@@ -219,7 +242,7 @@ impl Inner {
         }
     }
     /// Downloads wait: the listener is offline, or on a network that costs something.
-    fn held_back(&self) -> bool {
+    pub(crate) fn held_back(&self) -> bool {
         let offline = hold(&self.settings).offline;
         offline || hold(&self.more.phone).wifi_only && !self.more.wifi.load(Ordering::Relaxed)
     }
@@ -367,8 +390,14 @@ impl Inner {
         let file = t.cover.clone().filter(|c| c.is_file()).or_else(|| library::kept_thumbnail(t, &dir)).or_else(|| library::thumbnail(t, &dir, &rillune_core::work::Ticket::detached()).ok().flatten())?;
         library::cover_vivid(&file)
     }
+    /// A part of a list, its songs as the library knows them.
+    pub(crate) fn part(&self, mut part: Rest) -> Value {
+        let _ = hold(&self.store).ingest_all(&part.tracks);
+        part.tracks = self.known(part.tracks);
+        json!(part)
+    }
     fn shelf_of(cards: Vec<Card>, title: &str) -> Shelf {
-        Shelf { title: title.into(), cards, more: String::new() }
+        Shelf { title: title.into(), cards, more: String::new(), ..Shelf::default() }
     }
 
     /// The requests of this file; `None` is one it does not know.
@@ -465,7 +494,17 @@ impl Inner {
                     let back = hold(&self.more.phone).back_in.iter().find(|b| b.kind == kind && b.key == key).cloned().unwrap_or_else(|| Back { kind: kind.into(), key: key.into(), song: key.into(), ..Back::default() });
                     let mut list = self.songs_of(kind, key);
                     if list.is_empty() && kind == "remote" {
-                        list = self.known(ytm::page(key, ticket)?.tracks);
+                        let page = ytm::page(key, ticket)?;
+                        list = page.tracks;
+                        // An artist's page begins with five songs, and the one that played may be further on.
+                        if !page.rest.is_empty()
+                            && !list.iter().any(|t| t.id == back.song)
+                            && let Ok(part) = ytm::rest(&page.rest, ticket)
+                        {
+                            list.extend(part.tracks);
+                            list = rillune_core::recommend::unique_ids(list);
+                        }
+                        list = self.known(list);
                         let _ = hold(&self.store).ingest_all(&list);
                     }
                     if list.is_empty() {
@@ -535,7 +574,12 @@ impl Inner {
                     ok()
                 }
                 // ---- finding
-                "find" => self.find(text(v, "query").trim(), text(v, "filter"), ticket),
+                "find" | "find_turn" | "find_more" | "find_page" | "find_whole" => self.finds(what, v),
+                // The next part of a list that a page or a shelf only began.
+                "rest" => {
+                    let more: Onward = serde_json::from_value(v["more"].clone()).context("That does not lead anywhere.")?;
+                    Ok(self.part(ytm::rest(&more, ticket)?))
+                }
                 "around" => {
                     let shelves = match text(v, "what") {
                         "Charts" => {
@@ -812,7 +856,8 @@ impl Inner {
                     let streak = (0..).take_while(|n| days.contains(&(first - n))).count();
                     let songs: Vec<Value> = r.songs.iter().map(|(t, n)| json!({"track": t, "plays": n})).collect();
                     let art = |name: &str| r.songs.iter().find(|(t, _)| t.artist.trim() == name).map(|(t, _)| artwork(t)).unwrap_or_default();
-                    let artists: Vec<Value> = r.artists.iter().map(|(name, n, _)| json!({"name": name, "plays": n, "thumbnail": art(name)})).collect();
+                    let page_of = |name: &str| r.songs.iter().flat_map(|(t, _)| t.credited()).find(|c| c.name.trim() == name && !c.id.is_empty()).map(|c| c.id).unwrap_or_default();
+                    let artists: Vec<Value> = r.artists.iter().map(|(name, n, _)| json!({"name": name, "id": page_of(name), "plays": n, "thumbnail": art(name)})).collect();
                     Ok(json!({"plays": r.plays, "seconds": r.seconds, "songs": songs, "artists": artists, "song_count": r.distinct_songs, "artist_count": r.distinct_artists, "hours": hours, "streak": streak}))
                 }
                 _ => bail!("\u{0}"),
@@ -833,76 +878,6 @@ impl Inner {
         });
         self.more.looking.store(false, Ordering::Release);
         self.raise();
-    }
-
-    /// Everything that answers to some words: the best match, songs, cards and what is here.
-    fn find(&self, query: &str, filter: &str, ticket: &Ticket) -> Result<Value> {
-        if query.is_empty() {
-            return Ok(json!({}));
-        }
-        let offline = hold(&self.settings).offline;
-        let mine = hold(&self.store).page(query, "Local", "Title", 0, 30)?;
-        let listed: Vec<Value> = hold(&self.store).playlist_picks()?.into_iter().filter(|(_, n, _)| n.to_lowercase().contains(&query.to_lowercase())).take(6).map(|(id, name, n)| json!({"id": id, "name": name, "count": n})).collect();
-        if filter == "Yours" || offline {
-            let all = hold(&self.store).page(query, "", "Title", 0, 60)?;
-            return Ok(json!({"tracks": all, "mine": [], "lists": listed, "albums": [], "artists": [], "playlists": []}));
-        }
-        // The listener's own TIDAL, as their subscription has it.
-        if filter == rillune_core::source::tidal::SOURCE {
-            use rillune_core::source::{Kind, tidal};
-            let tidal = tidal::catalogue();
-            // Songs, artists, records and playlists, asked at the same time.
-            let (found, cards) = std::thread::scope(|s| {
-                let cards = s.spawn(|| tidal.cards(&self.data, query).unwrap_or_default());
-                (tidal.search(&self.data, query), cards.join().unwrap_or_default())
-            });
-            let of = |k: Kind| cards.iter().filter(|c| c.kind == k).cloned().collect::<Vec<Card>>();
-            return Ok(json!({"tracks": self.known(found?), "mine": [], "lists": [], "albums": of(Kind::Album), "artists": of(Kind::Artist), "playlists": of(Kind::Playlist), "tidal": true}));
-        }
-        if filter == soundcloud::SOURCE {
-            let found = soundcloud::search(query, ticket)?;
-            let _ = hold(&self.store).ingest_all(&found);
-            return Ok(json!({"tracks": self.known(found), "mine": [], "lists": [], "albums": [], "artists": [], "playlists": []}));
-        }
-        let wants = |f: &str| filter.is_empty() || filter == "All" || filter == f;
-        let ask = |f: Filter, on: bool| if on { ytm::search(query, f, ticket) } else { Ok(Default::default()) };
-        let (songs, albums, artists, playlists, server, archive, cloud) = std::thread::scope(|s| {
-            let songs = s.spawn(|| ask(Filter::Songs, wants("Songs")));
-            let albums = s.spawn(|| ask(Filter::Albums, wants("Albums")));
-            let artists = s.spawn(|| ask(Filter::Artists, wants("Artists")));
-            let playlists = s.spawn(|| ask(Filter::Playlists, wants("Playlists")));
-            let server = s.spawn(|| if subsonic::signed_in() && wants("Songs") { subsonic::search(query, ticket).unwrap_or_default() } else { Vec::new() });
-            let old = s.spawn(|| match filter {
-                "Archive" => archive::search(query, ticket).unwrap_or_default(),
-                _ => Vec::new(),
-            });
-            let cloud = s.spawn(|| if filter.is_empty() || filter == "All" { soundcloud::search(query, ticket).unwrap_or_default() } else { Vec::new() });
-            let none = || Err(anyhow::anyhow!("The search broke off."));
-            (songs.join().unwrap_or_else(|_| none()), albums.join().unwrap_or_else(|_| none()), artists.join().unwrap_or_else(|_| none()), playlists.join().unwrap_or_else(|_| none()), server.join().unwrap_or_default(), old.join().unwrap_or_default(), cloud.join().unwrap_or_default())
-        });
-        // What is here is an answer even when the service gives none.
-        let all = [&songs, &albums, &artists, &playlists];
-        if all.iter().all(|r| r.is_err()) && mine.is_empty() && server.is_empty() && listed.is_empty() && archive.is_empty() && cloud.is_empty() {
-            return songs.map(|_| Value::Null);
-        }
-        let (mut list, cards) = (songs.unwrap_or_default().tracks, |r: Result<rillune_core::source::Found>, n: usize| r.unwrap_or_default().cards.into_iter().take(n).collect::<Vec<Card>>());
-        let many = !filter.is_empty() && filter != "All";
-        let (albums, artists, playlists) = (cards(albums, if many { 40 } else { 10 }), cards(artists, if many { 40 } else { 8 }), cards(playlists, if many { 40 } else { 8 }));
-        list.splice(0..0, server.into_iter().take(5));
-        list.extend(archive);
-        let cloud: Vec<Track> = cloud.into_iter().take(6).collect();
-        let _ = hold(&self.store).ingest_all(&list);
-        let _ = hold(&self.store).ingest_all(&cloud);
-        let plain = |s: &str| s.to_lowercase().chars().filter(|c| c.is_alphanumeric()).collect::<String>();
-        let words = plain(query);
-        let best = if many {
-            Value::Null
-        } else if let Some(a) = artists.first().filter(|a| plain(&a.title) == words || list.first().is_none_or(|t| plain(&t.title) != words && plain(&a.title).starts_with(&words))) {
-            json!({"card": a})
-        } else {
-            list.first().map_or(Value::Null, |t| json!({"track": t}))
-        };
-        Ok(json!({"best": best, "tracks": self.known(list), "cloud": self.known(cloud), "mine": if many { Vec::new() } else { mine.into_iter().take(4).collect::<Vec<_>>() }, "lists": listed, "albums": albums, "artists": artists, "playlists": playlists}))
     }
 }
 

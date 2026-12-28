@@ -6,6 +6,7 @@ import 'package:file_picker/file_picker.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'decks.dart';
 import 'home.dart';
 import 'imports.dart';
 import 'parts.dart';
@@ -63,25 +64,33 @@ class _SettingsState extends State<SettingsScreen> {
   static final all = <(String, String, Widget Function())>[
     ('Colour mode', 'Look, dark, light, theme', () => const LookScreen()),
     ('Accent', 'Look, colour', () => const LookScreen()),
+    ('Songs may change the accent', 'Look, colour, cover', () => const LookScreen()),
     ('Performance mode', 'Look, battery, animations, motion', () => const LookScreen()),
     ('Corners and rows', 'Look, density, round', () => const LookScreen()),
     ('Size of everything', 'Look, text, font', () => const LookScreen()),
     ('Home', 'Order and what is shown', () => const HomeSettings()),
     ('Crossfade', 'Sound and playing', () => const PlayingSettings()),
+    ('Automix', 'Sound and playing, mix, DJ, crossfade, beat', () => const PlayingSettings()),
+    ('Decks', 'Mix by hand, DJ, two songs, beat, fader', () => const DecksScreen()),
     ('Even loudness', 'Sound and playing, normalise', () => const PlayingSettings()),
     ('Equaliser', 'Sound Lab, speed, pitch, reverb, echo', () => const PlayingSettings()),
     ('Keep playing similar songs', 'Autoplay', () => const PlayingSettings()),
     ('Work offline', 'Sound and playing', () => const PlayingSettings()),
     ('Lyrics size and typeface', 'Lyrics', () => const LyricsSettings()),
     ('Translation', 'Lyrics, language', () => const LyricsSettings()),
+    ('Bars under the words', 'Lyrics, karaoke, visualizer', () => const LyricsSettings()),
     ('Music server', 'Navidrome, Jellyfin, Subsonic', () => const ServicesScreen()),
     ('Last.fm', 'Scrobble', () => const ServicesScreen()),
     ('Play the best copy', 'Music and services', () => const ServicesScreen()),
+    ('Fill in what files leave out', 'Music and services, MusicBrainz, artist, album, cover', () => const ServicesScreen()),
     ('Music on this phone', 'Files, folders, scan', () => const FilesScreen()),
     ('Import a playlist', 'Spotify, YouTube, SoundCloud, Apple Music, Deezer, file', () => const ImportScreen()),
     ('Downloads', 'Quality, format, Wi-Fi', () => const StorageScreen()),
+    ('Only over Wi-Fi', 'Downloads, mobile data', () => const StorageScreen()),
+    ('With my sound', 'Downloads, Sound Lab', () => const StorageScreen()),
     ('Storage', 'Cache, clear', () => const StorageScreen()),
     ('Updates', 'About, version', () => const AboutScreen()),
+    ('Look for updates', 'About, GitHub', () => const AboutScreen()),
     ('Open-source licences', 'About', () => const AboutScreen()),
     ('First steps again', 'Welcome, setup', () => const AboutScreen()),
     ('Stats', 'What you played', () => const StatsScreen()),
@@ -102,7 +111,7 @@ class _SettingsState extends State<SettingsScreen> {
         final found = [for (final a in all) if (plainWords('${a.$1} ${a.$2}').contains(plainWords(find))) a];
         return [
           Padding(padding: const EdgeInsets.fromLTRB(16, 0, 16, 12), child: Field(field, icon: 'search', auto: true, hint: 'Accent, crossfade, Wi-Fi…', onChanged: (_) => setState(() {}))),
-          if (found.isEmpty) const Nothing('Nothing found', 'No setting has these words.', icon: 'search', small: true) else Group([for (final f in found) Entry(f.$1, note: f.$2, onTap: () => go(context, f.$3()))]),
+          if (found.isEmpty) const Nothing('Nothing found', 'No setting has these words.', icon: 'search', small: true) else Group([for (final f in found) Entry(f.$1, note: f.$2, onTap: () => f.$1 == 'Decks' ? openDecks(context) : go(context, f.$3()))]),
         ];
       }
       final fade = (s['crossfade'] as num? ?? 0).toDouble();
@@ -399,26 +408,27 @@ class _PlayingState extends State<PlayingSettings> {
         return [
           Group([
             Entry('Sound Lab', icon: 'equalizer', note: 'Equaliser, speed, reverb, presets', onTap: () => soundSheet(context)),
+            Entry('Decks', icon: 'decks', note: 'Mix two songs by hand', onTap: () => openDecks(context)),
             Entry('Sleep timer', icon: 'moon', note: App.it.playing.sleep.isEmpty ? 'Off' : App.it.playing.sleep, onTap: () => go(context, const SleepScreen())),
             Entry('Play on', icon: 'devices', note: 'Bluetooth, televisions, speakers', onTap: () => playOnSheet(context)),
           ]),
           gap,
-          Group(pad: const EdgeInsets.fromLTRB(16, 12, 16, 4), [
-            Row(children: [Expanded(child: Text('Crossfade', style: t.t1)), Text(v < .25 ? 'Off' : '${v.toStringAsFixed(1)} s', style: t.t2.merge(t.digits))]),
-            Line(v, low: 0, high: 12, label: 'Crossfade', say: (x) => x < .25 ? 'Off' : '${x.toStringAsFixed(1)} seconds', onChanged: (x) => setState(() => fade = (x * 2).round() / 2), onEnd: (x) async {
+          Group([
+            Padding(padding: const EdgeInsets.fromLTRB(16, 12, 16, 0), child: Row(children: [Expanded(child: Text('Crossfade', style: t.t1)), Text(v < .25 ? 'Off' : '${v.toStringAsFixed(1)} s', style: t.t2.merge(t.digits))])),
+            Padding(padding: const EdgeInsets.symmetric(horizontal: 16), child: Line(v, low: 0, high: 12, label: 'Crossfade', say: (x) => x < .25 ? 'Off' : '${x.toStringAsFixed(1)} seconds', onChanged: (x) => setState(() => fade = (x * 2).round() / 2), onEnd: (x) async {
               await App.it.set('crossfade', (x * 2).round() / 2);
               if (mounted) setState(() => fade = null);
-            }),
+            })),
+            flag('automix', 'Automix', 'Where two songs fit, the beat of one runs into the beat of the next. Records stay as they were made.'),
           ]),
+          words(context, 'Rillune listens to your songs for Automix on this phone itself. TIDAL\'s are never analysed, mixed or kept: they play as they are.'),
           gap,
           Group([
             flag('normalize', 'Even loudness', 'Songs are as loud as each other'),
-            flag('automix', 'Automix', 'Where two songs fit, the beat of one runs into the beat of the next. Records stay as they were made.'),
             flag('autoplay', 'Keep playing similar songs', 'When the queue ends'),
             flag('best_copy', 'Play the best copy', 'Your own file or server first'),
             flag('offline', 'Work offline', 'Only what is on this phone'),
           ]),
-          words(context, 'Rillune listens to your songs for Automix on this phone itself. TIDAL\'s are never analysed, mixed or kept: they play as they are.'),
         ];
       });
 }

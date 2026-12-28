@@ -14,6 +14,10 @@ import 'tone.dart';
 
 typedef Track = Map<String, dynamic>;
 
+/// Somebody a song is by, and the service's id of their page: empty where they have none, or
+/// none that is known, and are looked for by name.
+typedef Credit = ({String name, String id});
+
 extension TrackWords on Track {
   String get id => '${this['id'] ?? ''}';
   String get title => '${this['title'] ?? ''}';
@@ -21,9 +25,21 @@ extension TrackWords on Track {
   String get album => '${this['album'] ?? ''}';
   String get source => '${this['source'] ?? ''}';
 
-  /// TIDAL's own page of the song's record and artist, for a song of TIDAL's.
+  /// TIDAL's own page of the song's record, for a song of TIDAL's.
   String get albumPage => '${this['album_id'] ?? ''}'.startsWith('tidal:') ? '${this['album_id']}' : '';
-  String get artistPage => '${this['artist_id'] ?? ''}'.startsWith('tidal:') ? '${this['artist_id']}' : '';
+
+  /// Everybody the song is by, in order. A song with one line of names is not cut at its
+  /// commas: "Tyler, The Creator" is one.
+  List<Credit> get credits {
+    // An artist's page at YouTube Music, or at TIDAL.
+    String page(dynamic id) => '$id'.startsWith('UC') || '$id'.startsWith('tidal:') ? '$id' : '';
+    final several = [for (final c in this['credits'] as List? ?? const []) if ('${(c as Map)['name'] ?? ''}'.trim().isNotEmpty) (name: '${c['name']}', id: page(c['id']))];
+    if (several.isNotEmpty) return several;
+    return artist.trim().isEmpty ? const [] : [(name: artist, id: page(this['artist_id']))];
+  }
+
+  /// The page of the first of them.
+  String get artistPage => credits.firstOrNull?.id ?? '';
 
   /// A song's picture: from the service, or the one inside the file.
   String get art {
@@ -122,6 +138,9 @@ class Playing extends ChangeNotifier {
   Track? get track => (_s['track'] as Map?)?.cast<String, dynamic>();
   bool get playing => _s['playing'] == true;
   bool get loading => _s['loading'] == true;
+
+  /// Whether what plays are the decks.
+  bool get decks => _s['decks'] == true;
   bool get shuffle => _s['shuffle'] == true;
   bool get smart => _s['smart'] == true;
   int get repeat => (_s['repeat'] as num? ?? 0).toInt();
@@ -476,7 +495,10 @@ class App extends ChangeNotifier {
       // another app may have taken it without a word, so a press on the lock screen or in
       // Control Centre found a dead output.
       final idle = Platform.isIOS && !playing.playing && _quietSince != null && DateTime.now().difference(_quietSince!) > const Duration(seconds: 20);
-      if ((_stale || idle) && _sounding.contains(what)) {
+      // The decks have an output of their own, which wants the session as well.
+      final decks = what == 'decks_open' || what == 'decks_do' && (more['ask'] == 'play' || more['ask'] == 'mix');
+      if (Platform.isIOS && what == 'decks_open') await (await AudioSession.instance).setActive(true);
+      if ((_stale || idle) && _sounding.contains(what) || _stale && decks) {
         _stale = false;
         _quietSince = null;
         await (await AudioSession.instance).setActive(true);

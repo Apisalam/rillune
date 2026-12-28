@@ -276,15 +276,16 @@ fn sound_page(app: &App) -> Groups {
     playing.push(switch("remote_host", "Your phone may steer this computer", format!("Rillune on a phone on the same Wi-Fi plays, skips and picks songs here, after you allow it once with a code this computer shows.{reach}"), s.remote_host));
     let source = lyrics::Provider::from_key(&s.lyrics_source).map_or(lyrics::AUTO, lyrics::Provider::key);
     vec![
-        group("Playing", playing),
         group(
             "From song to song",
             vec![
+                switch("automix", "Automix", "Songs run into each other on the beat, where two fit. Records stay as they were made.", s.automix),
                 Pref { number: s.crossfade, low: 0., high: 12., value: shared(&if s.crossfade < 0.5 { "Off".to_owned() } else { format!("{:.0} s", s.crossfade) }), ..row("slider", "crossfade", "Crossfade", "Songs run into each other. Off, they follow without a gap.") },
-                switch("automix", "Automix", "Where two songs fit, the beat of one runs into the beat of the next. Records stay as they were made.", s.automix),
                 switch("normalize", "Even loudness", "Brings every song to a similar level.", s.normalize),
+                button("decks", "Decks", "Mix two songs by hand.", "Open", false),
             ],
         ),
+        group("Playing", playing),
         group(
             "What comes next",
             vec![
@@ -639,7 +640,6 @@ fn page(app: &App, tab: usize, more: bool) -> Groups {
     }
 }
 
-/// The rows of every page that hold all the words looked for.
 /// Only Windows has it: macOS and Linux give no program an output to itself this way.
 fn exclusive(app: &App) -> Option<Pref> {
     if !cfg!(windows) {
@@ -653,6 +653,15 @@ fn exclusive(app: &App) -> Option<Pref> {
     };
     Some(switch("exclusive", "Exclusive mode", note, on))
 }
+/// What else a setting is looked for by.
+fn also(key: &str) -> &'static str {
+    match key {
+        "automix" | "crossfade" => "automix mix dj crossfade fade transition blend beat",
+        "decks" => "automix mix dj turntable transition blend beat",
+        _ => "",
+    }
+}
+/// The rows of every page that hold all the words looked for.
 fn found(app: &App, words: &str) -> Groups {
     let words: Vec<String> = words.to_lowercase().split_whitespace().map(str::to_owned).collect();
     let mut out = Groups::new();
@@ -660,7 +669,7 @@ fn found(app: &App, words: &str) -> Groups {
         let mut rows = Vec::new();
         for (title, group) in page(app, tab, true) {
             for r in group {
-                let text = format!("{title} {} {} {name}", r.label, if r.kind == "text" { "" } else { r.note.as_str() }).to_lowercase();
+                let text = format!("{title} {} {} {} {name}", r.label, also(&r.key), if r.kind == "text" { "" } else { r.note.as_str() }).to_lowercase();
                 let twice = r.key == "exclusive" && tab > 0 && out.iter().any(|(_, g)| g.iter().any(|o| o.key == r.key));
                 if !twice && !matches!(r.kind.as_str(), "device" | "own-themes") && words.iter().all(|w| text.contains(w)) {
                     rows.push(r);
@@ -1207,6 +1216,10 @@ pub(crate) fn set(ui: &AppWindow, app: &mut App, key: &str, value: &str) {
             s.cache_mib = value.parse().unwrap_or(512);
             engine = true;
         }
+        "decks" => {
+            crate::go(ui, app, crate::View { page: crate::Page::Decks, collection: None });
+            return;
+        }
         "downloads" => ask(app, "Where downloads go", true, |app, path| app.settings.downloads = path),
         "tool" if value == "2" => ask(app, "yt-dlp", false, |app, path| app.settings.yt_dlp = path),
         "tool" => ask(app, "FFmpeg", false, |app, path| app.settings.ffmpeg = path),
@@ -1532,6 +1545,13 @@ mod tests {
             }
         }
         assert!(look_page(&s, &Default::default(), false).len() < look_page(&s, &Default::default(), true).len());
+    }
+
+    #[test]
+    fn mixing_is_found_by_what_people_call_it() {
+        for word in ["automix", "mix", "dj", "crossfade", "transition", "blend"] {
+            assert!(["automix", "crossfade"].iter().all(|key| also(key).split(' ').any(|w| w == word)), "{word}");
+        }
     }
 
     #[test]

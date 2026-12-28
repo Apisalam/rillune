@@ -5,7 +5,7 @@ import { ListView, TextEdit } from "std-widgets.slint";
 import { Theme, Type, Reach, Turn, More, Reached, KeysIn, KeysRound } from "theme.slint";
 import { Icons } from "icons.slint";
 import { Saving, SaveFormat, SaveItem, Choice, Player, Lists } from "state.slint";
-import { Button, Chip, Cover, Field, IconButton, Segment, Sheet, Scrim, Switch, Empty } from "widgets.slint";
+import { ArtistLinks, Button, Chip, Cover, Field, IconButton, Segment, Sheet, Scrim, Switch, Empty } from "widgets.slint";
 
 component Head inherits HorizontalLayout {
     in property <image> icon;
@@ -450,7 +450,7 @@ component SaveRow inherits Rectangle {
             alignment: center;
             spacing: 2px;
             Text { text: root.item.title; font-size: 14.5px; font-weight: 600; color: Theme.foreground; overflow: elide; }
-            Text { text: root.item.artist; font-size: 13px; color: Theme.muted; overflow: elide; }
+            ArtistLinks { artist: root.item.artist; artist-id: root.item.artist-id; artists: root.item.artists; known: root.item.known; }
         }
         VerticalLayout {
             horizontal-stretch: 1;

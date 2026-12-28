@@ -5,6 +5,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
 import 'dj_mix.dart';
 import 'pages.dart';
 import 'parts.dart';
@@ -140,11 +141,7 @@ class _QueueState extends State<_Queue> {
             Row(spacing: 14, children: [
               Cover(s.art, size: 70, radius: 20),
               Expanded(
-                child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-                  Text('Now', style: t.h3.copyWith(color: t.onBox.withValues(alpha: .86))),
-                  Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.h2.copyWith(color: t.onBox)),
-                  Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(color: t.onBox.withValues(alpha: .86))),
-                ]),
+                child: SongNames(s, title: t.h2.copyWith(color: t.onBox), by: t.t2.copyWith(color: t.onBox.withValues(alpha: .86)), above: Text('Now', style: t.h3.copyWith(color: t.onBox.withValues(alpha: .86)))),
               ),
               ValueListenableBuilder(valueListenable: current, builder: (_, now, _) => Bars(size: 24, on: now.$2)),
             ]),

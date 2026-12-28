@@ -8,6 +8,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
 import 'pages.dart';
 import 'parts.dart';
 import 'songs.dart';
@@ -257,38 +258,47 @@ class _RecapState extends State<RecapScreen> {
         final rows = kind == 'songs'
             ? [for (final s in songs) ((s['track'] as Map).cast<String, dynamic>().title, (s['track'] as Map).cast<String, dynamic>().artist, (s['track'] as Map).cast<String, dynamic>().art, (s['plays'] as num).toInt())]
             : [for (final n in names) ('${n['name']}', '${n['note']}', ((n['track'] as Map?)?.cast<String, dynamic>())?.art ?? '', kind == 'ways' ? 0 : (n['plays'] as num).toInt())];
-        art = Column(children: [
-          for (final (i, r) in rows.indexed)
-            Padding(
+        Widget row(int i, (String, String, String, int) r) {
+          final s = kind == 'songs' ? (songs[i]['track'] as Map).cast<String, dynamic>() : null, spot = Spot();
+          final goes = s != null && s.credits.isNotEmpty;
+          return Reach(
+            spot: spot,
+            child: Padding(
               padding: const EdgeInsets.symmetric(vertical: 7),
               child: MergeSemantics(
-                child: Row(spacing: 14, children: [
+                child: Semantics(
+                  customSemanticsActions: goes ? goTo(s) : null,
+                  child: Row(spacing: 14, children: [
                   if (kind != 'ways') Cover(r.$3, size: 52, round: kind == 'artists' || kind == 'seasons', icon: kind == 'artists' ? 'artist' : 'note'),
                   Expanded(
                     child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
                       Text(r.$1, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.t1.copyWith(color: i == 0 ? t.lit : null)),
-                      if (r.$2.isNotEmpty) Text(r.$2, maxLines: kind == 'ways' ? 4 : 1, overflow: TextOverflow.ellipsis, style: t.t2),
+                      if (goes) ByLine(s, spot: spot) else if (r.$2.isNotEmpty) Text(r.$2, maxLines: kind == 'ways' ? 4 : 1, overflow: TextOverflow.ellipsis, style: t.t2),
                     ]),
                   ),
                   if (r.$4 > 0) Text(plural(r.$4, 'play'), style: t.t2.merge(t.digits)),
                 ]),
+                ),
               ),
             ),
-        ]);
+          );
+        }
+
+        art = Column(children: [for (final (i, r) in rows.indexed) row(i, r)]);
         foot = kind == 'ways' ? const SizedBox() : said(strong: false);
       } else if (kind == 'end') {
         art = Center(child: _Fan([for (final s in songs) (s['track'] as Map).cast<String, dynamic>().art], cover));
         foot = said();
       } else {
-        final track = songs.isEmpty ? null : (songs.first['track'] as Map).cast<String, dynamic>();
-        art = Column(children: [
+        final track = songs.isEmpty ? null : (songs.first['track'] as Map).cast<String, dynamic>(), spot = Spot();
+        art = Reach(spot: spot, child: Column(children: [
           DecoratedBox(decoration: BoxDecoration(borderRadius: t.r(26), boxShadow: t.shadow(1.4)), child: Cover(track?.art ?? '', size: cover, radius: 26)),
           if (kind == 'back' || kind == 'row') ...[
             const SizedBox(height: 26),
             Text(track?.title ?? '', textAlign: TextAlign.center, maxLines: 2, overflow: TextOverflow.ellipsis, style: t.h2.copyWith(fontSize: 22, height: 28 / 22, fontWeight: FontWeight.w600)),
-            Text(track?.artist ?? '', textAlign: TextAlign.center, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.body.copyWith(color: t.muted)),
+            if (track != null) Semantics(customSemanticsActions: goTo(track), child: ByLine(track, spot: spot, align: TextAlign.center, style: t.body.copyWith(color: t.muted))),
           ],
-        ]);
+        ]));
         foot = kind == 'back' && chart != null ? Months(chart, line) : said(strong: kind != 'row');
       }
 

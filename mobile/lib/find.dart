@@ -3,6 +3,8 @@ import 'dart:async';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
+import 'growing.dart';
 import 'pages.dart';
 import 'parts.dart';
 import 'songs.dart';
@@ -10,6 +12,30 @@ import 'tone.dart';
 
 /// The country the phone is set to, for charts.
 String get country => WidgetsBinding.instance.platformDispatcher.locale.countryCode ?? '';
+
+/// Which parts of a search are still on their way.
+Set<String> waiting(Map? found) => {for (final w in found?['waiting'] as List? ?? const []) '$w'};
+
+const _lists = ['tracks', 'cloud', 'mine', 'lists', 'albums', 'artists', 'playlists'];
+bool _some(Map found) => found['best'] != null || _lists.any((k) => (found[k] as List? ?? const []).isNotEmpty);
+
+/// What of an answer is true under another filter too, for as long as that one is looked for;
+/// nothing where none of it is.
+Map? carried(Map? found, String from, String to) {
+  if (found == null || from == to) return found;
+  const own = {'Songs': 'tracks', 'SoundCloud': 'cloud', 'Albums': 'albums', 'Artists': 'artists', 'Playlists': 'playlists'};
+  final was = from == 'All' ? own[to] : own[from], stays = <String, dynamic>{};
+  if (from == 'All' && was != null) {
+    // Asked alone, SoundCloud's songs are the list.
+    stays[was == 'cloud' ? 'tracks' : was] = found[was];
+  } else if (to == 'All' && was != null) {
+    stays[was] = found[was == 'cloud' ? 'tracks' : was];
+  }
+  return _some(stays) ? stays : null;
+}
+
+/// An answer that is still coming, with what was [kept] in the place of what is not there yet.
+Map onto(Map? kept, Map got) => kept == null ? got : {...got, for (final k in _lists) if ((got[k] as List? ?? const []).isEmpty) k: kept[k], 'best': got['best'] ?? kept['best']};
 
 class SearchScreen extends StatefulWidget {
   const SearchScreen({super.key, this.opened = false});
@@ -23,8 +49,12 @@ class SearchScreen extends StatefulWidget {
 class _SearchState extends State<SearchScreen> {
   final field = TextEditingController(), focus = FocusNode();
   Timer? settle;
-  String filter = _chosen(), error = '', asked = '';
+  String filter = _chosen(), error = '';
+
+  /// The words that are looked for or were found, and under which filter.
+  String asked = '', under = '';
   Map? found;
+  Growing<Track>? songs;
   bool busy = false;
   late bool writing = widget.opened;
   int n = 0, services = App.it.services;
@@ -53,7 +83,7 @@ class _SearchState extends State<SearchScreen> {
     setState(() {});
     if (!tidal && filter == 'TIDAL') {
       filter = 'All';
-      if (field.text.trim().isNotEmpty) run();
+      if (field.text.trim().isNotEmpty) look('All');
     }
   }
 
@@ -61,6 +91,7 @@ class _SearchState extends State<SearchScreen> {
   void dispose() {
     App.it.removeListener(signed);
     settle?.cancel();
+    if (busy) App.it.ask('find_turn').ignore();
     field.dispose();
     focus.dispose();
     super.dispose();
@@ -87,54 +118,104 @@ class _SearchState extends State<SearchScreen> {
 
   void typed(String text) {
     settle?.cancel();
-    setState(() {});
+    final words = text.trim();
+    if (words.isEmpty) return clear();
+    // A space at the end is no other search.
+    if (words == asked) return setState(() {});
+    // What was found is for other words now, and goes at once.
+    n++;
+    setState(() {
+      asked = error = '';
+      busy = true;
+      _show(null);
+    });
     settle = Timer(const Duration(milliseconds: 320), run);
   }
 
-  Future<void> run() async {
-    final query = field.text.trim(), mine = ++n;
-    // A search still under way when the words were cleared is let go, and so is its spinner.
-    if (query.isEmpty) {
-      return setState(() {
-        found = null;
-        busy = false;
-        error = '';
-      });
-    }
+  /// The words were let go: nothing of them stays, and nobody is asked for them any longer.
+  void clear() {
+    settle?.cancel();
+    n++;
+    if (busy) App.it.ask('find_turn').ignore();
     setState(() {
+      found = null;
+      songs = null;
+      busy = false;
+      error = asked = '';
+    });
+  }
+
+  /// Looks somewhere else for the same words.
+  void look(String to) {
+    filter = to;
+    run();
+  }
+
+  /// Looks for what is written, unless that is under way or here already. [again] is said when
+  /// the listener asks once more after a service failed.
+  Future<void> run({bool again = false}) async {
+    settle?.cancel();
+    final query = field.text.trim(), where = filter;
+    if (query.isEmpty) return clear();
+    if (!again && query == asked && where == under && error.isEmpty && (busy || found != null)) return setState(() {});
+    final mine = ++n;
+    // The same words in another place keep what suits it; other words keep nothing, so that
+    // what is read is never the answer to something else.
+    final kept = query == asked ? carried(found, under, where) : null;
+    setState(() {
+      asked = query;
+      under = where;
       busy = true;
       error = '';
-      // A new word drops what the last one found, so its results are not read as this one's;
-      // the same word under another filter keeps them, so the list does not blink to a spinner.
-      if (query != asked) found = null;
+      _show(kept);
     });
+    bool over() => !mounted || mine != n;
     try {
-      final got = await App.it.ask('find', {'query': query, 'filter': filter});
-      if (!mounted || mine != n) return;
-      setState(() {
-        found = got as Map?;
-        asked = query;
-        busy = false;
-      });
-    } catch (e) {
-      if (mounted && mine == n) {
+      // The turn is taken past the line the searches stand in, and ends the one before.
+      final turn = await App.it.ask('find_turn');
+      if (over()) return;
+      var got = await App.it.ask('find', {'query': query, 'filter': where, 'turn': ?turn, if (again) 'again': true}) as Map?;
+      while (!over()) {
+        final coming = waiting(got).isNotEmpty;
         setState(() {
-          busy = false;
-          error = '$e';
-          found = null;
+          busy = coming;
+          _show(coming ? onto(kept, got!) : got);
         });
+        if (!coming) return;
+        got = await App.it.ask('find_more', {'turn': got!['turn']}) as Map?;
       }
+    } catch (e) {
+      if (over()) return;
+      setState(() {
+        busy = false;
+        // Another page of the app looked for something meanwhile.
+        error = '$e' == 'Canceled' ? 'Another search took the place of this one.' : '$e';
+        _show(null);
+      });
     }
+  }
+
+  /// Puts an answer on the page. Its songs may go on, once all of it is there.
+  void _show(Map? got) {
+    found = got;
+    songs = got == null ? null : Growing<Track>(tracksOf(got['tracks']), under == 'Songs' && !busy ? {'token': got['next']} : null, of: (part) => tracksOf(part['tracks']));
+  }
+
+  void moreSongs() {
+    final of = songs!, turn = found?['turn'];
+    of.grow(1, (rest) async {
+      final got = await App.it.ask('find_page', {'turn': turn, 'next': rest['token']}) as Map;
+      return {...got, 'more': {'token': got['next']}};
+    }, () => mounted && identical(of, songs) ? setState(() {}) : null);
   }
 
   void leave() {
     focus.unfocus();
-    field.clear();
     if (widget.opened) return Navigator.pop(context);
+    field.clear();
+    clear();
     setState(() {
       writing = false;
-      found = null;
-      error = '';
       filter = _chosen();
     });
   }
@@ -159,10 +240,7 @@ class _SearchState extends State<SearchScreen> {
     final glyph = _services.where((x) => x.$1 == s).map((x) => x.$2).firstOrNull ?? 'globe';
     return Press(
       label: s.isEmpty ? 'Search looks everywhere. Press to choose.' : 'Search looks in $s. Press to change.',
-      onTap: () => playFromSheet(context, tidal: tidal, chose: (n) => setState(() {
-            filter = filterOf(n);
-            run();
-          })),
+      onTap: () => playFromSheet(context, tidal: tidal, chose: (n) => look(filterOf(n))),
       child: Container(
         width: size,
         height: size,
@@ -254,11 +332,17 @@ class _SearchState extends State<SearchScreen> {
     final card = best['card'] as Map?, track = (best['track'] as Map?)?.cast<String, dynamic>();
     final title = card != null ? '${card['title']}' : track!.title, art = card != null ? '${card['thumbnail']}' : track!.art;
     void play() => track != null ? playHere([track], 0) : openCardHere(card!);
+    final spot = Spot();
     return Press(
       small: .985,
       onTap: () => track != null ? playHere([track], 0) : openCardHere(card!),
       onHold: track == null ? null : () => songMenu(context, track),
-      child: Container(
+      also: track == null ? const {} : goTo(track),
+      child: Reach(
+        spot: spot,
+        // Right under the names stand the buttons.
+        below: 8,
+        child: Container(
         margin: const EdgeInsets.symmetric(horizontal: 16),
         decoration: BoxDecoration(color: t.box, borderRadius: t.r(30)),
         clipBehavior: Clip.antiAlias,
@@ -274,7 +358,7 @@ class _SearchState extends State<SearchScreen> {
               Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
               Text('Best match', style: t.h3.copyWith(color: t.onBox.withValues(alpha: .86))),
               Text(title, maxLines: 2, overflow: TextOverflow.ellipsis, textScaler: TextScaler.noScaling, style: t.big(title.length > 12 || title.split(' ').any((w) => w.length > 8) ? 25 : 37).copyWith(color: t.onBox)),
-              Text(card != null ? '${card['kind']}' : track!.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(color: t.onBox.withValues(alpha: .86))),
+              if (track != null && track.credits.isNotEmpty) ByLine(track, spot: spot, style: t.t2.copyWith(color: t.onBox.withValues(alpha: .86)), lit: t.onBox) else Text(card != null ? '${card['kind']}' : '', maxLines: 1, overflow: TextOverflow.ellipsis, style: t.t2.copyWith(color: t.onBox.withValues(alpha: .86))),
               ]),
               Row(spacing: 8, children: [
                 Go(track != null ? 'play-solid' : 'forward', track != null ? 'Play' : 'Open', play, box: 46, size: 21, shadow: false),
@@ -283,13 +367,14 @@ class _SearchState extends State<SearchScreen> {
             ]),
           ),
         ]),
+        ),
       ),
     );
   }
 
   List<Widget> _results(Tone t) {
-    final f = found!;
-    final songs = tracksOf(f['tracks']), mine = tracksOf(f['mine']), cloud = tracksOf(f['cloud']), lists = mapsOf(f['lists']), albums = mapsOf(f['albums']), artists = mapsOf(f['artists']), playlists = mapsOf(f['playlists']);
+    final f = found!, list = this.songs!, coming = waiting(f), failed = mapsOf(f['failed']);
+    final songs = list.all, mine = tracksOf(f['mine']), cloud = tracksOf(f['cloud']), lists = mapsOf(f['lists']), albums = mapsOf(f['albums']), artists = mapsOf(f['artists']), playlists = mapsOf(f['playlists']);
     final all = filter == 'All', some = all ? songs.take(5).toList() : songs;
     // One filter shows artists, records and playlists in plain rows: built once, not per row drawn.
     final cards = all || filter == 'TIDAL' ? const <Map>[] : [...artists, ...albums, ...playlists];
@@ -299,10 +384,7 @@ class _SearchState extends State<SearchScreen> {
             constraints: const BoxConstraints(minHeight: 44),
             child: Row(children: [
               Expanded(child: Semantics(header: true, child: Text(text, style: t.h2))),
-              if (to != null) Press(onTap: () => setState(() {
-                    filter = to;
-                    run();
-                  }), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15), child: Text('Show all', style: t.t2.copyWith(fontWeight: FontWeight.w600)))),
+              if (to != null) Press(onTap: () => look(to), child: Padding(padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 15), child: Text('Show all', style: t.t2.copyWith(fontWeight: FontWeight.w600)))),
             ]),
           ),
         );
@@ -319,15 +401,15 @@ class _SearchState extends State<SearchScreen> {
           ),
         );
     final nothing = songs.isEmpty && cloud.isEmpty && mine.isEmpty && lists.isEmpty && albums.isEmpty && artists.isEmpty && playlists.isEmpty;
+    if (nothing && coming.isNotEmpty) return [one(_Coming(best: all, rows: 7))];
     if (nothing) {
-      return [one(Nothing('Nothing found', 'Other words, or another filter, may find it.', icon: 'search', small: true, action: all ? null : 'Look in everything', onTap: () => setState(() {
-          filter = 'All';
-          run();
-        })))];
+      return [one(Nothing('Nothing found', 'Other words, or another filter, may find it.', icon: 'search', small: true, action: all ? null : 'Look in everything', onTap: () => look('All')))];
     }
     return [
       if (f['tidal'] == true) one(const TidalAbout()),
-      if (all && f['best'] != null) one(Arrive(0, child: Padding(padding: const EdgeInsets.only(top: 6), child: _best(t, f['best'] as Map)))),
+      if (failed.isNotEmpty) one(_Missing(failed, () => run(again: true))),
+      if (all && f['best'] != null) one(Arrive(0, child: Padding(padding: const EdgeInsets.only(top: 6), child: _best(t, f['best'] as Map))))
+      else if (all && (coming.contains('songs') || coming.contains('cards'))) one(const _Coming(best: true, rows: 0)),
       if (mine.isNotEmpty) ...[one(head('On this phone')), SliverList.list(children: [for (final (i, s) in mine.indexed) SongRow(s, onTap: () => playHere(mine, i))])],
       if (lists.isNotEmpty) ...[
         one(head('Your playlists')),
@@ -336,6 +418,11 @@ class _SearchState extends State<SearchScreen> {
       if (some.isNotEmpty) ...[
         if (all) one(head('Songs', songs.length > 5 ? 'Songs' : null)),
         SliverList.builder(itemCount: some.length, itemBuilder: (_, i) => SongRow(some[i], onTap: () => playHere(songs, i))),
+        // Built when it is scrolled to, which asks for what follows.
+        if (filter == 'Songs') SliverList.builder(itemCount: 1, itemBuilder: (_, _) => Onward(list, moreSongs, seen: true)),
+      ] else if (coming.contains('songs')) ...[
+        if (all) one(head('Songs')),
+        one(_Coming(rows: all ? 5 : 7)),
       ],
       if (all && cloud.isNotEmpty) ...[
         one(head('SoundCloud', 'SoundCloud')),
@@ -344,22 +431,14 @@ class _SearchState extends State<SearchScreen> {
       // TIDAL's artists, records and playlists stand in rows as in everything, without "Show all".
       if (all || filter == 'TIDAL') ...[
         if (artists.isNotEmpty)
-          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Artists', width: 112, onMore: !all ? null : () => setState(() {
-                filter = 'Artists';
-                run();
-              }), [for (final c in artists) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 112, round: true, icon: 'artist'), () => openCardHere(c), width: 112, middle: true)]))),
+          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Artists', width: 112, onMore: !all ? null : () => look('Artists'), [for (final c in artists) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 112, round: true, icon: 'artist'), () => openCardHere(c), width: 112, middle: true)]))),
         if (albums.isNotEmpty)
-          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Albums', onMore: !all ? null : () => setState(() {
-                filter = 'Albums';
-                run();
-              }), [for (final c in albums) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 146, radius: 20, icon: 'albums'), () => openCardHere(c))]))),
+          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Albums', onMore: !all ? null : () => look('Albums'), [for (final c in albums) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 146, radius: 20, icon: 'albums'), () => openCardHere(c))]))),
         if (playlists.isNotEmpty)
-          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Playlists', onMore: !all ? null : () => setState(() {
-                filter = 'Playlists';
-                run();
-              }), [for (final c in playlists) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 146, radius: 20, icon: 'playlists'), () => openCardHere(c))]))),
+          one(Padding(padding: const EdgeInsets.only(top: 14), child: Shelf('Playlists', onMore: !all ? null : () => look('Playlists'), [for (final c in playlists) CardOf('${c['title']}', '${c['subtitle'] ?? ''}', Cover('${c['thumbnail']}', size: 146, radius: 20, icon: 'playlists'), () => openCardHere(c))]))),
       ] else
         SliverList.builder(itemCount: cards.length, itemBuilder: (_, i) => line(cards[i])),
+      if (cards.isEmpty && artists.isEmpty && albums.isEmpty && playlists.isEmpty && coming.contains('cards')) one(_Coming(rows: all ? 3 : 7)),
     ];
   }
 
@@ -389,7 +468,7 @@ class _SearchState extends State<SearchScreen> {
                           controller: field,
                           focusNode: focus,
                           onChanged: typed,
-                          onSubmitted: (_) => run(),
+                          onSubmitted: (_) => run(again: error.isNotEmpty),
                           textInputAction: TextInputAction.search,
                           autocorrect: false,
                           style: t.body.copyWith(fontSize: 16),
@@ -399,7 +478,7 @@ class _SearchState extends State<SearchScreen> {
                       if (field.text.isNotEmpty) Tap('close', 'Clear', () {
                         field.clear();
                         focus.requestFocus();
-                        run();
+                        clear();
                       }, size: 18, color: t.muted),
                       _mark(t, 42),
                       const SizedBox(width: 3),
@@ -408,17 +487,13 @@ class _SearchState extends State<SearchScreen> {
               ),
             ]),
           ),
-          if (field.text.trim().isNotEmpty) choices(['All', 'Songs', if (tidal) 'TIDAL', 'SoundCloud', 'Albums', 'Artists', 'Playlists', 'Yours', 'Archive'], filter, (f) => setState(() {
-                filter = f;
-                run();
-              })),
-          SizedBox(height: 2, child: busy ? LinearProgressIndicator(color: t.accent, backgroundColor: Colors.transparent, minHeight: 2) : null),
+          if (field.text.trim().isNotEmpty) choices(['All', 'Songs', if (tidal) 'TIDAL', 'SoundCloud', 'Albums', 'Artists', 'Playlists', 'Yours', 'Archive'], filter, look),
           Expanded(
             child: MediaQuery.removePadding(
               context: context,
               removeTop: true,
               child: found == null && error.isEmpty
-                  ? (busy ? const Waiting() : Sheet(top: false, sky: false, slivers: [
+                  ? (busy ? Sheet(top: false, sky: false, slivers: [one(_Coming(best: filter == 'All', rows: 7))]) : Sheet(top: false, sky: false, slivers: [
                       one(Padding(padding: const EdgeInsets.fromLTRB(16, 14, 16, 4), child: Text(searched.isEmpty ? 'Songs, artists, albums, playlists, and what is on this phone.' : 'Last looked for', style: t.h3))),
                       SliverList.list(children: [
                         for (final s in searched)
@@ -430,12 +505,62 @@ class _SearchState extends State<SearchScreen> {
                       ]),
                     ]))
                   : error.isNotEmpty
-                      ? Failed(error, run)
+                      ? Failed(error, () => run(again: true))
                       : Sheet(top: false, sky: false, slivers: _results(t)),
             ),
           ),
         ]),
       ),
+    );
+  }
+}
+
+/// The places of what is being looked for: still, so that nothing moves while words are written.
+class _Coming extends StatelessWidget {
+  const _Coming({this.best = false, required this.rows});
+  final bool best;
+  final int rows;
+  @override
+  Widget build(BuildContext context) => Semantics(
+        label: 'Loading',
+        child: Padding(
+          padding: const EdgeInsets.symmetric(horizontal: 16),
+          child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
+            if (best) const Padding(padding: EdgeInsets.only(top: 6, bottom: 8), child: Ghost(height: 176, width: double.infinity, radius: 30)),
+            for (var i = 0; i < rows; i++)
+              Padding(
+                padding: const EdgeInsets.symmetric(vertical: 8),
+                child: Row(spacing: 13, children: [
+                  const Ghost(width: 52, height: 52),
+                  Expanded(
+                    child: Column(crossAxisAlignment: CrossAxisAlignment.start, spacing: 8, children: [
+                      FractionallySizedBox(widthFactor: .7 - .12 * (i % 3), child: const Ghost(height: 13, radius: 7)),
+                      FractionallySizedBox(widthFactor: .36 + .08 * (i % 2), child: const Ghost(height: 11, radius: 6)),
+                    ]),
+                  ),
+                ]),
+              ),
+          ]),
+        ),
+      );
+}
+
+/// Beside what the others found: who did not answer, why, and the way to ask again.
+class _Missing extends StatelessWidget {
+  const _Missing(this.failed, this.again);
+  final List<Map> failed;
+  final VoidCallback again;
+  @override
+  Widget build(BuildContext context) {
+    final t = context.tone;
+    String said(Map f) => '${f['why']}'.contains('${f['name']}'.split(' ').first) ? '${f['why']}' : '${f['name']} did not answer. ${f['why']}';
+    return Padding(
+      padding: const EdgeInsets.fromLTRB(16, 6, 6, 2),
+      child: Row(spacing: 10, children: [
+        Glyph('alert', size: 18, color: t.muted),
+        Expanded(child: Semantics(liveRegion: true, child: Text(failed.map(said).join(' '), style: t.t2))),
+        Choice('Try again', onTap: again),
+      ]),
     );
   }
 }

@@ -186,7 +186,11 @@ impl PlayerApp {
                             .flex_col()
                             .gap(px(3.))
                             .child(div().truncate().text_size(desktop::fs(15.)).font_weight(FontWeight::MEDIUM).child(track.title.clone()))
-                            .child(div().truncate().text_size(desktop::fs(13.)).text_color(self.muted()).child(track.artist.clone())),
+                            .child(
+                                self.artist_links(format!("stats-{rank}"), track, self.foreground(), cx)
+                                    .text_size(desktop::fs(13.))
+                                    .text_color(self.muted()),
+                            ),
                     )
                     .child(
                         div()

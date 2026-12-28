@@ -9,7 +9,7 @@ use rillune_core::{audio::State, model::Settings};
 pub const WIDTH: i32 = 275;
 pub const MAIN: i32 = 116;
 pub const EQ: i32 = 116;
-pub const LAB: i32 = 87;
+pub const LAB: i32 = 99;
 pub const SHADE: i32 = 14;
 /// A row of the list.
 pub const ROW: i32 = 9;
@@ -49,6 +49,7 @@ pub enum Hit {
     Shuffle,
     Repeat,
     Autoplay,
+    Automix,
     ShowEq,
     ShowList,
     ShowLab,
@@ -440,6 +441,20 @@ fn main(pen: &mut Pen, v: &View) {
         }
     }
     pen.hit(243, 87, 29, 10, Hit::Autoplay);
+    // Under the buttons, where the plate is bare; another skin has its own picture there and
+    // says it over the list and in the lab.
+    if skin.own {
+        automix(pen, v, 164, 105, 0xa8b0cc);
+    }
+}
+
+/// Automix by its name, with a lamp before it that is lit while it is on.
+fn automix(pen: &mut Pen, v: &View, x: i32, y: i32, off: u32) {
+    let on = v.settings.automix;
+    let lit = pen.skin.lcd();
+    pen.on.fill(x, y + 1, 5, 5, if on { lit } else { 0x1c3a24 });
+    pen.say("AUTOMIX", x + 8, y, x + 52, if v.down == Some(Hit::Automix) { 0xffffff } else if on { lit } else { off });
+    pen.hit(x - 1, y - 1, 52, 9, Hit::Automix);
 }
 
 fn analyser(pen: &mut Pen, v: &View, x: i32, y: i32) {
@@ -563,7 +578,7 @@ fn lab(pen: &mut Pen, v: &View, y: i32) {
         pen.say(&shown, x + 87, yy + 1, x + 119, skin.songs[1]);
         pen.hit(x + 40, yy - 1, 44, 11, h);
     }
-    let foot = y + LAB - 17;
+    let foot = y + LAB - 29;
     let lamp = |pen: &mut Pen, x: i32, name: &str, on: bool, h: Hit| {
         let w = name.len() as i32 * 6 + 14;
         pen.on.fill(x, foot + 2, 5, 5, if on { skin.songs[0] } else { 0x1c3a24 });
@@ -576,6 +591,8 @@ fn lab(pen: &mut Pen, v: &View, y: i32) {
     let x = lamp(pen, x, "RESET", false, Hit::Reset);
     let name: String = v.preset.chars().take(((252 - x - 8) / 6).max(0) as usize).collect();
     lamp(pen, x, &name, false, Hit::Preset);
+    automix(pen, v, 17, foot + 13, skin.songs[0]);
+    pen.say(if s.automix { "songs run together" } else { "is off" }, 74, foot + 13, 255, skin.songs[0]);
 }
 
 fn list(pen: &mut Pen, v: &View, y: i32) {
@@ -586,6 +603,10 @@ fn list(pen: &mut Pen, v: &View, y: i32) {
     pen.on.put(&skin.list, 0, 72, 125, 38, 0, foot);
     pen.on.put(&skin.list, 126, 72, 150, 38, 125, foot);
     pen.hit(264, y + 3, 9, 9, Hit::ShowList);
+    // At the left of its title, on the plate the title itself is on.
+    let ground = skin.list.at(26 + 22, if v.focused { 0 } else { 21 } + 5);
+    pen.on.fill(13, y + 4, 58, 11, ground);
+    automix(pen, v, 16, y + 6, if v.focused { 0xf4f0dc } else { 0x9098b4 });
     let rows = v.units.rows();
     let inner = v.units.pieces.clamp(1, 20) * PIECE;
     pen.on.fill(12, y + 20, 243, inner, skin.songs[2]);
@@ -683,6 +704,26 @@ mod tests {
             let units = Units { lab: true, ..Units::default() };
             let mut on = Sheet::new(WIDTH as usize, units.height() as usize, 0);
             draw(&mut Pen { on: &mut on, skin: &skin, hits: &mut Vec::new() }, &view(&state, &settings, units, &bars), true);
+        }
+    }
+
+    #[test]
+    fn automix_is_named_under_the_buttons_over_the_list_and_in_the_lab() {
+        let skin = Skin::own();
+        let units = Units { eq: false, lab: true, ..Units::default() };
+        let (state, bars) = (State::default(), [0.; BARS]);
+        let drawn = |automix: bool| {
+            let settings = Settings { automix, ..Settings::default() };
+            let mut on = Sheet::new(WIDTH as usize, units.height() as usize, 0);
+            let mut hits = Vec::new();
+            draw(&mut Pen { on: &mut on, skin: &skin, hits: &mut hits }, &view(&state, &settings, units, &bars), true);
+            (on, hits.into_iter().filter(|(_, h)| *h == Hit::Automix).map(|(r, _)| r).collect::<Vec<_>>())
+        };
+        let ((off, places), (on, _)) = (drawn(false), drawn(true));
+        assert_eq!(places.len(), 3);
+        for r in places {
+            let look = |s: &Sheet| (r.y..r.y + r.h).flat_map(|y| (r.x..r.x + r.w).map(move |x| (x, y))).map(|(x, y)| s.at(x, y)).collect::<Vec<_>>();
+            assert_ne!(look(&off), look(&on), "it looks the same on and off at {r:?}");
         }
     }
 }

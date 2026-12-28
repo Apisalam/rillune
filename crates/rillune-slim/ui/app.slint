@@ -389,7 +389,7 @@ export component AppWindow inherits Window {
         if Welcome.news || news-goes.held: NewsLayer { leaving: !Welcome.news; width: root.width; height: root.height; }
         if Pair.shown || pair-goes.held: PairLayer { leaving: !Pair.shown; width: root.width; height: root.height; }
         if Updater.shown || update-goes.held: UpdateLayer { leaving: !Updater.shown; width: root.width; height: root.height; }
-        if Welcome.shown: WelcomeLayer { width: root.width; height: root.height; }
+        if Welcome.shown: WelcomeLayer { width: root.width; height: root.height; lights: root.frameless && Nav.apple ? 78px : 0px; }
         Clipboard { }
         if Nav.mini: MiniPlayer { width: root.width; height: root.height; }
         // A Mac's three lights at the left, centred on the bar; elsewhere Rillune's own at the right.

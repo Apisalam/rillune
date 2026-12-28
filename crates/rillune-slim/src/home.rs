@@ -1,12 +1,13 @@
 //! Home: what the listener was in, the playlists made for them today, their artists and
 //! what is new by them, and a few shelves of the service. And the pages these lead to.
 
-use crate::{App, AppWindow, HomeShelf, Lists, Nav, Page, Tile, View, covers, go, group_cover, import::free_name, load_sidebar, named, plural, shared, show, tile, tiles};
+use crate::{App, AppWindow, artists, HomeShelf, Lists, Nav, Page, Tile, View, covers, go, group_cover, import::free_name, load_sidebar, named, plural, shared, show, tile, tiles};
 use rillune_core::{
     audio::{Command, State},
     mixes::{self, Kept, Library, Listener, Mix, Online},
     model::Track,
     source::{self, Kind, Shelf, ytm},
+    theme::contrast,
     work::Ticket,
 };
 use serde::{Deserialize, Serialize};
@@ -60,6 +61,9 @@ impl Home {
     }
     pub(crate) fn page(&self, id: &str) -> Option<&source::Page> {
         self.pages.iter().find(|(i, _)| i == id).map(|(_, p)| p)
+    }
+    pub(crate) fn page_mut(&mut self, id: &str) -> Option<&mut source::Page> {
+        self.pages.iter_mut().find(|(i, _)| i == id).map(|(_, p)| p)
     }
     /// Make them again as soon as may be.
     pub(crate) fn again(&mut self) {
@@ -324,6 +328,32 @@ fn square(path: &std::path::Path, size: u32) -> Option<image::RgbaImage> {
     let img = img.crop_imm((img.width() - side) / 2, (img.height() - side) / 2, side, side);
     Some(img.resize_exact(size, size, image::imageops::FilterType::CatmullRom).to_rgba8())
 }
+/// What a mix looks like before its covers are here, for the gallery.
+#[cfg(test)]
+pub(crate) fn bare_art(key: &str, accent: u32, size: u32) -> Image {
+    paint(ground(key, accent), None, None, size)
+}
+/// The ground of a mix's picture. A kind of music has a colour of its own, as light as the
+/// theme's, so that the name on it is read as well.
+fn ground(key: &str, accent: u32) -> u32 {
+    let Some(kind) = key.strip_prefix("genre-") else { return accent };
+    // The number it begins with is the one that keeps the kinds there are furthest apart.
+    let hue = (kind.bytes().fold(47146u32, |h, b| (h ^ u32::from(b)).wrapping_mul(16_777_619)) % 360) as f32 / 60.;
+    let of = |light: f32| {
+        let most = (1. - (2. * light - 1.).abs()) * 0.45;
+        [0., 4., 2.].iter().fold(0u32, |all, turn| {
+            let part = (((hue + turn) % 6. - 3.).abs() - 1.).clamp(0., 1.);
+            all << 8 | ((light + most * (part - 0.5)).clamp(0., 1.) * 255.).round() as u32
+        })
+    };
+    let wanted = contrast(accent, 0);
+    let (mut low, mut high) = (0f32, 1f32);
+    for _ in 0..12 {
+        let mid = (low + high) / 2.;
+        if contrast(of(mid), 0) < wanted { low = mid } else { high = mid }
+    }
+    of((low + high) / 2.)
+}
 /// The picture of a mix, at a size.
 pub(crate) fn mix_art(app: &mut App, key: &str, size: u32) -> Image {
     let p = crate::look::palette(&app.dressed(), crate::look::light(&app.settings, app.system_dark));
@@ -346,7 +376,7 @@ pub(crate) fn mix_art(app: &mut App, key: &str, size: u32) -> Image {
             break;
         }
     }
-    let image = paint(p.accent_container, covers.first().and_then(|c| square(c, (px as f32 * 0.68) as u32)), covers.get(1).and_then(|c| square(c, (px as f32 * 0.42) as u32)), px);
+    let image = paint(ground(key, p.accent_container), covers.first().and_then(|c| square(c, (px as f32 * 0.68) as u32)), covers.get(1).and_then(|c| square(c, (px as f32 * 0.42) as u32)), px);
     // Half a picture is drawn again when the other cover has come.
     if covers.len() == 2 {
         if app.home.art.len() > 40 {
@@ -448,7 +478,7 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
     let mut shelves: Vec<HomeShelf> = Vec::new();
     let mut add = |key: &str, title: &str, note: &str, list: Vec<Tile>| {
         if !list.is_empty() {
-            shelves.push(HomeShelf { key: shared(key), title: shared(title), note: shared(note), tiles: tiles(list) });
+            shelves.push(HomeShelf { key: shared(key), title: shared(title), note: shared(note), tiles: tiles(list), ..HomeShelf::default() });
         }
     };
     if rillune_core::dj::ON && wants("dj") && filter != 2 && !tidal {
@@ -471,8 +501,13 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
             let first: Vec<Track> = m.tracks.iter().take(6).cloned().collect();
             app.want_art(first.iter());
         }
-        let list: Vec<Tile> = mixes.iter().map(|m| mix_tile(app, m)).collect();
+        // One kind of music stands among the others, two and more have a shelf.
+        let kind = |m: &Mix| m.key.starts_with("genre-");
+        let apart = mixes.iter().filter(|m| kind(m)).count() > 1;
+        let list: Vec<Tile> = mixes.iter().filter(|m| !apart || !kind(m)).map(|m| mix_tile(app, m)).collect();
         add("today", "Made for you today", "Renewed at 4:00", list);
+        let list: Vec<Tile> = mixes.iter().filter(|m| apart && kind(m)).map(|m| mix_tile(app, m)).collect();
+        add("genres", "By genre", "", list);
     }
     if filter != 2 {
         // New records: on TIDAL's Home those of the TIDAL artists followed, elsewhere the rest.
@@ -512,7 +547,11 @@ pub(crate) fn load(ui: &AppWindow, app: &mut App) {
                         let t = c.track.clone().filter(|t| !t.thumbnail.is_empty()).unwrap_or_else(|| card_track(&c.id, &c.thumbnail));
                         app.want_art([&t]);
                         let (kind, key) = if c.kind == Kind::Song { ("service", format!("{i}:{j}")) } else { ("remote", c.id.clone()) };
-                        tile(app, &c.title, &c.subtitle, app.cover_of(&t).as_deref(), kind, &key)
+                        let mut x = tile(app, &c.title, &c.subtitle, app.cover_of(&t).as_deref(), kind, &key);
+                        if let Some(t) = c.track.as_ref().filter(|_| c.kind == Kind::Song) {
+                            artists::under(&mut x, t, &c.subtitle);
+                        }
+                        x
                     })
                     .collect();
                 let key = if tidal { "tidal".into() } else { format!("service-{i}") };
@@ -552,7 +591,7 @@ fn most(all: &[(String, usize)], n: usize) -> Vec<&(String, usize)> {
 
 /// The shelves that are shown already keep their cards but for those that are different: with
 /// every song that starts Home is made again, and mostly one card of it is another.
-fn shelve(shown: &ModelRc<HomeShelf>, list: Vec<HomeShelf>, set: impl FnOnce(ModelRc<HomeShelf>)) {
+pub(crate) fn shelve(shown: &ModelRc<HomeShelf>, list: Vec<HomeShelf>, set: impl FnOnce(ModelRc<HomeShelf>)) {
     let same = shown.row_count() == list.len() && shown.iter().zip(&list).all(|(a, b)| a.key == b.key && a.title == b.title && a.note == b.note);
     if !same || list.is_empty() {
         set(ModelRc::new(VecModel::from(list)));
@@ -573,7 +612,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
         app.head = None;
         lists.set_header_kind(shared("Made for you today"));
         lists.set_header_title(shared(&m.title));
-        lists.set_header_artist(shared(""));
+        artists::head(ui, Default::default());
         lists.set_header_note(shared(&m.why));
         let fresh = if m.fresh > 0 && m.fresh < m.tracks.len() { format!(", {} new to you", m.fresh) } else { String::new() };
         lists.set_header_detail(shared(&format!("{}, {}{fresh}", plural(m.tracks.len(), "song"), crate::minutes(&m.tracks))));
@@ -587,7 +626,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
     if kind != "remote" {
         return false;
     }
-    lists.set_header_artist(shared(""));
+    artists::head(ui, Default::default());
     lists.set_header_quality(shared(""));
     let Some((_, p)) = app.home.pages.iter().find(|(id, _)| id == key).cloned() else {
         let failed = if app.settings.offline { Some(String::new()) } else { app.home.failed.remove(key) };
@@ -614,7 +653,8 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
                 };
                 Box::new(move |ui, app| {
                     match page {
-                        Ok(p) => {
+                        Ok(mut p) => {
+                            crate::pages::arrange(&mut p);
                             let songs = p.tracks.clone();
                             app.home.pages.push((id.clone(), p));
                             if app.home.pages.len() > 8 {
@@ -637,6 +677,11 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
                     if app.view.collection.as_ref().is_some_and(|(k, i)| k == "remote" && *i == id) {
                         let view = app.view.clone();
                         show(ui, app, view);
+                        // Come back to further down, before there was anything to scroll.
+                        let y = ui.global::<crate::Scrolled>().get_to();
+                        if y != 0. {
+                            crate::start_at(ui, y);
+                        }
                     }
                 })
             });
@@ -655,7 +700,7 @@ pub(crate) fn open_page(ui: &AppWindow, app: &mut App, kind: &str, key: &str) ->
     }));
     lists.set_header_title(shared(&p.title));
     let record = matches!(p.kind, Kind::Album | Kind::Single);
-    lists.set_header_artist(shared(if record { &p.subtitle } else { "" }));
+    artists::head(ui, if record { artists::of_record(&p.subtitle, &p.tracks) } else { Default::default() });
     lists.set_header_note(shared(if record { "" } else { &p.subtitle }));
     let year = p.detail.split(|c: char| !c.is_ascii_digit()).find(|w| w.len() == 4).map(|y| format!("{y}, ")).unwrap_or_default();
     let gone = if p.gone > 0 { format!(", {} not available here", p.gone) } else { String::new() };
@@ -769,6 +814,21 @@ pub(crate) fn refuse(ui: &AppWindow, app: &mut App, track: &Track) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Kinds of music are told apart by their colour, and the name on it is as easy to read as
+    /// on any other mix.
+    #[test]
+    fn a_kind_of_music_has_a_colour_of_its_own() {
+        for accent in [0x4A2B1D, 0xFFDBCB, 0x1F3A5F, 0xD6E4FF, 0x303030] {
+            assert_eq!(ground("mix-1", accent), accent);
+            let kinds = ["pop", "rock", "hip-hop", "electronic", "house", "indie", "r-and-b", "techno"];
+            let all: Vec<u32> = kinds.iter().map(|k| ground(&format!("genre-{k}"), accent)).collect();
+            for (i, a) in all.iter().enumerate() {
+                assert!((contrast(*a, 0) / contrast(accent, 0) - 1.).abs() < 0.06, "{}: {a:06x} is lighter or darker than {accent:06x}", kinds[i]);
+                assert!(!all[..i].contains(a), "{} has the colour of another", kinds[i]);
+            }
+        }
+    }
 
     /// Home made again keeps the shelves and cards that are the same.
     #[test]

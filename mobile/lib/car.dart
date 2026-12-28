@@ -128,7 +128,7 @@ class Car {
   }
 
   Future<List<Track>> _look(String words) async {
-    final got = await App.it.ask('find', {'query': words, 'filter': 'All'}) as Map;
+    final got = await App.it.ask('find_whole', {'query': words, 'filter': 'All'}) as Map;
     final best = (got['best'] as Map?)?['track'];
     final all = [if (best is Map) best.cast<String, dynamic>(), ...tracksOf(got['mine']), ...tracksOf(got['tracks'])];
     final seen = <String>{};

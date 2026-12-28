@@ -467,6 +467,10 @@ impl Lite {
                 self.settings.autoplay = !self.settings.autoplay;
                 self.refill = Default::default();
             }
+            Hit::Automix => {
+                self.settings.automix = !self.settings.automix;
+                self.apply();
+            }
             Hit::Analyzer => self.settings.amp_analyzer = !self.settings.amp_analyzer,
             Hit::Row(i) => {
                 // One click plays; the second of a double click does nothing more.

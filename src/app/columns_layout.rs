@@ -313,7 +313,7 @@ impl PlayerApp {
         let body = match name {
             "playlist" => self.columns_list(tracks.clone(), cx),
             "tree" => self.columns_facets(tracks, cx),
-            "properties" => self.columns_properties(tracks),
+            "properties" => self.columns_properties(tracks, cx),
             // Their layers draw over everything else, the editor's frames included.
             "lyrics" | "spectrum" if editing => {
                 div().size_full().flex().items_center().justify_center().text_color(p.muted).child(label).into_any_element()
@@ -442,7 +442,16 @@ impl PlayerApp {
                     .cursor_pointer()
                     .text_size(px(12.5))
                     .hover(|r| r.bg(p.raised))
-                    .child(div().flex_1().min_w_0().truncate().child(format!("{} - {}", t.artist, t.title)))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .flex()
+                            .when(!t.artist.trim().is_empty(), |line| {
+                                line.child(self.artist_links(format!("next-{i}"), t, p.accent, cx)).child(div().flex_none().child(" - "))
+                            })
+                            .child(div().min_w_0().truncate().child(t.title.clone())),
+                    )
                     .child(div().text_color(p.muted).child(clock(t.duration)))
                     .on_click(cx.listener(move |this, _, _, cx| this.command(Command::Select(i), cx)))
             }))

@@ -7,6 +7,7 @@ import 'package:flutter/services.dart';
 import 'package:material_ui/material_ui.dart';
 
 import 'app_state.dart';
+import 'artists.dart';
 import 'dj_mix.dart';
 import 'lyrics.dart';
 import 'pages.dart';
@@ -388,15 +389,7 @@ class _PlayerState extends State<PlayerScreen> {
 
   Widget _title(Tone t, Track s) => Row(children: [
         Expanded(
-          // The artist's line alone is too low for a finger: the name of the song above it leads there too.
-          child: Press(
-            onTap: s.artist.isEmpty ? null : () => App.it.open(Place.artist(s.artist.split(', ').first)),
-            small: .985,
-            child: Column(crossAxisAlignment: CrossAxisAlignment.start, children: [
-              Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.big(27).copyWith(height: 1.2)),
-              Text(s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, style: t.body.copyWith(fontSize: 16, color: t.muted)),
-            ]),
-          ),
+          child: SongNames(s, title: t.big(27).copyWith(height: 1.2), by: t.body.copyWith(fontSize: 16, color: t.muted)),
         ),
         if (s.savable) Tap('download', 'Download', () => saveSheet(context, s), size: 23),
         Heart(s, size: 25),
@@ -666,19 +659,21 @@ class _MiniState extends State<_Mini> {
           final t = context.tone, p = App.it.playing, s = p.track, big = wide(context);
           if (s == null) return const SizedBox.shrink();
           final there = p.elsewhere;
-          final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2);
+          final scaler = MediaQuery.textScalerOf(context).clamp(maxScaleFactor: 1.2), spot = Spot();
+          final said = p.status.isNotEmpty && !p.playing, goes = there == null && !said && s.credits.isNotEmpty;
           final about = Column(mainAxisAlignment: MainAxisAlignment.center, crossAxisAlignment: CrossAxisAlignment.start, children: [
             Text(s.title, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: scaler, style: t.t1),
             if (there != null)
               Row(spacing: 5, children: [Glyph('speaker', size: 13, color: t.lit), Flexible(child: Text(there['stage'] == 'starting' ? 'Connecting to ${there['name']}' : '${there['name']}', maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: scaler, style: t.t2.copyWith(color: t.lit, fontWeight: FontWeight.w600)))])
             else
-              Text(p.status.isNotEmpty && !p.playing ? p.status : s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: scaler, style: t.t2),
+              goes ? ByLine(s, spot: spot, scaler: scaler) : Text(said ? p.status : s.artist, maxLines: 1, overflow: TextOverflow.ellipsis, textScaler: scaler, style: t.t2),
           ]);
           // A swipe to the next song is not there for whoever listens to the screen: the same, as actions.
           return Semantics(
             customSemanticsActions: {
               const CustomSemanticsAction(label: 'Next song'): () => App.it.act('next'),
               const CustomSemanticsAction(label: 'Previous song'): () => App.it.act('previous'),
+              if (goes) ...goTo(s),
             },
             child: GestureDetector(
             behavior: HitTestBehavior.opaque,
@@ -696,7 +691,9 @@ class _MiniState extends State<_Mini> {
               setState(() => pulled = 0);
             },
             onVerticalDragEnd: (d) => d.velocity.pixelsPerSecond.dy < -300 ? openPlayer(context) : null,
-            child: SizedBox(
+            child: Reach(
+              spot: spot,
+              child: SizedBox(
               height: 64,
               child: Row(children: [
                 const SizedBox(width: 4),
@@ -741,6 +738,7 @@ class _MiniState extends State<_Mini> {
                 ],
                 const SizedBox(width: 6),
               ]),
+            ),
             ),
           ),
           );

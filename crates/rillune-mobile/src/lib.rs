@@ -5,10 +5,13 @@
 //! Calls that reach the network block, so the app makes them off its own drawing
 //! thread. `rl_wait` blocks until something changed and answers with what plays.
 
+mod decks;
+mod find;
 mod made;
 mod more;
 mod player;
 mod rest;
+mod set;
 #[cfg(test)]
 mod asked;
 #[cfg(test)]
